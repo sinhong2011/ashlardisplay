@@ -432,18 +432,18 @@ static int items(AshItem *out, int cap) {
     if (ready && mode[0]) { char w[40], m[64]; words(mode, w, sizeof w); int hdr = !strncmp(w, "HDR ", 4); snprintf(m, sizeof m, "%s%s", hdr ? "HDR " : "", tr(w + hdr * 4)); snprintf(t, sizeof t, tr(backlight >= 0 ? "%s picture, OLED light %d" : "%s picture"), m, backlight); }
     ADD(name, t, .kind = ASH_LINE, .icon = ASH_ICON_TV);
     ADD(lost ? "Not paired" : ST[status].text, "", .kind = ASH_PILL, .value = lost ? ASH_WARN : ST[status].tone);
-    if (ready || (paired && known)) ADD("TV power", "", .kind = ASH_SWITCH, .id = T_POWER, .value = ready, .flags = ASH_TRAY_HEAD);
+    if (ready || (paired && known)) ADD("TV power", "", .kind = ASH_SWITCH, .id = T_POWER, .value = ready, .flags = ASH_TRAY_HEAD | ASH_SCENE);
     if (problem[0]) { snprintf(t, 64, tr("The TV said: %s"), problem); ADD(t, "", .kind = ASH_NOTE); }
     if (ready) {
         int now = -1;
-        if (vol >= 0) ADD(mute ? "Volume (muted)" : "Volume", "", .kind = ASH_SLIDER, .id = T_VOL, .icon = mute ? ASH_ICON_MUTED : ASH_ICON_SPEAKER, .value = vol, .flags = ASH_TRAY | (mute ? ASH_FADED : 0), .partner = T_MUTE);
+        if (vol >= 0) ADD(mute ? "Volume (muted)" : "Volume", "", .kind = ASH_SLIDER, .id = T_VOL, .icon = mute ? ASH_ICON_MUTED : ASH_ICON_SPEAKER, .value = vol, .flags = ASH_TRAY | ASH_SCENE | (mute ? ASH_FADED : 0), .partner = T_MUTE);
         ADD("Sound comes out of", "", .kind = ASH_LINE, .icon = ASH_ICON_SPEAKER);
         for (int i = 0; i < (int)_countof(SOUND); i++) if (!strcmp(SOUND[i].id, sound)) now = i;
-        ADD("Another output", "", .kind = ASH_SELECT, .id = T_SOUND, .value = now);
+        ADD("Another output", "", .kind = ASH_SELECT, .id = T_SOUND, .value = now, .flags = ASH_SCENE);
         for (int i = 0; i < (int)_countof(SOUND); i++) ADD(SOUND[i].name, "", .kind = ASH_OPTION, .value = i);
         ADD("Input", "", .kind = ASH_LINE, .icon = ASH_ICON_LINK);
         now = 0; sscanf_s(front, "com.webos.app.hdmi%d", &now);
-        ADD("Showing an app", "", .kind = ASH_SELECT, .id = T_INPUT, .value = now ? now : -1);
+        ADD("Showing an app", "", .kind = ASH_SELECT, .id = T_INPUT, .value = now ? now : -1, .flags = ASH_SCENE);
         for (int i = 0; i < (in_n ? in_n : 4); i++) {
             if (in_n) snprintf(t, sizeof t, "HDMI %d%s%s", In[i].port, In[i].name[0] ? ": " : "", In[i].name); else snprintf(t, sizeof t, "HDMI %d", i + 1);
             ADD(t, "", .kind = ASH_OPTION, .value = in_n ? In[i].port : i + 1);
@@ -452,7 +452,7 @@ static int items(AshItem *out, int cap) {
         for (int i = 0; i < apps; i++) if (!strcmp(app_n ? App[i].id : KNOWN[i].id, front)) now = i;
         ADD("Choose", "", .kind = ASH_SELECT, .id = T_APP, .value = now);
         for (int i = 0; i < apps; i++) ADD(app_n ? App[i].name : KNOWN[i].name, "", .kind = ASH_OPTION, .value = i);
-        ADD("Screen", "Turning it off keeps the sound playing.", .kind = ASH_LINE, .icon = ASH_ICON_SCREEN); ADD("TV screen", "", .kind = ASH_SWITCH, .id = T_SCREEN, .value = screen, .flags = ASH_TRAY);
+        ADD("Screen", "Turning it off keeps the sound playing.", .kind = ASH_LINE, .icon = ASH_ICON_SCREEN); ADD("TV screen", "", .kind = ASH_SWITCH, .id = T_SCREEN, .value = screen, .flags = ASH_TRAY | ASH_SCENE);
         ADD("Remote", "", .kind = ASH_GROUP);
         if (pad_path[0]) {
             static const struct { const char *label; int from, to; } ROW[] = { { "Move", 0, 5 }, { "Menus", 5, 8 }, { "Playback", 8, 12 } };

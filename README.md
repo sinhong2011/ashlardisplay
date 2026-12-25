@@ -34,11 +34,18 @@ AshlarDisplay puts brightness, display settings, and the volume and output of ev
 - **See what is playing.** Moving bars mark the apps and devices making sound now.
 - **Devices.** Choose the default output and microphone, and set their volume.
 
+### Scenes
+
+Set everything the way you like it and keep it under a name, such as *Work* or *Movie*. One click on the Scenes page or in the tray brings it all back.
+
+- **What it remembers.** Which screens are on, brightness, contrast, HDR and picture; the sound output, its volume and mute; and what the plugins offer, such as TV power and light colours.
+- **What it leaves alone.** Resolution, arrangement and the volume of single apps. You can also leave out displays, sound or plugins for each scene.
+
 ### Tray panel
 
 ![Tray panel](docs/media/tray.png)
 
-Click the tray icon for brightness, HDR, sound, each app's volume and output, the TV and the lights. Double-click it for the full window.
+Click the tray icon for scenes, brightness, HDR, sound, each app's volume and output, the TV and the lights. Double-click it for the full window.
 
 Shortcuts can be turned on in Settings: `Ctrl`+`Alt`+`Page Up` or `Page Down` changes brightness, and `Ctrl`+`Alt`+`M` mutes sound.
 
@@ -84,6 +91,7 @@ The app has no account and no telemetry. It contacts GitHub only when you check 
 - Some monitors answer a locked control with their previous reply, so `display.c` cross-checks every DDC/CI reading before showing or writing it.
 - Below 30% brightness, a click-through black window does the dimming. It cannot cover exclusive full-screen games or the mouse pointer.
 - A change to resolution, refresh rate, rotation, main display, mirroring or which screens are on goes back after 15 seconds unless you keep it. Quitting also goes back.
+- A scene that turns a screen on or off asks the same question. It turns on the screens it needs before it turns others off, and waits up to 45 seconds for a TV that has to wake up.
 - Warmth, gamma and image contrast use the graphics card's gamma ramp. The original is restored on exit.
 - Setting the default sound device, an app's own output and SDR brightness uses private Windows interfaces, because there are no public ones.
 - LG TV plugin: the TV's certificate is pinned when you pair. The pairing key is encrypted for your Windows user in `%LOCALAPPDATA%\AshlarDisplay\settings.ini`.
@@ -115,12 +123,14 @@ plugins\ram\build.cmd
 | `main.blood` | State, updates and the window loop |
 | `widgets.blood` | Palette, motion, icons and shared controls |
 | `view.blood` | The pages |
+| `scenes.blood`, `news.blood` | The Scenes and What's new pages |
 | `native.blood` | Bindings to the C layer; its numbers match `native/ash.h` |
 | `app_tests.blood` | Headless tests |
 | `native/display.c` | Modes, HDR, SDR brightness, DDC/CI brightness and contrast |
 | `native/audio.c` | Outputs, microphones, app volumes and app outputs (Core Audio) |
 | `native/picture.c` | The icons of the apps in the mixer |
 | `native/update.c` | Updates and plugin downloads from GitHub Releases |
+| `native/scene.c` | Keeps scenes and applies them step by step |
 | `native/plugin.c` | Finds, loads and unloads plugins |
 | `native/ash_plugin.h` | The interface a plugin implements |
 | `plugins/lgtv/` | The LG TV plugin: webOS discovery, pairing, control and Wake-on-LAN |
@@ -132,7 +142,7 @@ Each native module has a worker thread and a locked snapshot. The UI reads the s
 
 ### Write a plugin
 
-A plugin is a DLL in the `plugins` folder. It exports `ash_plugin` and describes its controls as a list of items; the app draws them on a page of their own and, when asked, in the tray panel. [`native/ash_plugin.h`](native/ash_plugin.h) is the whole interface, and [`plugins/ram/ram.c`](plugins/ram/ram.c) is a small example.
+A plugin is a DLL in the `plugins` folder. It exports `ash_plugin` and describes its controls as a list of items; the app draws them on a page of their own and, when asked, in the tray panel. Items marked `ASH_SCENE` are remembered by scenes. [`native/ash_plugin.h`](native/ash_plugin.h) is the whole interface, and [`plugins/ram/ram.c`](plugins/ram/ram.c) is a small example.
 
 A plugin runs inside the app with the same rights, so add only ones you trust. Turn a plugin off before replacing its DLL.
 

@@ -516,6 +516,7 @@ void display_set(uint32_t id, int f, int v) {
     else want(id, f, v);
     LeaveCriticalSection(&W.cs); SetEvent(W.wake);
 }
+void display_set_one(uint32_t id, int f, int v) { EnterCriticalSection(&W.cs); want(id, f, v); LeaveCriticalSection(&W.cs); SetEvent(W.wake); } // whatever "same brightness everywhere" says
 void display_brightness(int value, int relative) {
     EnterCriticalSection(&W.cs);
     for (int i = 0; i < N; i++) if (!S[i].off) want(S[i].id, D_LEVEL, relative ? level_read(&S[i]) + value : value);

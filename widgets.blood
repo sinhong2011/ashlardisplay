@@ -13,7 +13,7 @@ const F_MED: u8 = 18u8
 const F_SEMI: u8 = 19u8
 const F_HEAD: u8 = 20u8
 
-enum Ico { Monitor, Speaker, Muted, Tv, Bulb, Gear, Sun, Contrast, Expand, Refresh, Text, Rotate, Hdr, Heat, Wave, Sync, Copy, Power, Keys, Tray, Paint, Down, Up, Pair, Check, Apps, Link, Plug, Moon, Mic, NoMic, Speakers, Headphones, Headset, Digital }
+enum Ico { Monitor, Speaker, Muted, Tv, Bulb, Gear, Sun, Contrast, Expand, Refresh, Text, Rotate, Hdr, Heat, Wave, Sync, Copy, Power, Keys, Tray, Paint, Down, Up, Pair, Check, Apps, Link, Plug, Moon, Mic, NoMic, Speakers, Headphones, Headset, Digital, Scenes, Work, Movie, Game, Music, Star }
 
 fn white(a: f32) -> ui.Color { ui.Color.from_rgb(0xffffffu32, a) }
 fn solid(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
@@ -69,6 +69,12 @@ fn glyph(what: Ico) -> str {
         .Contrast => ""
         .Expand => ""
         .Refresh => ""
+        .Scenes => "\u{e81e}"
+        .Work => "\u{e821}"
+        .Movie => "\u{e8b2}"
+        .Game => "\u{e7fc}"
+        .Music => "\u{e8d6}"
+        .Star => "\u{e734}"
         .Text => ""
         .Rotate => ""
         .Hdr => ""

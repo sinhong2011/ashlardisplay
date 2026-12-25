@@ -94,9 +94,9 @@ void ash_start(void) {
     static LONG started = 0;
     if (InterlockedExchange(&started, 1)) return;
     WSADATA wd; WSAStartup(MAKEWORD(2, 2), &wd);
-    tray_init(); display_start(); fx_init(); audio_start(); fx_start(); tray_start(); plugin_start(); update_start();
+    tray_init(); display_start(); fx_init(); audio_start(); fx_start(); tray_start(); plugin_start(); scene_start(); update_start();
 }
-void ash_stop(void) { InterlockedExchange(&g_stop, 1); update_stop(); fx_stop(); display_stop(); plugin_stop(); tray_stop(); cfg_flush(); }
+void ash_stop(void) { InterlockedExchange(&g_stop, 1); update_stop(); scene_stop(); fx_stop(); display_stop(); plugin_stop(); tray_stop(); cfg_flush(); }
 void ash_hide(void) { tray_hide_main(); }
 
 int32_t ash_count(int32_t kind) {
@@ -104,6 +104,7 @@ int32_t ash_count(int32_t kind) {
     if (kind == K_DEVICE || kind == K_APP || kind == K_MIC) return audio_count(kind);
     if (kind == K_PLUGIN) return plugin_count();
     if (kind == K_SHOP) return shop_count();
+    if (kind == K_SCENE) return scene_count();
     return 0;
 }
 uint32_t ash_id(int32_t kind, int32_t ix) {
@@ -111,6 +112,7 @@ uint32_t ash_id(int32_t kind, int32_t ix) {
     if (kind == K_DEVICE || kind == K_APP || kind == K_MIC) return audio_id(kind, ix);
     if (kind == K_PLUGIN) return plugin_id(ix);
     if (kind == K_SHOP) return (uint32_t)ix + 1;
+    if (kind == K_SCENE) return scene_id(ix);
     return 0;
 }
 static AshItem items[MAX_ITEMS]; static int items_n;    // the list being read, on the UI thread
@@ -125,6 +127,7 @@ int32_t ash_get(int32_t kind, uint32_t id, int32_t f) {
         const AshItem *t = &items[i]; return k == 0 ? t->kind : k == 1 ? t->id : k == 2 ? t->icon : k == 3 ? t->value : k == 4 ? t->flags : t->partner;
     }
     case K_SHOP: return shop_get(id, f);
+    case K_SCENE: return scene_get(id, f);
     case K_PREF: if (f == P_TRAY) return cfg_int(L"close_hides", 1);
         if (f >= P_UPDATE_AUTO) return update_get(f);
         return f == P_HOTKEYS ? cfg_int(L"hotkeys", 0) : f == P_SYNC ? cfg_int(L"sync", 0) : f == P_BACKDROP ? backdrop_get() : f == P_VISIBLE ? main_visible() : f == P_LANG ? lang_pick() : f == P_LANG_NOW ? lang_now() : autostart_get();
@@ -142,6 +145,7 @@ void ash_set(int32_t kind, uint32_t id, int32_t f, int32_t v) {
         else if (f == PL_ENABLE) plugin_enable(id, v); else if (f == PL_SCAN) plugin_scan(); else if (f == PL_FOLDER) plugin_folder();
         break;
     case K_SHOP: shop_fetch(id); break;
+    case K_SCENE: scene_set(id, f, v); break;
     case K_PREF:
         if (f == P_HOTKEYS) { cfg_set_int(L"hotkeys", v != 0); tray_prefs_changed(); }
         else if (f == P_LANG) lang_set(v);
@@ -157,6 +161,7 @@ int32_t ash_text(int32_t kind, uint32_t id, int32_t f, uint8_t *out, size_t cap)
     if (kind == K_DISPLAY) return display_text(id, out, cap);
     if (kind == K_DEVICE || kind == K_APP || kind == K_MIC) return audio_text(kind, id, out, cap);
     if (kind == K_PREF || kind == K_SHOP) { wchar_t w[24]; if (kind == K_SHOP) shop_name(id, w, 24); else update_text(f, w, 24); return ash_utf8(w, out, cap); }
+    if (kind == K_SCENE) { wchar_t w[32]; scene_name(id, w, 32); return ash_utf8(w, out, cap); }
     if (kind == K_PLUGIN) {
         int i = (f - PL_ITEM_AT) / 8; wchar_t w[192];
         if (f < PL_ITEM_AT) { plugin_name(id, w, 64); return ash_utf8(w, out, cap); }
@@ -166,5 +171,6 @@ int32_t ash_text(int32_t kind, uint32_t id, int32_t f, uint8_t *out, size_t cap)
     }
     return 0;
 }
+uint32_t ash_scene(uint32_t id, int32_t icon, const uint8_t *s, size_t n) { return scene_keep(id, icon, s, n); }
 // Returns 1 when the plugin accepted the text.
 int32_t ash_plugin_text(uint32_t id, int32_t item, const uint8_t *s, size_t n) { return plugin_set_text(id, item, s, n); }

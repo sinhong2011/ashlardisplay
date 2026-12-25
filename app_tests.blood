@@ -491,3 +491,52 @@ test "the What's new page offers the update and goes back" {
     w.input_with(mut s, .Activate { id: body.child("top").child("back") }, draw, on_test)
     assert s.page == Page.Settings
 }
+
+test "a scene says what it sets, and leaves out what is turned off" {
+    let x = Scene { id: 1u32, name: "Movie", have: 7 }
+    assert scene_parts(0, x) == "Displays, Sound, Plugins"
+    x.skip = 2
+    assert scene_parts(0, x) == "Displays, Plugins"
+    x.skip = 7
+    assert scene_parts(0, x) == "Changes nothing"
+}
+
+test "using a scene marks only that one as busy, and deleting removes it" {
+    let s = sample()
+    s.scenes = [Scene { id: 1u32, name: "Work", missed: 2 }, Scene { id: 2u32, name: "Movie", busy: true }]
+    apply(mut s, SCENE, 1u32, SCN_APPLY, 1)
+    assert s.scenes[0].busy && s.scenes[0].missed == 0 && !s.scenes[1].busy
+    editing(mut s, 1u32)
+    apply(mut s, SCENE, 1u32, SCN_DELETE, 1)
+    assert s.scenes.len() == 1u64 && s.scenes[0].id == 2u32 && s.editing == 0u32
+}
+
+test "deleting a scene takes a second click" {
+    let s = sample()
+    s.page = .Scenes
+    s.scenes = [Scene { id: 1u32, name: "Work", have: 3 }]
+    s.editing = 1u32
+    let line = ui.key("window").child("root").child("p_scenes").child("body").child("s1").child("more").child("again")
+    let w = ui.Scene.open<Msg>(1024, 980.0, 900.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.rect_of(line.child("delete")) != .None
+    assert w.rect_of(line.child("really")) == .None
+    s.sure = true
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: line.child("really") }, draw, on_test)
+    assert s.scenes.len() == 0u64
+}
+
+test "a full list of scenes offers no new one" {
+    let s = sample()
+    s.page = .Scenes
+    for i in 0..MAX_SCENES { s.scenes.push(Scene { id: i.to_u32() + 1u32, name: "S${i}" }) }
+    let body = ui.key("window").child("root").child("p_scenes").child("body")
+    let w = ui.Scene.open<Msg>(1024, 980.0, 900.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.rect_of(body.child("new")) == .None
+    assert w.rect_of(body.child("s8")) != .None
+}
