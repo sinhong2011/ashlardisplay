@@ -32,6 +32,7 @@ static void **asked; static void *before;
 static int put(void *f) { DWORD was; if (!VirtualProtect(asked, sizeof *asked, PAGE_READWRITE, &was)) return 0; *asked = f; VirtualProtect(asked, sizeof *asked, was, &was); return 1; }
 static HRESULT STDMETHODCALLTYPE answer(void *t, void **out) { (void)t; put(before); *out = &own; return S_OK; }
 void ash_fonts(void) {
+    update_begin();                                 // before the window and the hardware
     void *d = NULL, *sys = NULL; HMODULE m = LoadLibraryExW(L"dwrite.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     HRESULT (WINAPI *make)(int, const GUID *, void **) = m ? (HRESULT (WINAPI *)(int, const GUID *, void **))(void *)GetProcAddress(m, "DWriteCreateFactory") : NULL;
     if (by_lang[0] || !make || FAILED(make(0, &FACTORY3, &d)) || FAILED(((GetFallback)SLOT(d, 26))(d, &sys))) return;

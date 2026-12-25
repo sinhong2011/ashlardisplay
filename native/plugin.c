@@ -97,6 +97,11 @@ void plugin_scan(void) { if (wake) SetEvent(wake); }
 void plugin_folder(void) { wchar_t d[MAX_PATH]; if (folder(d)) { CreateDirectoryW(d, NULL); ShellExecuteW(NULL, L"open", d, NULL, NULL, SW_SHOWNORMAL); } }
 
 static Plug *find(uint32_t id) { for (int i = 0; i < PN; i++) if (P[i].id == id) return &P[i]; return NULL; } // gate held
+int plugin_here(const wchar_t *file) {               // the same file downloaded by hand has dots for spaces
+    int here = 0; AcquireSRWLockShared(&gate);
+    for (int i = 0; i < PN && !here; i++) { const wchar_t *a = P[i].file, *b = file; while (*a && (towlower(*a) == towlower(*b) || (*a == L'.' && *b == L' '))) a++, b++; here = !*a && !*b; }
+    ReleaseSRWLockShared(&gate); return here;
+}
 int plugin_count(void) { AcquireSRWLockShared(&gate); int n = PN; ReleaseSRWLockShared(&gate); return n; }
 uint32_t plugin_id(int ix) { AcquireSRWLockShared(&gate); uint32_t v = ix >= 0 && ix < PN ? P[ix].id : 0; ReleaseSRWLockShared(&gate); return v; }
 int plugin_get(uint32_t id, int f) {
