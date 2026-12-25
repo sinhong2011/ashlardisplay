@@ -1,0 +1,113 @@
+/// The What's new page: the change log, read from Markdown and drawn as one card per version.
+namespace ashlardisplay
+
+/// `kind`: 1 a highlight, 2 a fix, 0 a plain paragraph. `lead` is the bold opening of the point.
+struct Change { kind: i32, lead: str = "", text: str = "" }
+struct Release { version: str, date: str = "", changes: Vec<Change> = [] }
+
+/// The text from byte `from` to `to`, without the marks for code and emphasis.
+fn plain(line: Vec<u8>, from: u64, to: u64) -> str {
+    let out: Vec<u8> = []
+    for i in from..to { if line[i] != 96u8 && line[i] != 42u8 && line[i] != 13u8 { out.push(line[i]) } }
+    std.text.from_utf8(out) ?? ""
+}
+fn read_line(mut all: Vec<Release>, mut kind: i32, line: Vec<u8>) {
+    let n = line.len()
+    if n > 3u64 && line[0] == 35u8 && line[1] == 35u8 && line[2] == 32u8 {
+        // "## 0.3.0 - 2026-12-25"
+        let at = 3u64
+        while at < n && line[at] != 32u8 && line[at] != 13u8 { at += 1u64 }
+        all.push(Release { version: plain(line, 3u64, at), date: if at + 3u64 < n { plain(line, at + 3u64, n) } else { "" } })
+        kind = 0
+    } else if n > 4u64 && line[0] == 35u8 && line[1] == 35u8 && line[2] == 35u8 {
+        kind = match plain(line, 4u64, n) { "Fixes" => 2, _ => 1 }
+    } else if n > 1u64 && line[0] != 35u8 && all.len() > 0u64 {
+        let last = all.len() - 1u64
+        if n > 2u64 && line[0] == 45u8 && line[1] == 32u8 { 
+            // "- **What it does.** The details."
+            let from = 2u64
+            if n > 6u64 && line[2] == 42u8 && line[3] == 42u8 {
+                let at = 4u64
+                while at + 1u64 < n && !(line[at] == 42u8 && line[at + 1u64] == 42u8) { at += 1u64 }
+                if at + 1u64 < n { from = at + 2u64 }
+            }
+            let lead = if from > 2u64 { plain(line, 4u64, from - 2u64) } else { "" }
+            while from < n && line[from] == 32u8 { from += 1u64 }
+            all[last].changes.push(Change { kind: if kind == 0 { 1 } else { kind }, lead: move lead, text: plain(line, from, n) })
+        }
+        else { all[last].changes.push(Change { kind: 0, text: plain(line, 0u64, n) }) }
+    }
+}
+fn releases(text: Vec<u8>) -> Vec<Release> {
+    let all: Vec<Release> = []
+    let line: Vec<u8> = []
+    let kind = 0
+    for c in text {
+        if c == 10u8 { read_line(mut all, mut kind, line); line.truncate(0u64) } else { line.push(c) }
+    }
+    read_line(mut all, mut kind, line)
+    all
+}
+
+fn kind_name(n: i32) -> str { if n == 1 { "Highlights" } else { "Fixes" } }
+fn kind_color(n: i32) -> ui.Color { if n == 1 { c_accent_text() } else { c_good() } }
+
+/// A small label on a tint of its own colour.
+fn tag(mut v: ui.View<Msg>, key: str, text: str, color: ui.Color) {
+    let st = v.style(ui.Style { corners: .Capsule, bg: .Some(color.with_alpha(0.16)), pad: ui.Insets.xy(9.0, 3.0) })
+    v.row(key, ui.Box { w: .Hug, style: st }) { mut v => say(mut v, "text", text, 11.5, F_SEMI, color) }
+}
+
+fn release_card(s: State, mut v: ui.View<Msg>, r: Release, fresh: bool) {
+    let l = s.prefs.lang
+    v.row("r${r.version}", ui.Box { gap: 20.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 6.0 } }) { mut v =>
+        v.col("when", ui.Box { w: .Fixed { pt: 116.0 }, gap: 6.0, pad: ui.Insets { left: 2.0, top: 14.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            say(mut v, "version", r.version, 20.0, F_HEAD, c_text())
+            if r.date != "" { say(mut v, "date", r.date, 12.5, F_TEXT, c_dim()) }
+            if fresh { tag(mut v, "tag", tr(l, "New"), c_accent_text()) }
+            else if r.version == s.prefs.version { tag(mut v, "tag", tr(l, "Installed"), c_soft()) }
+        }
+        let card = v.style(ui.Style { bg: .Some(c_card()), radius: 12.0, pad: ui.Insets.xy(20.0, 16.0) })
+        v.col("card", ui.Box { w: .Fill, gap: 11.0, style: card }) { mut v =>
+            for i in 0..r.changes.len() {
+                let c = r.changes[i]
+                if c.kind == 0 { v.row("p${i}", ui.Box { w: .Fill }) { mut v => say(mut v, "text", c.text, 13.0, F_TEXT, c_soft()) }; continue }
+                if i == 0u64 || r.changes[i - 1u64].kind != c.kind {
+                    v.row("k${i}", ui.Box { pad: ui.Insets { left: 0.0, top: if i == 0u64 { 0.0 } else { 8.0 }, right: 0.0, bottom: 0.0 } }) { mut v => tag(mut v, "tag", tr(l, kind_name(c.kind)), kind_color(c.kind)) }
+                }
+                v.row("c${i}", ui.Box { w: .Fill, gap: 11.0 }) { mut v =>
+                    v.col("mark", ui.Box { w: .Fixed { pt: 8.0 }, pad: ui.Insets { left: 3.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                        let dot = v.style(ui.Style { corners: .Circle, bg: .Some(kind_color(c.kind)) })
+                        v.row("dot", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 }, style: dot }) { mut v => v.decorative() }
+                    }
+                    v.col("body", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                        if c.lead != "" { say(mut v, "lead", c.lead, 14.0, F_SEMI, c_text()) }
+                        if c.text != "" { say(mut v, "text", c.text, 13.0, F_TEXT, if c.lead == "" { c_text() } else { c_soft() }) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn news_page(s: State, mut v: ui.View<Msg>) {
+    let l = s.prefs.lang
+    let w = page_w(mut v)
+    v.key(.Escape, ui.Mods {}, Msg.Go { page: .Settings })
+    v.row("top", ui.Box { w: .Fixed { pt: w }, align: .Center, gap: 10.0 }) { mut v =>
+        heading(mut v, tr(l, "What's new"))
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        push(mut v, "github", tr(l, "View on GitHub"), .Plain, .Hug, Msg.Set { kind: PREF, id: 0u32, field: P_UPDATE, value: DO_PAGE })
+        push(mut v, "back", tr(l, "Back"), .Plain, .Hug, Msg.Go { page: .Settings })
+    }
+    // The update itself is offered here too, above what it brings.
+    if s.prefs.update >= UP_FOUND { group(mut v, "offer") { mut v => update_line(s, mut v) } }
+    let fresh = false
+    if s.prefs.update >= UP_FOUND { for r in s.news { if r.version == s.prefs.version { fresh = true } } }
+    v.col("list", ui.Box { w: .Fixed { pt: w } }) { mut v =>
+        for r in s.news {
+            if r.version == s.prefs.version { fresh = false }
+            release_card(s, mut v, r, fresh)
+        }
+    }
+}

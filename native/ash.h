@@ -26,7 +26,7 @@ enum { PL_STATE, PL_ICON, PL_ITEMS, PL_ENABLE, PL_SCAN, PL_FOLDER, PL_ITEM_AT = 
 enum { PLUG_OFF, PLUG_ON, PLUG_FAILED, PLUG_OTHER_VERSION, PLUG_BUSY, PLUG_STUCK };
 #define MAX_ITEMS 96
 // Preference fields.
-enum { P_HOTKEYS = 1, P_AUTOSTART, P_SYNC, P_BACKDROP, P_VISIBLE, P_LANG, P_LANG_NOW, P_UPDATE_AUTO, P_UPDATE, P_UPDATE_PCT }; // backdrop: 1 when the window shows Mica
+enum { P_HOTKEYS = 1, P_AUTOSTART, P_SYNC, P_BACKDROP, P_VISIBLE, P_LANG, P_LANG_NOW, P_UPDATE_AUTO, P_UPDATE, P_UPDATE_PCT, P_TRAY, P_NOTES }; // P_TRAY: the close button hides the window. P_NOTES: another number whenever ash_notes has other text // backdrop: 1 when the window shows Mica
 
 // P_UPDATE reads what the updater is doing, and is set to what it should do.
 enum { UP_IDLE, UP_CHECK, UP_NEWEST, UP_FOUND, UP_LOAD, UP_INSTALL, UP_OFFLINE, UP_BAD, UP_FOLDER, UP_REFUSED };
@@ -66,7 +66,7 @@ int plugin_count(void); uint32_t plugin_id(int ix); int plugin_get(uint32_t id, 
 int plugin_items(uint32_t id, AshItem *out, int cap); void plugin_set(uint32_t id, int item, int v);
 int plugin_set_text(uint32_t id, int item, const uint8_t *s, size_t n); void plugin_enable(uint32_t id, int on);
 
-void update_begin(void); void update_start(void); void update_stop(void); int update_get(int f); void update_set(int f, int v); void update_text(int f, wchar_t *out, size_t cap);
+void update_begin(void); void update_start(void); void update_stop(void); int update_get(int f); void update_set(int f, int v); void update_text(int f, wchar_t *out, size_t cap); int update_notes(uint8_t *out, size_t cap);
 int shop_count(void); int shop_get(uint32_t id, int f); void shop_fetch(uint32_t id); void shop_name(uint32_t id, wchar_t *out, size_t cap); int plugin_here(const wchar_t *file);
 void tray_init(void); void tray_start(void); void tray_stop(void); void tray_hide_main(void); void tray_prefs_changed(void);
 void tray_show_main(void); void tray_quit(void);

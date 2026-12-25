@@ -20,7 +20,7 @@
 #endif
 #define UP_REPO L"/sinhong2011/ashlardisplay/releases"
 #define EXE L"ashlardisplay.exe"
-enum { MAX_SIZE = 64 << 20, MAX_FILES = 16 };
+enum { MAX_SIZE = 64 << 20, MAX_FILES = 16, NOTES_MAX = 64 << 10 };
 
 // The plugins published with every version. Release files have dots for spaces.
 static const wchar_t *const SHOP[] = { L"LG TV.dll", L"RAM lights.dll" }; static volatile LONG shop[_countof(SHOP)];
@@ -62,6 +62,33 @@ end:
     return body;
 }
 
+// What changed, in the app's three languages: the text this version was built with, or the one of a newer version.
+static const uint8_t OWN_EN[] = {
+#embed "../CHANGELOG.md"
+}, OWN_HANT[] = {
+#embed "../docs/changelog/zh-Hant.md"
+}, OWN_HANS[] = {
+#embed "../docs/changelog/zh-Hans.md"
+};
+static const struct { const uint8_t *b; DWORD n; const char *file; } OWN[] = { { OWN_EN, sizeof OWN_EN, "CHANGELOG.md" }, { OWN_HANT, sizeof OWN_HANT, "CHANGELOG.zh-Hant.md" }, { OWN_HANS, sizeof OWN_HANS, "CHANGELOG.zh-Hans.md" } };
+static struct { uint8_t *b; DWORD n; } later[_countof(OWN)]; static volatile LONG later_rev;
+int update_notes(uint8_t *out, size_t cap) {
+    int l = lang_now(); AcquireSRWLockShared(&text_lock);
+    const uint8_t *b = later[l].b ? later[l].b : OWN[l].b; DWORD n = later[l].b ? later[l].n : OWN[l].n;
+    int ok = n <= cap; if (ok) memcpy(out, b, n);
+    ReleaseSRWLockShared(&text_lock); return ok ? (int)n : 0;
+}
+static uint8_t *asset(const wchar_t *v, const char *name, DWORD *n, int show); static int genuine(const uint8_t *b, DWORD n, const char *sums, DWORD sn, const char *name);
+static void fetch_notes(const wchar_t *v) {         // without them the update still works
+    DWORD sn = 0; char *sums = (char *)asset(v, "SHA256SUMS.txt", &sn, 0); if (!sums) return;
+    for (int i = 0; i < (int)_countof(OWN); i++) {
+        DWORD n = 0; uint8_t *b = asset(v, OWN[i].file, &n, 0); if (!b) continue;
+        if (n > NOTES_MAX || !genuine(b, n, sums, sn, OWN[i].file)) { free(b); continue; }
+        AcquireSRWLockExclusive(&text_lock); uint8_t *was = later[i].b; later[i].b = b; later[i].n = n; later_rev++; ReleaseSRWLockExclusive(&text_lock); free(was);
+    }
+    free(sums);
+}
+
 static int check(void) {
     wchar_t to[512]; get(UP_REPO L"/latest", to, 512, NULL, 0);
     wchar_t *v = wcsstr(to, UP_REPO L"/tag/v"); int n[3];
@@ -69,6 +96,7 @@ static int check(void) {
     cfg_set_int(L"update_at", (int)(time(NULL) / 3600));
     if (!update_newer(v, ASH_VERSION)) return UP_NEWEST;
     AcquireSRWLockExclusive(&text_lock); wcscpy_s(found, 24, v); ReleaseSRWLockExclusive(&text_lock);
+    fetch_notes(v);
     return UP_FOUND;
 }
 
@@ -215,7 +243,7 @@ static DWORD WINAPI work(void *arg) {
 }
 void update_start(void) { wake = CreateEventW(NULL, FALSE, FALSE, NULL); HANDLE t = CreateThread(NULL, 0, work, NULL, 0, NULL); if (t) CloseHandle(t); }
 void update_stop(void) { AcquireSRWLockExclusive(&swapping); } // never in the middle of a swap, and none after this
-int update_get(int f) { return f == P_UPDATE_AUTO ? cfg_int(L"update_auto", 0) : f == P_UPDATE_PCT ? (int)pct : (int)state; }
+int update_get(int f) { return f == P_NOTES ? (int)later_rev * 4 + lang_now() + 1 : f == P_UPDATE_AUTO ? cfg_int(L"update_auto", 0) : f == P_UPDATE_PCT ? (int)pct : (int)state; }
 void update_set(int f, int v) {
     if (f == P_UPDATE_AUTO) { cfg_set_int(L"update_auto", v != 0); if (v) SetEvent(wake); return; }
     if (v == UP_DO_PAGE) { ShellExecuteW(NULL, L"open", L"https://github.com" UP_REPO L"/latest", NULL, NULL, SW_SHOWNORMAL); return; }

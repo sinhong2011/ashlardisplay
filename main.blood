@@ -2,7 +2,7 @@
 /// it changes what is shown and returns the native call to make.
 namespace ashlardisplay
 
-@derive(Copy, Eq) enum Page { Displays, Sound, Plugin, Settings }
+@derive(Copy, Eq) enum Page { Displays, Sound, Plugin, Settings, News }
 
 enum Msg {
     Tick
@@ -48,6 +48,9 @@ struct State {
     /// The plugin whose page is open.
     plugin: u32 = 0u32
     prefs: Prefs = Prefs {}
+    /// The change log, and the P_NOTES number it was read at.
+    news: Vec<Release> = []
+    news_rev: i32 = 0
     /// What is being typed, and into which plugin's field; item 0 means nowhere.
     typed: str = ""
     typed_id: u32 = 0u32
@@ -98,6 +101,7 @@ fn apply(mut s: State, kind: i32, id: u32, field: i32, value: i32) {
         if field == 1 { s.prefs.hotkeys = value == 1 }
         if field == 2 { s.prefs.autostart = value == 1 }
         if field == 3 { s.prefs.sync = value == 1 }
+        if field == P_TRAY { s.prefs.tray = value == 1 }
         if field == P_UPDATE_AUTO { s.prefs.update_auto = value == 1 }
         if field == P_UPDATE && value == DO_CHECK { s.prefs.update = UP_CHECK }
         if field == P_UPDATE && value == DO_INSTALL { s.prefs.update = UP_LOAD; s.prefs.update_pct = 0 }
@@ -173,6 +177,10 @@ fn hauled(mut s: State, id: u32, dx: f32, dy: f32, k: f32, live: bool) -> bool {
 fn opening(mut s: State, id: u32, field: i32) { s.open = if s.open == field && s.open_id == id { 0 } else { field }; s.open_id = id }
 fn typing(mut s: State, id: u32, item: i32, move text: str) { s.typed = move text; s.typed_id = id; s.typed_item = item; s.refused = false }
 
+fn read_newer_news(mut s: State) needs { Native } {
+    let rev = Native.get(PREF, 0u32, P_NOTES)
+    if s.page == Page.News && s.news_rev != rev { s.news = read_news(); s.news_rev = rev }
+}
 fn refresh(mut s: State) needs { Native, ui.WindowHost } {
     s.displays = read_displays()
     s.revert = Native.get(DISPLAY, 0u32, 8)
@@ -185,6 +193,7 @@ fn refresh(mut s: State) needs { Native, ui.WindowHost } {
     s.offers = read_offers()
     leave_missing(mut s)
     s.prefs = read_prefs()
+    read_newer_news(mut s)
 }
 
 fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { Native, ui.WindowHost } {
@@ -195,7 +204,7 @@ fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             if seen { refresh(mut s) }
             cmds.after(std.time.millis(if seen { 500 } else { 1000 }), .Tick)
         }
-        .Go { page } => { s.page = page; s.open = 0 }
+        .Go { page } => { s.page = page; s.open = 0; read_newer_news(mut s) }
         .Set { kind, id, field, value } => {
             apply(mut s, kind, id, field, value)
             Native.set(kind, id, field, value)

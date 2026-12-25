@@ -499,8 +499,8 @@ fn update_line(s: State, mut v: ui.View<Msg>) {
         _ => tr(l, trouble(n))
     }
     line(mut v, "update", .Refresh, "AshlarDisplay ${s.prefs.version}", about) { mut v =>
+        if n != UP_LOAD && n != UP_LOAD + 1 && s.page != Page.News { push(mut v, "news", tr(l, "What's new"), .Plain, .Hug, Msg.Go { page: .News }) }
         if n == UP_FOUND {
-            push(mut v, "news", tr(l, "What's new"), .Plain, .Hug, Msg.Set { kind: PREF, id: 0u32, field: P_UPDATE, value: DO_PAGE })
             push(mut v, "get", tr(l, "Update and restart"), .Main, .Hug, Msg.Set { kind: PREF, id: 0u32, field: P_UPDATE, value: DO_INSTALL })
         } else if n >= UP_OFFLINE { push(mut v, "again", tr(l, "Try again"), .Plain, .Hug, Msg.Set { kind: PREF, id: 0u32, field: P_UPDATE, value: DO_INSTALL }) }
         else if n == 0 || n == 2 { push(mut v, "check", tr(l, "Check now"), .Plain, .Hug, Msg.Set { kind: PREF, id: 0u32, field: P_UPDATE, value: DO_CHECK }) }
@@ -520,7 +520,10 @@ fn settings_page(s: State, mut v: ui.View<Msg>) {
             picker(mut v, "set", tr(l, "Language"), [tr(l, "Follow Windows"), "English", "繁體中文", "简体中文"][s.prefs.lang_pick.to_u64()], 200.0, [tr(l, "Follow Windows"), "English", "繁體中文", "简体中文"], [], [0i32, 1i32, 2i32, 3i32], s.prefs.lang_pick, s.open == P_LANG && s.open_id == 0u32, PREF, 0u32, P_LANG)
         }
         rule(mut v, "r3")
-        line(mut v, "tray", .Tray, tr(l, "Keep running in the tray"), tr(l, "Hides this window. Double-click the tray icon to bring it back.")) { mut v => push(mut v, "hide", tr(l, "Hide now"), .Plain, .Hug, Msg.Hide) }
+        line(mut v, "tray", .Tray, tr(l, "Keep running in the tray"), tr(l, "The close button hides this window. Quit from the tray menu.")) { mut v =>
+            push(mut v, "hide", tr(l, "Hide now"), .Plain, .Hug, Msg.Hide)
+            toggle(mut v, "on", tr(l, "Keep running in the tray"), s.prefs.tray, Msg.Set { kind: PREF, id: 0u32, field: P_TRAY, value: flag(!s.prefs.tray) })
+        }
     }
     section(mut v, "s_plugins", tr(l, "Plugins"))
     group(mut v, "plugins") { mut v =>
@@ -579,10 +582,10 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 for p in s.plugins { if p.state == PLUG_ON { nav(mut v, "p${p.id}", tr(l, p.name), plugin_icon(p.icon), s.page == Page.Plugin && s.plugin == p.id, Msg.GoPlugin { id: p.id }) } }
                 v.spacer("gap", .Fill, .Fill)
                 if s.prefs.update == UP_FOUND { v.row("newer", ui.Box { pad: ui.Insets.xy(14.0, 6.0) }) { mut v => pill(mut v, "pill", tr(l, "Update available"), c_accent()) } }
-                nav(mut v, "settings", tr(l, "Settings"), .Gear, s.page == Page.Settings, Msg.Go { page: .Settings })
+                nav(mut v, "settings", tr(l, "Settings"), .Gear, s.page == Page.Settings || s.page == Page.News, Msg.Go { page: .Settings })
             }
             let come = v.style(ui.Style { fade_enter: true, enter_dy: 12.0, transition: .Curve(ui.motion.SETTLE.enter) })
-            let name = match s.page { .Displays => "p_displays", .Sound => "p_sound", .Plugin => "p_plugin${s.plugin}", .Settings => "p_settings" }
+            let name = match s.page { .Displays => "p_displays", .Sound => "p_sound", .Plugin => "p_plugin${s.plugin}", .Settings => "p_settings", .News => "p_news" }
             v.scroll(name, ui.Box { h: .Fill, style: come }) { mut v =>
                 v.col("body", ui.Box { gap: 10.0, style: page }) { mut v =>
                     match s.page {
@@ -590,6 +593,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                         .Sound => sound_page(s, mut v)
                         .Plugin => plugin_page(s, mut v)
                         .Settings => settings_page(s, mut v)
+                        .News => news_page(s, mut v)
                     }
                 }
             }
