@@ -6,13 +6,30 @@
 
 Your screens and sound, in one place. For Windows.
 
-[Download](../../releases/latest) · [Film (28 s)](docs/media/ashlardisplay.mp4) · [What's new](CHANGELOG.md) · [Contribute](CONTRIBUTING.md)
+[![CI](https://github.com/sinhong2011/ashlardisplay/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sinhong2011/ashlardisplay/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/sinhong2011/ashlardisplay)](https://github.com/sinhong2011/ashlardisplay/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Windows 11](https://img.shields.io/badge/Windows-11-0078D4)](#install)
+
+[Download](https://github.com/sinhong2011/ashlardisplay/releases/latest) · [Film (28 s)](docs/media/ashlardisplay.mp4) · [What's new](CHANGELOG.md) · [Contribute](CONTRIBUTING.md) · [Issues](https://github.com/sinhong2011/ashlardisplay/issues)
+
+**English** · [繁體中文](README.zh-Hant.md) · [简体中文](README.zh-Hans.md)
 
 </div>
 
-AshlarDisplay puts brightness, display settings, and the volume and output of every app in one small window, with the everyday controls in a tray panel. Plugins add an LG TV remote and RAM lighting.
+AshlarDisplay is free and open source under the [MIT license](LICENSE). It puts brightness, display settings, and the volume and output of every app in one small window, with the everyday controls in a tray panel. Plugins add an LG TV remote and RAM lighting. The source, releases and issue tracker live on [GitHub](https://github.com/sinhong2011/ashlardisplay).
 
 <p align="center"><a href="docs/media/ashlardisplay.mp4"><img src="docs/media/demo.gif" width="860" alt="Preview: dimming a screen to black, sending an app to headphones, an LG TV and RAM lights"></a></p>
+
+## Contents
+
+- [What it does](#what-it-does)
+- [Install](#install)
+- [Privacy](#privacy)
+- [Things to know](#things-to-know)
+- [Build it yourself](#build-it-yourself)
+- [Contributing](#contributing)
+- [License](#license)
 
 ## What it does
 
@@ -64,13 +81,28 @@ Install them from Settings with one click, and turn them on or off there. To rem
 
 ![The app in English, Traditional Chinese and Simplified Chinese](docs/media/languages.png)
 
-English, 繁體中文 and 简体中文. The app follows Windows unless you choose one in Settings.
+English, 繁體中文 and 简体中文. The app follows Windows unless you choose one in Settings. The matching change logs are in [CHANGELOG.md](CHANGELOG.md), [docs/changelog/zh-Hant.md](docs/changelog/zh-Hant.md) and [docs/changelog/zh-Hans.md](docs/changelog/zh-Hans.md).
 
 ## Install
 
 You need 64-bit Windows 11. Windows 10 has not been tested.
 
-1. Download `ashlardisplay.exe` from [Releases](../../releases/latest).
+**winget**
+
+```powershell
+winget install sinhong2011.AshlarDisplay
+```
+
+**Scoop**
+
+```powershell
+scoop bucket add sinhong2011 https://github.com/sinhong2011/scoop-bucket
+scoop install ashlardisplay
+```
+
+**Or download the file**
+
+1. Download `ashlardisplay.exe` from [Releases](https://github.com/sinhong2011/ashlardisplay/releases/latest).
 2. Put it in a folder of its own and open it. There is no installer. Plugins you add go into a `plugins` folder beside it.
 3. The program is not code-signed, so Windows SmartScreen may warn the first time. To check the download, compare its hash with `SHA256SUMS.txt` from the same release:
 
@@ -78,9 +110,11 @@ You need 64-bit Windows 11. Windows 10 has not been tested.
    Get-FileHash ashlardisplay.exe
    ```
 
-**To update,** open Settings and choose *Check now*. The app downloads the new version, checks it, restarts, and goes back to the old one if the new one does not start.
+Scoop keeps installed plugins when it updates the app. After a winget upgrade, install a missing plugin again from Settings.
 
-**To remove,** turn off *Start with Windows* in Settings, quit, then delete the folder and `%LOCALAPPDATA%\AshlarDisplay`.
+**To update,** use the same manager you installed with (`winget upgrade sinhong2011.AshlarDisplay` or `scoop update ashlardisplay`), or open Settings and choose *Check now*. The app downloads the new version, checks it, restarts, and goes back to the old one if the new one does not start.
+
+**To remove,** turn off *Start with Windows* in Settings, quit, then uninstall with winget or Scoop, or delete the folder. Settings stay in `%LOCALAPPDATA%\AshlarDisplay` until you delete that folder too.
 
 ## Privacy
 
@@ -107,6 +141,8 @@ The app has no account and no telemetry. It contacts GitHub only when you check 
 You need [Blood](https://blood-lang.org/) 0.0.22, Clang, and the Visual Studio C++ tools with a Windows SDK. Use a Developer prompt, or set their paths in the `INCLUDE` and `LIB` user environment variables.
 
 ```powershell
+git clone https://github.com/sinhong2011/ashlardisplay.git
+cd ashlardisplay
 blood pkg fetch
 blood test
 blood build ashlardisplay.main -o ashlardisplay.exe
@@ -114,7 +150,9 @@ plugins\lgtv\build.cmd
 plugins\ram\build.cmd
 ```
 
-`tools\package.ps1` builds everything and puts the files of a release into `dist\`. [CONTRIBUTING.md](CONTRIBUTING.md) covers branches, automatic builds and releases.
+The default clone is `main`, which holds released versions. Day-to-day work happens on `develop`.
+
+`tools\package.ps1` builds everything and puts the files of a release into `dist\`. Close AshlarDisplay first: a running copy locks `ashlardisplay.exe`.
 
 ### Where things are
 
@@ -137,6 +175,7 @@ plugins\ram\build.cmd
 | `plugins/ram/` | The RAM lights plugin: RAM lighting through a local OpenRGB server |
 | `native/panel.c` | The panel that opens from the tray icon, and the icons |
 | `native/tray.c` | Tray icon, shortcuts, power events, Start with Windows, the window's Mica material |
+| `packaging/scoop/`, `packaging/winget/` | The Scoop and winget manifests for the current release |
 
 Each native module has a worker thread and a locked snapshot. The UI reads the snapshot twice a second and never waits on hardware.
 
@@ -148,8 +187,18 @@ A plugin runs inside the app with the same rights, so add only ones you trust. T
 
 ### Translate
 
-The text is in `lang.blood` (window), `native/lang.c` (tray), `plugins/lgtv/tv_text.h` and `plugins/ram/ram_text.h`. Chinese is drawn in Microsoft JhengHei UI or Microsoft YaHei UI, letters and digits in Segoe UI (`native/font.c`).
+The text is in `lang.blood` (window), `native/lang.c` (tray), `plugins/lgtv/tv_text.h` and `plugins/ram/ram_text.h`. Chinese is drawn in Microsoft JhengHei UI or Microsoft YaHei UI, letters and digits in Segoe UI (`native/font.c`). Keep [CHANGELOG.md](CHANGELOG.md), both files in `docs/changelog/`, [README.zh-Hant.md](README.zh-Hant.md) and [README.zh-Hans.md](README.zh-Hans.md) in step when you change what a release or this page says.
+
+## Contributing
+
+Bug reports, fixes, translations and plugins are welcome.
+
+1. Search [existing issues](https://github.com/sinhong2011/ashlardisplay/issues) before opening a new one. Say which version you run, what you expected, and what happened. A screenshot helps.
+2. Start a branch from `develop`. [CONTRIBUTING.md](CONTRIBUTING.md) covers Git Flow, CI and releases.
+3. Run `blood check` and `blood test` before you open a pull request. GitHub also checks, tests and builds every pull request.
+
+Please keep user-facing notes in the three change logs, and leave build or release work out of them.
 
 ## License
 
-[MIT](LICENSE). The pictures show the real interface with made-up devices. Product names and app icons belong to their owners.
+[MIT](LICENSE). You may use, copy, change and share the source, including in closed-source work, as long as you keep the copyright notice and the license text. The pictures show the real interface with made-up devices. Product names and app icons belong to their owners.
