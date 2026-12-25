@@ -540,3 +540,83 @@ test "a full list of scenes offers no new one" {
     assert w.rect_of(body.child("new")) == .None
     assert w.rect_of(body.child("s8")) != .None
 }
+
+test "monitor input source and hardware speaker volume update and render" {
+    let s = sample()
+    s.pick = 7u32
+    s.displays[0].input = 15
+    s.displays[0].inputs = [15, 17, 18]
+    s.displays[0].vol = 45
+    assert input_name(15) == "DisplayPort 1" && input_name(17) == "HDMI 1" && input_name(27) == "USB-C"
+    apply(mut s, DISPLAY, 7u32, D_INPUT, 17)
+    assert s.displays[0].input == 17
+    apply(mut s, DISPLAY, 7u32, D_MUTE, 1)
+    assert s.displays[0].mute
+    apply(mut s, DISPLAY, 7u32, D_VOL, 60)
+    assert s.displays[0].vol == 60 && !s.displays[0].mute
+    let w = ui.Scene.open<Msg>(1024, 980.0, 1200.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let light = ui.key("window").child("root").child("p_displays").child("body").child("d7").child("light")
+    assert w.rect_of(light.child("mvol")) != .None
+    assert w.rect_of(light.child("input")) != .None
+}
+
+test "synced brightness scales each display by its ratio" {
+    let s = sample()
+    s.prefs.sync = true
+    apply(mut s, DISPLAY, 7u32, D_RATIO, 50) // 100%
+    apply(mut s, DISPLAY, 8u32, D_RATIO, 0)  // 50%
+    apply(mut s, DISPLAY, 7u32, D_LEVEL, 80)
+    assert s.displays[0].level == 80
+    assert s.displays[1].level == 40
+    let w = ui.Scene.open<Msg>(1024, 980.0, 1400.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let together = ui.key("window").child("root").child("p_displays").child("body").child("together")
+    assert w.rect_of(together.child("ratio7")) != .None
+    assert w.rect_of(together.child("ratio8")) != .None
+}
+
+test "custom shortcuts and step sizes update and render in Settings" {
+    let s = sample()
+    s.page = .Settings
+    s.prefs.hotkeys = true
+    assert hotkey_text(196641) == "Ctrl+Alt+Page Up"
+    assert hotkey_text(0) == ""
+    apply(mut s, PREF, 0u32, P_BRI_STEP, 15)
+    apply(mut s, PREF, 0u32, P_VOL_STEP, 10)
+    apply(mut s, PREF, 0u32, P_HK_MUTE, 6 * 65536 + 112)
+    assert s.prefs.bri_step == 15 && s.prefs.vol_step == 10
+    assert hotkey_text(s.prefs.hk_mute) == "Ctrl+Shift+F1"
+    let w = ui.Scene.open<Msg>(1024, 980.0, 1400.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let prefs = ui.key("window").child("root").child("p_settings").child("body").child("prefs")
+    assert w.rect_of(prefs.child("bstep")) != .None
+    assert w.rect_of(prefs.child("vstep")) != .None
+    assert w.rect_of(prefs.child("hk_vol_up")) != .None
+}
+
+test "scene auto-scheduling and shortcut appear in summary and editor" {
+    let s = sample()
+    s.page = .Scenes
+    s.scenes = [Scene { id: 1u32, name: "Night", have: 1 }]
+    s.editing = 1u32
+    apply(mut s, SCENE, 1u32, SCN_SCHED, 3)
+    apply(mut s, SCENE, 1u32, SCN_TIME, -30)
+    apply(mut s, SCENE, 1u32, SCN_EVENTS, SCN_EV_CONNECT + SCN_EV_WAKE)
+    apply(mut s, SCENE, 1u32, SCN_HOTKEY, 3 * 65536 + 49)
+    assert fmt_time(365) == "06:05"
+    assert scene_parts(0, s.scenes[0]) == "Displays · Sunset (-30 min) · On display connect · On wake · Ctrl+Alt+1"
+    apply(mut s, PREF, 0u32, P_CITY, 1)
+    assert s.prefs.lat == 3568 && s.prefs.lon == 13969
+    let w = ui.Scene.open<Msg>(1024, 980.0, 1400.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let more = ui.key("window").child("root").child("p_scenes").child("body").child("s1").child("more")
+    assert w.rect_of(more.child("hk")) != .None
+    assert w.rect_of(more.child("sched")) != .None
+    assert w.rect_of(more.child("ev_conn")) != .None
+    assert w.rect_of(more.child("ev_wake")) != .None
+}

@@ -11,10 +11,17 @@ const SCN_SKIP: i32 = 6
 const SCN_APPLY: i32 = 7
 const SCN_STORE: i32 = 8
 const SCN_DELETE: i32 = 9
+const SCN_HOTKEY: i32 = 10
+const SCN_SCHED: i32 = 11
+const SCN_TIME: i32 = 12
+const SCN_EVENTS: i32 = 13
+const SCN_EV_CONNECT: i32 = 1
+const SCN_EV_WAKE: i32 = 2
+const P_CITY: i32 = 24
 const MAX_SCENES: u64 = 8u64
 
 /// `have` and `skip` are made of 1 displays, 2 sound, 4 plugins. `missed` counts what could not be set last time.
-struct Scene { id: u32, name: str, icon: i32 = 6, active: bool = false, busy: bool = false, missed: i32 = 0, have: i32 = 0, skip: i32 = 0 }
+struct Scene { id: u32, name: str, icon: i32 = 6, active: bool = false, busy: bool = false, missed: i32 = 0, have: i32 = 0, skip: i32 = 0, hotkey: i32 = 0, sched: i32 = 0, time_val: i32 = 1320, events: i32 = 0 }
 
 fn read_scenes() -> Vec<Scene> needs { Native } {
     let all: Vec<Scene> = []
@@ -30,6 +37,10 @@ fn read_scenes() -> Vec<Scene> needs { Native } {
             missed: Native.get(SCENE, id, SCN_MISSED)
             have: Native.get(SCENE, id, SCN_HAS)
             skip: Native.get(SCENE, id, SCN_SKIP)
+            hotkey: Native.get(SCENE, id, SCN_HOTKEY)
+            sched: Native.get(SCENE, id, SCN_SCHED)
+            time_val: Native.get(SCENE, id, SCN_TIME)
+            events: Native.get(SCENE, id, SCN_EVENTS)
         })
     }
     all
@@ -41,6 +52,14 @@ fn apply_scene(mut s: State, id: u32, field: i32, value: i32) {
         if field == SCN_APPLY { x.missed = 0 }
         if field == SCN_ICON { x.icon = value }
         if field == SCN_SKIP { x.skip = value }
+        if field == SCN_HOTKEY { x.hotkey = value }
+        if field == SCN_SCHED {
+            x.sched = value
+            if value == 1 && (x.time_val < 0 || x.time_val >= 1440) { x.time_val = 1320 }
+            else if value >= 2 && (x.time_val < -120 || x.time_val > 120) { x.time_val = 0 }
+        }
+        if field == SCN_TIME { x.time_val = value }
+        if field == SCN_EVENTS { x.events = value }
         if field == SCN_STORE { x.active = true; x.missed = 0 }
     }
     if field == SCN_DELETE {
@@ -56,7 +75,50 @@ fn apply_scene(mut s: State, id: u32, field: i32, value: i32) {
 fn scene_icon(n: i32) -> Ico { match n { 0 => .Work, 1 => .Movie, 2 => .Game, 3 => .Moon, 4 => .Sun, 5 => .Music, _ => .Star } }
 fn scene_word(n: i32) -> str { match n { 0 => "Work", 1 => "Movie", 2 => "Game", 3 => "Night", 4 => "Day", 5 => "Music", _ => "Favourite" } }
 
-/// What a scene sets, such as "Displays, Sound".
+/// Formats minutes since midnight as "HH:MM".
+fn fmt_time(mins: i32) -> str {
+    let m = if mins < 0 { 0 } else if mins >= 1440 { 1439 } else { mins }
+    let hh = m / 60
+    let mm = m % 60
+    let h = if hh < 10 { "0${hh}" } else { "${hh}" }
+    let mn = if mm < 10 { "0${mm}" } else { "${mm}" }
+    "${h}:${mn}"
+}
+/// Formats a sunrise/sunset offset in minutes.
+fn fmt_offset(l: i32, mins: i32) -> str {
+    if mins == 0 { return tr(l, "Exact time") }
+    if mins > 0 { fill(tr(l, "+{} min"), "${mins}") } else { fill(tr(l, "{} min"), "${mins}") }
+}
+fn city_names(l: i32) -> Vec<str> {
+    [tr(l, "Taipei"), tr(l, "Tokyo"), tr(l, "Hong Kong"), tr(l, "Shanghai"), tr(l, "Beijing"), tr(l, "Singapore"), tr(l, "Seoul"), tr(l, "Sydney"), tr(l, "London"), tr(l, "New York"), tr(l, "San Francisco")]
+}
+fn city_coords(ix: i32) -> (i32, i32) {
+    match ix {
+        0 => (2503, 12156)
+        1 => (3568, 13969)
+        2 => (2232, 11417)
+        3 => (3123, 12147)
+        4 => (3990, 11641)
+        5 => (135, 10382)
+        6 => (3757, 12698)
+        7 => (-3387, 15121)
+        8 => (5151, -13)
+        9 => (4071, -7401)
+        _ => (3777, -12242)
+    }
+}
+fn city_index(lat: i32, lon: i32) -> i32 {
+    let best = 0
+    let best_d = 999999999
+    for i in 0i32..11i32 {
+        let (a, b) = city_coords(i)
+        let d = std.i32.abs(a - lat) + std.i32.abs(b - lon)
+        if d < best_d { best_d = d; best = i }
+    }
+    best
+}
+
+/// What a scene sets, plus its active triggers and shortcut.
 fn scene_parts(l: i32, x: Scene) -> str {
     let out = ""
     for (bit, name) in [(1i32, "Displays"), (2i32, "Sound"), (4i32, "Plugins")] {
@@ -64,7 +126,19 @@ fn scene_parts(l: i32, x: Scene) -> str {
         let (comma, word) = (tr(l, ", "), tr(l, name))
         out = if out == "" { word.clone() } else { "${out}${comma}${word}" }
     }
-    if out == "" { tr(l, "Changes nothing") } else { out }
+    if out == "" { out = tr(l, "Changes nothing") }
+    if x.sched == 1 { out = "${out} · ${fmt_time(x.time_val)}" }
+    else if x.sched == 2 {
+        let s = tr(l, "Sunrise")
+        out = if x.time_val == 0 { "${out} · ${s}" } else { "${out} · ${s} (${fmt_offset(l, x.time_val)})" }
+    } else if x.sched == 3 {
+        let s = tr(l, "Sunset")
+        out = if x.time_val == 0 { "${out} · ${s}" } else { "${out} · ${s} (${fmt_offset(l, x.time_val)})" }
+    }
+    if has(x.events, SCN_EV_CONNECT) { let w = tr(l, "On display connect"); out = "${out} · ${w}" }
+    if has(x.events, SCN_EV_WAKE) { let w = tr(l, "On wake"); out = "${out} · ${w}" }
+    if x.hotkey > 0 { let k = hotkey_text(x.hotkey); if k != "" { out = "${out} · ${k}" } }
+    out
 }
 
 fn icon_choice(mut v: ui.View<Msg>, key: str, label: str, what: Ico, on: bool, move msg: Msg) {
@@ -107,6 +181,39 @@ fn scene_edit(s: State, mut v: ui.View<Msg>, x: Scene) {
             rule(mut v, "r")
             line(mut v, "line", what, tr(l, name), tr(l, about)) { mut v => toggle(mut v, "on", tr(l, name), on, Msg.Set { kind: SCENE, id: x.id, field: SCN_SKIP, value: if on { x.skip + bit } else { x.skip - bit } }) }
         }
+    }
+    rule(mut v, "r_hk")
+    line(mut v, "hk", .Keys, tr(l, "Shortcut"), tr(l, "Applies this scene when global shortcuts are on.")) { mut v =>
+        hotkey_pickers(s, mut v, "pick", tr(l, "Shortcut"), x.hotkey, SCENE, x.id, SCN_HOTKEY)
+    }
+    rule(mut v, "r_sched")
+    line(mut v, "sched", .Clock, tr(l, "Auto schedule"), tr(l, "Switch to this scene automatically.")) { mut v =>
+        segments(mut v, "set", [tr(l, "Off"), tr(l, "Time"), tr(l, "Sunrise"), tr(l, "Sunset")], [0i32, 1i32, 2i32, 3i32], 74.0, x.sched, SCENE, x.id, SCN_SCHED)
+    }
+    if x.sched == 1 {
+        let t_names: Vec<str> = []
+        let t_vals: Vec<i32> = []
+        for i in 0i32..48i32 { let m = i * 30; t_names.push(fmt_time(m)); t_vals.push(m) }
+        line(mut v, "time", .Clock, tr(l, "Time of day"), "") { mut v =>
+            picker(mut v, "pick", tr(l, "Time of day"), fmt_time(x.time_val), 140.0, t_names, [], t_vals, x.time_val, s.open == SCN_TIME && s.open_id == x.id, SCENE, x.id, SCN_TIME)
+        }
+    } else if x.sched == 2 || x.sched == 3 {
+        let offs: Vec<i32> = [-60i32, -45i32, -30i32, -15i32, 0i32, 15i32, 30i32, 45i32, 60i32]
+        let o_names: Vec<str> = []
+        for o in offs { o_names.push(fmt_offset(l, o)) }
+        let base = if x.sched == 2 { s.prefs.sunrise } else { s.prefs.sunset }
+        let about = if base >= 0 { fill(tr(l, "Today: {}"), fmt_time(base)) } else { "" }
+        line(mut v, "offset", .Sun, tr(l, "Offset"), about) { mut v =>
+            picker(mut v, "pick", tr(l, "Offset"), fmt_offset(l, x.time_val), 150.0, o_names, [], offs, x.time_val, s.open == SCN_TIME && s.open_id == x.id, SCENE, x.id, SCN_TIME)
+        }
+    }
+    let on_conn = has(x.events, SCN_EV_CONNECT)
+    let on_wake = has(x.events, SCN_EV_WAKE)
+    line(mut v, "ev_conn", .Monitor, tr(l, "When a display connects"), "") { mut v =>
+        toggle(mut v, "on", tr(l, "When a display connects"), on_conn, Msg.Set { kind: SCENE, id: x.id, field: SCN_EVENTS, value: if on_conn { x.events - SCN_EV_CONNECT } else { x.events + SCN_EV_CONNECT } })
+    }
+    line(mut v, "ev_wake", .Power, tr(l, "When PC wakes up"), "") { mut v =>
+        toggle(mut v, "on", tr(l, "When PC wakes up"), on_wake, Msg.Set { kind: SCENE, id: x.id, field: SCN_EVENTS, value: if on_wake { x.events - SCN_EV_WAKE } else { x.events + SCN_EV_WAKE } })
     }
     rule(mut v, "r3")
     line(mut v, "again", .Sync, tr(l, "Use the current setup"), tr(l, "Replaces what this scene remembers.")) { mut v =>
@@ -162,4 +269,15 @@ fn scenes_page(s: State, mut v: ui.View<Msg>) {
         }
     }
     if s.refused && s.naming && s.typed_id == 0u32 { say(mut v, "bad", tr(l, "Use a name of 1 to 31 characters."), 12.5, F_TEXT, c_bad()) }
+    section(mut v, "s_sun", tr(l, "Sunrise and sunset"))
+    group(mut v, "sun") { mut v =>
+        let sun_info = if s.prefs.sunrise >= 0 && s.prefs.sunset >= 0 { fill(fill(tr(l, "Sunrise {} · Sunset {}"), fmt_time(s.prefs.sunrise)), fmt_time(s.prefs.sunset)) } else { "" }
+        let ci = city_index(s.prefs.lat, s.prefs.lon)
+        let cnames = city_names(l)
+        let cvals: Vec<i32> = [0i32, 1i32, 2i32, 3i32, 4i32, 5i32, 6i32, 7i32, 8i32, 9i32, 10i32]
+        line(mut v, "loc", .Sun, tr(l, "Location"), sun_info) { mut v =>
+            picker(mut v, "city", tr(l, "Location"), cnames[ci.to_u64()], 180.0, cnames, [], cvals, ci, s.open == P_CITY && s.open_id == 0u32, PREF, 0u32, P_CITY)
+        }
+    }
+    if s.open != 0 { v.spacer("room", .Fill, .Fixed { pt: 220.0 }) }
 }

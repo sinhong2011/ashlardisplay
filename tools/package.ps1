@@ -25,13 +25,15 @@ function Run([string]$what, [scriptblock]$do) {
 Run 'The LG TV plugin' { cmd /c 'plugins\lgtv\build.cmd' }
 Run 'The RAM lights plugin' { cmd /c 'plugins\ram\build.cmd' }
 Run 'The app' { blood build ashlardisplay.main -o ashlardisplay.exe }
+./tools/set-icon.ps1 -Exe ashlardisplay.exe -Ico native\app.ico
 
 if (Test-Path dist) { Remove-Item dist -Recurse -Force }
 New-Item -ItemType Directory dist | Out-Null
 $dist = "$PWD\dist"
 $utf8 = New-Object Text.UTF8Encoding $false
-# The program is one file. GitHub turns spaces in names into dots, so the plugins are named that way here; the app knows both.
-Copy-Item ashlardisplay.exe $dist
+# The program is one file. GitHub Releases get a versioned name; ashlardisplay.exe stays for the updater in 0.4.0 and earlier, and for Scoop until its manifest moves.
+Copy-Item ashlardisplay.exe (Join-Path $dist "AshlarDisplay-$version-win-x64.exe")
+Copy-Item ashlardisplay.exe (Join-Path $dist 'ashlardisplay.exe')
 foreach ($p in 'LG TV', 'RAM lights') { Copy-Item "plugins\$p.dll" "$dist\$($p.Replace(' ', '.')).dll" }
 # The Blood runtime and toolkit are part of the program, so their notices are published beside it.
 $blood = Split-Path (Split-Path (Get-Command blood).Source)

@@ -4,6 +4,7 @@ on:
   push:
     branches: [main, develop]
   pull_request:
+  workflow_dispatch:
   workflow_call:
     inputs:
       tag:
@@ -32,8 +33,14 @@ jobs:
           blood pkg fetch
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git diff --exit-code -- package.lock
+      - name: Check
+        run: blood check
       - name: Test
         run: blood test
+      - name: Check the package manifests
+        run: |
+          ./tools/check-packages.ps1 -Winget
+          ./tools/update-packages.ps1 -SelfTest
       - name: Build and pack
         env:
           TAG: ${{ inputs.tag }}

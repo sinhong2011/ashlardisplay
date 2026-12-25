@@ -183,7 +183,11 @@ static int install(void) {
     if (!CreateDirectoryW(tmp, NULL)) { free(sums); return UP_FOLDER; }
     SetFileAttributesW(tmp, FILE_ATTRIBUTE_HIDDEN);
     wchar_t *const make[] = { fresh, old }; for (int i = 0; i < 2; i++) { CreateDirectoryW(make[i], NULL); join(p, make[i], L"plugins"); CreateDirectoryW(p, NULL); }
-    f[0] = (File){ .rel = EXE }; join(p, fresh, EXE); bad = bring(v, sums, sn, "ashlardisplay.exe", p, 1);
+    char ver[24] = "", asset_exe[64];
+    WideCharToMultiByte(CP_UTF8, 0, v, -1, ver, sizeof ver, NULL, NULL);
+    snprintf(asset_exe, sizeof asset_exe, "AshlarDisplay-%s-win-x64.exe", ver);
+    if (!listed(sums, sn, asset_exe, NULL)) strcpy_s(asset_exe, sizeof asset_exe, "ashlardisplay.exe");
+    f[0] = (File){ .rel = EXE }; join(p, fresh, EXE); bad = bring(v, sums, sn, asset_exe, p, 1);
     WIN32_FIND_DATAW d; join(p, dir, L"plugins\\*.dll"); HANDLE h = bad ? INVALID_HANDLE_VALUE : FindFirstFileW(p, &d);
     if (h != INVALID_HANDLE_VALUE) {                // the published plugins that are here; others stay as they are
         do {

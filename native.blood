@@ -46,6 +46,12 @@ const D_MIRROR: i32 = 22
 const D_X: i32 = 23
 const D_Y: i32 = 24
 const D_LIT: i32 = 25
+const D_INPUT: i32 = 26
+const D_INPUT_N: i32 = 27
+const D_VOL: i32 = 28
+const D_MUTE: i32 = 29
+const D_RATIO: i32 = 30
+const D_INPUT_AT: i32 = 400
 const A_VOL: i32 = 0
 const A_MUTE: i32 = 1
 const A_DEFAULT: i32 = 2
@@ -65,6 +71,17 @@ const P_UPDATE: i32 = 9
 const P_UPDATE_PCT: i32 = 10
 const P_TRAY: i32 = 11
 const P_NOTES: i32 = 12
+const P_BRI_STEP: i32 = 13
+const P_VOL_STEP: i32 = 14
+const P_HK_BRI_UP: i32 = 15
+const P_HK_BRI_DN: i32 = 16
+const P_HK_VOL_UP: i32 = 17
+const P_HK_VOL_DN: i32 = 18
+const P_HK_MUTE: i32 = 19
+const P_LAT: i32 = 20
+const P_LON: i32 = 21
+const P_SUNRISE: i32 = 22
+const P_SUNSET: i32 = 23
 // How a download goes, and what to ask of the updater.
 const UP_CHECK: i32 = 1
 const UP_FOUND: i32 = 3
@@ -116,6 +133,11 @@ struct Display {
     gamma: i32 = 50
     soft: i32 = 50
     on: bool = true
+    input: i32 = -1
+    inputs: Vec<i32> = []
+    vol: i32 = -1
+    mute: bool = false
+    ratio: i32 = 50
 }
 
 /// An output, microphone or app. `level` is how loud it is now, 0 when silent, and `at` the `tag` of the output an app is heard on. `out` is the `tag` of the output an app was sent to, 0 for the default.
@@ -131,7 +153,14 @@ struct Plugin { id: u32, name: str, state: i32 = 0, icon: i32 = 0, items: Vec<It
 /// A published plugin that is not installed, and how its download goes.
 struct Offer { id: u32, name: str, state: i32 = 0 }
 
-struct Prefs { hotkeys: bool = false, tray: bool = true, autostart: bool = false, sync: bool = false, mica: bool = false, lang_pick: i32 = 0, lang: i32 = 0, update: i32 = 0, update_pct: i32 = 0, update_auto: bool = false, version: str = "", newer: str = "" }
+struct Prefs {
+    hotkeys: bool = false, tray: bool = true, autostart: bool = false, sync: bool = false, mica: bool = false
+    lang_pick: i32 = 0, lang: i32 = 0, update: i32 = 0, update_pct: i32 = 0, update_auto: bool = false
+    version: str = "", newer: str = ""
+    bri_step: i32 = 10, vol_step: i32 = 5
+    hk_bri_up: i32 = 196641, hk_bri_dn: i32 = 196642, hk_vol_up: i32 = 196646, hk_vol_dn: i32 = 196648, hk_mute: i32 = 196685
+    lat: i32 = 2503, lon: i32 = 12156, sunrise: i32 = 360, sunset: i32 = 1080
+}
 
 fn read_text(kind: i32, id: u32, field: i32) -> str needs { Native } {
     let out: Vec<u8> = []
@@ -153,6 +182,8 @@ fn read_displays() -> Vec<Display> needs { Native } {
         for k in 0..Native.get(DISPLAY, id, 14) { sizes.push(Native.get(DISPLAY, id, 200 + k)) }
         let scales: Vec<i32> = []
         for k in 0..Native.get(DISPLAY, id, 17) { scales.push(Native.get(DISPLAY, id, 300 + k)) }
+        let inputs: Vec<i32> = []
+        for k in 0..Native.get(DISPLAY, id, D_INPUT_N) { inputs.push(Native.get(DISPLAY, id, D_INPUT_AT + k)) }
         all.push(Display {
             id
             name: read_text(DISPLAY, id, 0)
@@ -176,6 +207,11 @@ fn read_displays() -> Vec<Display> needs { Native } {
             gamma: Native.get(DISPLAY, id, D_GAMMA)
             soft: Native.get(DISPLAY, id, D_SOFT)
             on: Native.get(DISPLAY, id, D_ON) == 1
+            input: Native.get(DISPLAY, id, D_INPUT)
+            inputs: move inputs
+            vol: Native.get(DISPLAY, id, D_VOL)
+            mute: Native.get(DISPLAY, id, D_MUTE) == 1
+            ratio: Native.get(DISPLAY, id, D_RATIO)
         })
     }
     all
@@ -279,5 +315,16 @@ fn read_prefs() -> Prefs needs { Native } {
         update_auto: Native.get(PREF, 0u32, P_UPDATE_AUTO) == 1
         version: read_text(PREF, 0u32, 0)
         newer: read_text(PREF, 0u32, P_UPDATE)
+        bri_step: Native.get(PREF, 0u32, P_BRI_STEP)
+        vol_step: Native.get(PREF, 0u32, P_VOL_STEP)
+        hk_bri_up: Native.get(PREF, 0u32, P_HK_BRI_UP)
+        hk_bri_dn: Native.get(PREF, 0u32, P_HK_BRI_DN)
+        hk_vol_up: Native.get(PREF, 0u32, P_HK_VOL_UP)
+        hk_vol_dn: Native.get(PREF, 0u32, P_HK_VOL_DN)
+        hk_mute: Native.get(PREF, 0u32, P_HK_MUTE)
+        lat: Native.get(PREF, 0u32, P_LAT)
+        lon: Native.get(PREF, 0u32, P_LON)
+        sunrise: Native.get(PREF, 0u32, P_SUNRISE)
+        sunset: Native.get(PREF, 0u32, P_SUNSET)
     }
 }

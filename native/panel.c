@@ -317,11 +317,12 @@ static uint32_t out_at(int tag) { for (int i = 0, n = audio_count(K_DEVICE); i <
 static uint32_t out_main(void) { for (int i = 0, n = audio_count(K_DEVICE); i < n; i++) { uint32_t id = audio_id(K_DEVICE, i); if (id && audio_get(K_DEVICE, id, A_DEFAULT) == 1) return id; } return 0; }
 // A plugin's card: its name, and the sliders and switches it wants here.
 static void plugin_card(uint32_t id) {
-    static const wchar_t *const SIGN[] = { L"\xEA86", L"\xE7F4", L"\xE767", L"\xE74F", L"\xE7F8", L"\xE71B", L"\xE7E8", L"\xEA80", L"\xE895", L"\xE790" };
+    static const wchar_t *const SIGN[] = { L"\xEA86", L"\xEC15", L"\xE767", L"\xE74F", L"\xE7F4", L"\xE71B", L"\xE7E8", L"\xEA80", L"\xE895", L"\xE790" };
     static AshItem it[MAX_ITEMS]; int n = plugin_items(id, it, MAX_ITEMS), any = 0; const AshItem *top = NULL; wchar_t s[64];
     for (int i = 0; i < n; i++) { any |= it[i].flags & (ASH_TRAY | ASH_TRAY_HEAD); if (it[i].kind == ASH_SWITCH && it[i].flags & ASH_TRAY_HEAD) top = &it[i]; }
     if (!any) return;
 #define SIGN_OF(i) SIGN[(i) >= 0 && (i) < 10 ? (i) : 0]
+    int head_off = top && !top->value;
     plugin_name(id, s, 64); card_on(); head(SIGN_OF(plugin_get(id, PL_ICON)), s, top ? top->value != 0 : -1, K_PLUGIN, id, PL_ITEM_AT + (top ? top->id : 0), NULL);
     int sign = 0, colors = 0;
     for (int i = 0; i < n; i++) {
@@ -330,60 +331,84 @@ static void plugin_card(uint32_t id) {
         if (it[i].kind == ASH_SLIDER) slider(SIGN_OF(it[i].icon), it[i].value, (it[i].flags & ASH_FADED) != 0, C_FILL, K_PLUGIN, id, PL_ITEM_AT + it[i].id, it[i].partner ? PL_ITEM_AT + it[i].partner : -1);
         if (it[i].kind == ASH_COLOR) {              // up to eight side by side; a ring marks the one in use
             if (!colors) Y += 4; int x = EDGE + colors * 39; if (colors++ == 8) { colors = 1; Y += 34; x = EDGE; }
-            if (it[i].flags & ASH_MAIN && !dry) outline(G, (x - 1.5f) * K, (Y - 1.5f) * K, 29 * K, 29 * K, 14.5f * K, 2 * K, C_TEXT);
-            box(x + 2, Y + 2, 22, 22, 11, 0xff000000u | (DWORD)it[i].value);
+            DWORD col = 0xff000000u | (DWORD)it[i].value;
+            if (head_off) col = blend(col, C_CARD, 0.62f);
+            if (!head_off && (it[i].flags & ASH_MAIN) && !dry) outline(G, (x - 1.5f) * K, (Y - 1.5f) * K, 29 * K, 29 * K, 14.5f * K, 2 * K, C_TEXT);
+            box(x + 2, Y + 2, 22, 22, 11, col);
             MultiByteToWideChar(CP_UTF8, 0, it[i].label, -1, s, 64); hint(x - 2, Y - 2, 30, 30, s, NULL);
             hit(x - 2, Y - 2, 30, 30, (Hit){ .what = H_BUTTON, .kind = K_PLUGIN, .id = id, .f = PL_ITEM_AT + it[i].id, .v = it[i].value });
             if (i + 1 == n || it[i + 1].kind != ASH_COLOR || !(it[i + 1].flags & ASH_TRAY)) { Y += 32; colors = 0; }
         }
         if (it[i].kind == ASH_SWITCH) { MultiByteToWideChar(CP_UTF8, 0, it[i].label, -1, s, 64); row_switch(SIGN_OF(sign), s, it[i].value != 0, (Hit){ .what = H_BUTTON, .kind = K_PLUGIN, .id = id, .f = PL_ITEM_AT + it[i].id, .v = !it[i].value }); }
+        if (it[i].kind == ASH_BUTTON) { MultiByteToWideChar(CP_UTF8, 0, it[i].label, -1, s, 64); row(SIGN_OF(sign), s, (Hit){ .what = H_BUTTON, .kind = K_PLUGIN, .id = id, .f = PL_ITEM_AT + it[i].id, .v = it[i].value }); }
     }
     card_off();
 }
-// Scenes, two on a line; the one that matches what is set now is blue.
-static void scenes_card(void) {
+static const wchar_t *scene_sign(int k) {
     static const wchar_t *const SIGN[] = { L"\xE821", L"\xE8B2", L"\xE7FC", L"\xE708", L"\xE706", L"\xE8D6", L"\xE734" };
-    int n = scene_count(), busy = 0, missed = 0; if (n < 1) return;
-    for (int i = 0; i < n; i++) { uint32_t id = scene_id(i); busy |= scene_get(id, SCN_BUSY) == 1; missed |= scene_get(id, SCN_MISSED) > 0; }
-    card_on(); if (busy || missed) text(F_SMALL, C_SOFT, EDGE + 110, Y, ROOM - 110, 36, 2, busy ? L"Setting everything up..." : L"Not everything could be set"); head(L"\xE81E", L"Scenes", -1, 0, 0, 0, NULL); Y += 2;
+    return SIGN[k >= 0 && k < 7 ? k : 6];
+}
+// Scenes: one row showing the active scene, opening the full-panel choice list on click.
+static void scenes_card(void) {
+    int n = scene_count(), busy = 0, missed = 0, active = 0; if (n < 1) return;
+    wchar_t right[64] = L"";
     for (int i = 0; i < n; i++) {
-        uint32_t id = scene_id(i); int w = (ROOM - 8) / 2, x = EDGE + i % 2 * (w + 8), k = scene_get(id, SCN_ICON); wchar_t s[32]; scene_name(id, s, 32);
-        float t = ease(key_of(K_SCENE, id, SCN_ACTIVE), scene_get(id, SCN_BUSY) == 1 || scene_get(id, SCN_ACTIVE) == 1 ? 1.0f : 0.0f); DWORD bg = blend(0xff3a3d44, 0xff2c4f94, t);
-        box(x, Y, w, 34, 8, hot == hn ? blend(bg, 0xffffffff, 0.12f) : bg);
-        text(F_SIGN, C_TEXT, x + 8, Y, 24, 34, 1, SIGN[k >= 0 && k < 7 ? k : 6]); text(F_BODY, C_TEXT, x + 38, Y, w - 46, 34, 0, s);
-        hit(x, Y, w, 34, (Hit){ .what = H_BUTTON, .kind = K_SCENE, .id = id, .f = SCN_APPLY, .v = 1 }); if (i % 2 || i + 1 == n) Y += 40;
+        uint32_t id = scene_id(i);
+        if (scene_get(id, SCN_BUSY) == 1) busy = 1;
+        if (scene_get(id, SCN_MISSED) > 0) missed = 1;
+        if (!active && scene_get(id, SCN_ACTIVE) == 1) { active = 1; scene_name(id, right, 64); }
     }
+    if (busy) wcscpy_s(right, 64, tr(L"Setting everything up..."));
+    else if (missed && !active) wcscpy_s(right, 64, tr(L"Not everything could be set"));
+    card_on();
+    lit(PAD + 5, Y, W_PT - 2 * PAD - 10, 36);
+    text(F_MINI, C_SOFT, W_PT - EDGE - 12, Y, 12, 36, 2, L"\xE76C");
+    hit(PAD + 5, Y, W_PT - 2 * PAD - 10, 36, (Hit){ .what = H_MENU, .kind = K_SCENE, .id = 0, .f = SCN_APPLY });
+    if (right[0]) text(F_SMALL, active && !busy ? 0xff8fb8ff : C_SOFT, EDGE + 92, Y, ROOM - 92 - 18, 36, 2, right);
+    head(L"\xE81E", L"Scenes", -1, 0, 0, 0, NULL);
     card_off();
 }
 // ---- a list of choices, shown in place of the panel
 static int of_sound(void) { return pick.kind == K_APP || pick.kind == K_DEVICE; }
-static int choice_n(void) { return of_sound() ? audio_count(K_DEVICE) + (pick.kind == K_APP) : pick.f == D_RES ? display_get(pick.id, D_RES_N) : pick.f == D_HZ ? display_get(pick.id, D_HZ_N) : pick.f == D_SCALE ? display_get(pick.id, D_SCALE_N) : 4; }
+static int choice_n(void) { return pick.kind == K_SCENE ? scene_count() : of_sound() ? audio_count(K_DEVICE) + (pick.kind == K_APP) : pick.f == D_RES ? display_get(pick.id, D_RES_N) : pick.f == D_HZ ? display_get(pick.id, D_HZ_N) : pick.f == D_SCALE ? display_get(pick.id, D_SCALE_N) : pick.f == D_INPUT ? display_get(pick.id, D_INPUT_N) : 4; }
 static int choice(int i) {                           // rates are listed fastest first
+    if (pick.kind == K_SCENE) return (int)scene_id(i);
     if (of_sound()) { int k = i - (pick.kind == K_APP); uint32_t id = k < 0 ? 0 : audio_id(K_DEVICE, k); return id ? audio_get(K_DEVICE, id, A_TAG) : 0; }
-    return pick.f == D_ROT ? i : pick.f == D_RES ? display_get(pick.id, D_RES_AT + i) : pick.f == D_HZ ? display_get(pick.id, D_HZ_AT + choice_n() - 1 - i) : display_get(pick.id, D_SCALE_AT + i);
+    return pick.f == D_ROT ? i : pick.f == D_RES ? display_get(pick.id, D_RES_AT + i) : pick.f == D_HZ ? display_get(pick.id, D_HZ_AT + choice_n() - 1 - i) : pick.f == D_INPUT ? display_get(pick.id, D_INPUT_AT + i) : display_get(pick.id, D_SCALE_AT + i);
 }
-static int chosen(void) { uint32_t m; return pick.kind == K_APP ? audio_get(K_APP, pick.id, A_OUT) : pick.kind == K_DEVICE ? (m = out_main()) ? audio_get(K_DEVICE, m, A_TAG) : -1 : display_get(pick.id, pick.f); }
+static int chosen(void) {
+    if (pick.kind == K_SCENE) {
+        for (int i = 0, n = scene_count(); i < n; i++) { uint32_t id = scene_id(i); if (scene_get(id, SCN_BUSY) == 1 || scene_get(id, SCN_ACTIVE) == 1) return (int)id; }
+        return 0;
+    }
+    uint32_t m; return pick.kind == K_APP ? audio_get(K_APP, pick.id, A_OUT) : pick.kind == K_DEVICE ? (m = out_main()) ? audio_get(K_DEVICE, m, A_TAG) : -1 : display_get(pick.id, pick.f);
+}
 static void value_name(int f, int v, wchar_t *t) {
     if (f == D_RES) swprintf_s(t, 32, L"%d \x00D7 %d", v >> 16, v & 0xffff); else if (f == D_HZ) swprintf_s(t, 32, L"%d Hz", v);
-    else if (f == D_SCALE) swprintf_s(t, 32, L"%d%%", v); else swprintf_s(t, 32, L"%d\x00B0", (v & 3) * 90);
+    else if (f == D_SCALE) swprintf_s(t, 32, L"%d%%", v);
+    else if (f == D_INPUT) {
+        const wchar_t *nm = v == 1 ? L"VGA 1" : v == 2 ? L"VGA 2" : v == 3 ? L"DVI 1" : v == 4 ? L"DVI 2" : v == 15 ? L"DisplayPort 1" : v == 16 ? L"DisplayPort 2" : v == 17 ? L"HDMI 1" : v == 18 ? L"HDMI 2" : v == 19 ? L"HDMI 3" : v == 20 ? L"HDMI 4" : v == 27 ? L"USB-C" : NULL;
+        if (nm) wcscpy_s(t, 32, nm); else swprintf_s(t, 32, L"Input %d", v);
+    } else swprintf_s(t, 32, L"%d\x00B0", (v & 3) * 90);
 }
 static void scroll(int by) { int most = pick.n - SHOWN; pick.top += by; if (pick.top > most) pick.top = most; if (pick.top < 0) pick.top = 0; }
 static void choices(void) {
-    wchar_t s[201], t[201]; int now = chosen(), snd = of_sound(); pick.n = choice_n(); scroll(0);
-    if (pick.kind == K_DEVICE) s[0] = 0; else name_of(pick.kind == K_APP ? K_APP : K_DISPLAY, pick.id, s);
+    wchar_t s[201], t[201]; int now = chosen(), snd = of_sound(), scn = pick.kind == K_SCENE; pick.n = choice_n(); scroll(0);
+    if (pick.kind == K_DEVICE || scn) s[0] = 0; else name_of(pick.kind == K_APP ? K_APP : K_DISPLAY, pick.id, s);
     lit(PAD, Y, W_PT - 2 * PAD, 40);
     text(F_SIGN, C_TEXT, EDGE - 2, Y, 24, 40, 1, L"\xE72B");
-    text(F_BOLD, C_TEXT, EDGE + 32, Y, 120, 40, 0, snd ? L"Sound output" : pick.f == D_RES ? L"Resolution" : pick.f == D_HZ ? L"Refresh rate" : pick.f == D_SCALE ? L"Scale" : L"Rotation");
+    text(F_BOLD, C_TEXT, EDGE + 32, Y, 120, 40, 0, scn ? L"Scenes" : snd ? L"Sound output" : pick.f == D_RES ? L"Resolution" : pick.f == D_HZ ? L"Refresh rate" : pick.f == D_SCALE ? L"Scale" : pick.f == D_INPUT ? L"Input source" : L"Rotation");
     text(F_SMALL, C_SOFT, W_PT - EDGE - 140, Y, 140, 40, 2, s);
     hit(PAD, Y, W_PT - 2 * PAD, 40, (Hit){ .what = H_BACK }); Y += 46;
     card_on(); int shown = pick.n < SHOWN ? pick.n : SHOWN, first = Y, bar = pick.n > shown ? 8 : 0;
     for (int i = pick.top; i < pick.top + shown; i++) {
         int v = choice(i); uint32_t to = snd ? v ? out_at(v) : out_main() : 0;
-        if (!snd) value_name(pick.f, v, t); else if (v && to) out_name(to, t); else wcscpy_s(t, 201, L"Default output");
+        if (scn) scene_name((uint32_t)v, t, 201); else if (!snd) value_name(pick.f, v, t); else if (v && to) out_name(to, t); else wcscpy_s(t, 201, L"Default output");
         if (hot == hn || v == now) box(PAD + 6, Y + 1, W_PT - 2 * PAD - 12 - bar, 34, 8, hot == hn ? C_WELL : C_HOVER);
         if (v == now) text(F_SIGN, 0xff8fb8ff, W_PT - EDGE - 20 - bar, Y, 20, 36, 1, L"\xE73E");
-        if (snd) text(F_SIGN, v == now ? 0xff8fb8ff : C_TEXT, EDGE - 2, Y, 24, 36, 1, to ? out_sign(to) : L"\xE7F5");
-        text(v == now ? F_BOLD : F_BODY, C_TEXT, snd ? EDGE + 32 : EDGE - 2, Y, snd ? ROOM - 60 - bar : 180, 36, 0, t);
+        if (scn) text(F_SIGN, v == now ? 0xff8fb8ff : C_TEXT, EDGE - 2, Y, 24, 36, 1, scene_sign(scene_get((uint32_t)v, SCN_ICON)));
+        else if (snd) text(F_SIGN, v == now ? 0xff8fb8ff : C_TEXT, EDGE - 2, Y, 24, 36, 1, to ? out_sign(to) : L"\xE7F5");
+        text(v == now ? F_BOLD : F_BODY, C_TEXT, (snd || scn) ? EDGE + 32 : EDGE - 2, Y, (snd || scn) ? ROOM - 60 - bar : 180, 36, 0, t);
         hit(PAD + 6, Y, W_PT - 2 * PAD - 12 - bar, 36, (Hit){ .what = H_CHOICE, .v = v }); Y += 36;
     }
     if (pick.n > shown) {                           // how much of the list is in view
@@ -394,7 +419,7 @@ static void choices(void) {
 }
 static void layout(void) {
     wchar_t s[201], t[64], u[32]; hn = card_n = 0; Y = PAD; int left = display_get(0, D_REVERT), live = 0, joined = 0;
-    if (pick.f && (pick.kind == K_DEVICE ? audio_count(K_DEVICE) > 0 : pick.kind == K_APP ? audio_get(K_APP, pick.id, A_OUT) >= 0 : display_get(pick.id, D_ON) == 1)) { choices(); return; }
+    if (pick.f && (pick.kind == K_SCENE ? scene_count() > 0 : pick.kind == K_DEVICE ? audio_count(K_DEVICE) > 0 : pick.kind == K_APP ? audio_get(K_APP, pick.id, A_OUT) >= 0 : display_get(pick.id, D_ON) == 1)) { choices(); return; }
     pick.f = 0;
     if (left > 0) {
         card_on(); swprintf_s(s, 201, tr(L"Keep this layout? Going back in %d s"), left); head(L"\xE7BA", s, -1, 0, 0, 0, NULL); Y += 2;
@@ -415,7 +440,9 @@ static void layout(void) {
         int open = open_id == id, size = display_get(id, D_RES), y = Y;
         if (open) {
             slider(L"\xE9CA", display_get(id, D_WARM), 0, 0xffe5a84b, K_DISPLAY, id, D_WARM, -1);
+            if (display_get(id, D_VOL) >= 0) { int mm = display_get(id, D_MUTE) == 1; slider(mm ? L"\xE74F" : L"\xE767", display_get(id, D_VOL), mm, C_FILL, K_DISPLAY, id, D_VOL, D_MUTE); }
             if (snd && !plays) row(L"\xE767", L"Play sound here", (Hit){ .what = H_BUTTON, .kind = K_DEVICE, .id = snd, .f = A_DEFAULT, .v = 1 });
+            if (display_get(id, D_INPUT) > 0 && display_get(id, D_INPUT_N) > 0) { value_name(D_INPUT, display_get(id, D_INPUT), u); row_value(L"\xE71B", L"Input source", u, (Hit){ .what = H_MENU, .id = id, .f = D_INPUT }); }
             value_name(D_RES, size, u); row_value(L"\xE740", L"Resolution", u, (Hit){ .what = H_MENU, .id = id, .f = D_RES });
             value_name(D_HZ, display_get(id, D_HZ), u); row_value(L"\xE72C", L"Refresh rate", u, (Hit){ .what = H_MENU, .id = id, .f = D_HZ });
             if (display_get(id, D_SCALE) > 0) { value_name(D_SCALE, display_get(id, D_SCALE), u); row_value(L"\xE8E9", L"Scale", u, (Hit){ .what = H_MENU, .id = id, .f = D_SCALE }); }
@@ -442,12 +469,15 @@ static void layout(void) {
             uint32_t o = audio_id(K_DEVICE, i); int v = o && o != out ? audio_get(K_DEVICE, o, A_LEVEL) : 0; if (v <= 0) continue;
             k++; out_name(o, s); text(F_SIGN, C_SOFT, EDGE - 2, Y, 24, 30, 1, out_sign(o)); text(F_BODY, C_TEXT, EDGE + 32, Y, ROOM - 32 - 24, 30, 0, s); bars(W_PT - EDGE - 13, Y + 15, v); Y += 30;
         }
-        if (mic) { int off = audio_get(K_MIC, mic, A_MUTE) == 1; slider(off ? L"\xF781" : L"\xE720", audio_get(K_MIC, mic, A_VOL), off, C_FILL, K_MIC, mic, A_VOL, A_MUTE); }
+        if (mic) {
+            if (out) { box(EDGE, Y + 4, ROOM, 1, 0, 0xff3b3e45); text(F_SMALL, C_SOFT, EDGE + 32, Y + 8, ROOM - 32, 18, 0, L"Microphone"); Y += 24; }
+            int off = audio_get(K_MIC, mic, A_MUTE) == 1; slider(off ? L"\xF781" : L"\xE720", audio_get(K_MIC, mic, A_VOL), off, C_FILL, K_MIC, mic, A_VOL, A_MUTE);
+        }
         card_off();
     }
     if (apps) {
         // As many as this screen has room for below the other cards.
-        int room = (tall - 640) / 36, few = room < 2 ? 2 : room > 5 ? 5 : room, open = open_id == APPS; if (room < 4) room = 4;
+        int room = (tall - 640) / 36, few = room < 2 ? 2 : room > 3 ? 3 : room, open = open_id == APPS; if (room < 4) room = 4;
         if (few + 1 == apps) few = apps;            // no "1 more"
         int shown = open ? room : few; if (shown > apps) shown = apps;
         card_on(); head(L"\xE71D", L"Apps", -1, 0, 0, 0, NULL);
@@ -529,7 +559,8 @@ static void act(int i) {
     if (a.what == H_BACK) { back(); return; }
     if (a.what == H_CHOICE) {
         uint32_t to;
-        if (a.v == chosen()) { } else if (pick.kind == K_APP) audio_set(K_APP, pick.id, A_OUT, a.v);
+        if (pick.kind == K_SCENE) scene_set((uint32_t)a.v, SCN_APPLY, 1);
+        else if (a.v == chosen()) { } else if (pick.kind == K_APP) audio_set(K_APP, pick.id, A_OUT, a.v);
         else if (pick.kind == K_DEVICE) { if ((to = out_at(a.v))) audio_set(K_DEVICE, to, A_DEFAULT, 1); } else display_set(pick.id, pick.f, a.v);
         back(); return;
     }
