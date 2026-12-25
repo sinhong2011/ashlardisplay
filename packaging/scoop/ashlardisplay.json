@@ -1,0 +1,28 @@
+{
+    "version": "0.4.0",
+    "description": "Your screens and sound, in one place. For Windows.",
+    "homepage": "https://github.com/sinhong2011/ashlardisplay",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/sinhong2011/ashlardisplay/releases/download/v0.4.0/ashlardisplay.exe",
+            "hash": "c15a8aac280363753b7271c2e4bc617aaff5c0bb179827b17e1cefcd0dff26bf"
+        }
+    },
+    "bin": "ashlardisplay.exe",
+    "shortcuts": [
+        [
+            "ashlardisplay.exe",
+            "AshlarDisplay"
+        ]
+    ],
+    "persist": "plugins",
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/sinhong2011/ashlardisplay/releases/download/v$version/ashlardisplay.exe"
+            }
+        }
+    }
+}
