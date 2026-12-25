@@ -2,6 +2,7 @@
 // snapshots. Applying one runs on its own thread, because screens and a TV need seconds to follow:
 // each value is asked for, looked at again, and asked for once more when it did not stick.
 #include "ash.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,9 +10,9 @@
 #define MAX_S 8
 #define MAX_G 96
 typedef struct { int kind; uint32_t id; int f, v; } Goal;
-typedef struct { int used, icon, skip, missed, live, n; wchar_t name[32]; Goal g[MAX_G]; } Scene;
+typedef struct { int used, icon, skip, missed, live, n, hotkey, sched, time_val, events, last_fired; wchar_t name[32]; Goal g[MAX_G]; } Scene;
 static Scene S[MAX_S]; static SRWLOCK lock = SRWLOCK_INIT; // held before any other subsystem's lock, never after
-static HANDLE wake, thread; static int want = -1, busy = -1; static ULONGLONG looked;
+static HANDLE wake, thread; static int want = -1, busy = -1, pending_ev = 0; static ULONGLONG looked, ev_at;
 
 typedef struct { uint32_t id; int n; AshItem it[MAX_ITEMS]; } Reader; // one plugin's items, read once per round
 static int part(int kind) { return kind == K_DISPLAY ? 1 : kind == K_DEVICE ? 2 : 4; }
@@ -22,7 +23,7 @@ static int now_of(Reader *r, const Goal *g) {       // -1 when it is not there n
     for (int i = 0; i < r->n; i++) if (r->it[i].id == g->f - PL_ITEM_AT && r->it[i].flags & ASH_SCENE && (r->it[i].kind != ASH_COLOR || r->it[i].flags & ASH_MAIN)) return r->it[i].value;
     return -1;
 }
-static int glides(const Goal *g) { return g->kind == K_DISPLAY ? g->f == D_LEVEL || g->f == D_CONTRAST : g->kind == K_DEVICE && g->f == A_VOL; }
+static int glides(const Goal *g) { return g->kind == K_DISPLAY ? g->f == D_LEVEL || g->f == D_CONTRAST || g->f == D_VOL : g->kind == K_DEVICE && g->f == A_VOL; }
 static int is_slider(const Reader *r, const Goal *g) { if (g->kind == K_PLUGIN && r->id == g->id) for (int i = 0; i < r->n; i++) if (r->it[i].id == g->f - PL_ITEM_AT) return r->it[i].kind == ASH_SLIDER; return 0; }
 // A volume in a plugin has a mute switch beside it.
 static int is_volume(const Reader *r, const Goal *g) { if (g->kind == K_PLUGIN && r->id == g->id) for (int i = 0; i < r->n; i++) if (r->it[i].id == g->f - PL_ITEM_AT) return r->it[i].kind == ASH_SLIDER && r->it[i].partner; return 0; }
@@ -30,7 +31,7 @@ static int same(const Reader *r, const Goal *g, int now) { int d = now - g->v; r
 
 static void add(Scene *s, int kind, uint32_t id, int f, int v) { if (v >= 0 && s->n < MAX_G) s->g[s->n++] = (Goal){ kind, id, f, v }; }
 static void take(Scene *s) {                        // lock held: the setup of this moment
-    static Reader r; static const int LOOK[] = { D_HDR, D_LEVEL, D_CONTRAST, D_WARM, D_GAMMA, D_SOFT };
+    static Reader r; static const int LOOK[] = { D_HDR, D_LEVEL, D_CONTRAST, D_WARM, D_GAMMA, D_SOFT, D_VOL };
     s->n = s->missed = 0;
     for (int i = 0, n = display_count(); i < n; i++) {
         uint32_t id = display_id(i); int on = id ? display_get(id, D_ON) : -1; add(s, K_DISPLAY, id, D_ON, on);
@@ -56,6 +57,10 @@ static void save(int i) {                           // lock held
     for (int k = 0; k < s->n; k++) at += (size_t)swprintf_s(t + at, _countof(t) - at, L"%d %u %d %d;", s->g[k].kind, s->g[k].id, s->g[k].f, s->g[k].v);
     cfg_set_text_in(sec, L"setup", t);
     swprintf_s(t, 16, L"%d", s->icon); cfg_set_text_in(sec, L"icon", t); swprintf_s(t, 16, L"%d", s->skip); cfg_set_text_in(sec, L"skip", t);
+    swprintf_s(t, 16, L"%d", s->hotkey); cfg_set_text_in(sec, L"hotkey", t);
+    swprintf_s(t, 16, L"%d", s->sched); cfg_set_text_in(sec, L"sched", t);
+    swprintf_s(t, 16, L"%d", s->time_val); cfg_set_text_in(sec, L"time", t);
+    swprintf_s(t, 16, L"%d", s->events); cfg_set_text_in(sec, L"events", t);
 }
 static void load(int i) {
     static wchar_t t[MAX_G * 48]; wchar_t sec[16]; Scene *s = &S[i]; int n = 0; unsigned c; swprintf_s(sec, 16, L"scene%d", i + 1);
@@ -63,6 +68,11 @@ static void load(int i) {
     for (wchar_t *p = t; n < 31 && wcslen(p) >= 4 && swscanf_s(p, L"%4x", &c) == 1 && c >= 32; p += 4) s->name[n++] = (wchar_t)c;
     s->name[n] = 0; if (!n) return;
     cfg_text_in(sec, L"icon", t, _countof(t)); s->icon = _wtoi(t); cfg_text_in(sec, L"skip", t, _countof(t)); s->skip = _wtoi(t) & 7;
+    cfg_text_in(sec, L"hotkey", t, _countof(t)); s->hotkey = _wtoi(t);
+    cfg_text_in(sec, L"sched", t, _countof(t)); s->sched = _wtoi(t);
+    if (s->sched < 0 || s->sched > 3) s->sched = 0;
+    cfg_text_in(sec, L"time", t, _countof(t)); s->time_val = _wtoi(t);
+    cfg_text_in(sec, L"events", t, _countof(t)); s->events = _wtoi(t) & 3;
     cfg_text_in(sec, L"setup", t, _countof(t)); Goal g;
     for (wchar_t *p = t; p && *p && swscanf_s(p, L"%d %u %d %d", &g.kind, &g.id, &g.f, &g.v) == 4; p = wcschr(p, L';'), p = p ? p + 1 : p)
         if (g.id && (g.kind == K_DISPLAY || g.kind == K_DEVICE || (g.kind == K_PLUGIN && g.f > PL_ITEM_AT))) add(s, g.kind, g.id, g.f, g.v);
@@ -107,18 +117,93 @@ static int run_one(const Scene *s) {                // returns how many values c
     for (int i = 0; i < n; i++) missed += !G[i].done && !G[i].held;
     return missed;
 }
+// ---- solar calculation (NOAA simplified) for sunrise and sunset in local minutes since midnight.
+static int day_of_year(const SYSTEMTIME *st) {
+    static const int MD[12] = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 };
+    int y = st->wYear, leap = (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0));
+    int m = st->wMonth >= 1 && st->wMonth <= 12 ? st->wMonth - 1 : 0;
+    return MD[m] + st->wDay + (leap && m >= 2 ? 1 : 0);
+}
+void scene_sun_times(int *sunrise, int *sunset) {
+    *sunrise = -1; *sunset = -1;
+    SYSTEMTIME st; GetLocalTime(&st);
+    TIME_ZONE_INFORMATION tz; DWORD tz_id = GetTimeZoneInformation(&tz);
+    int bias = tz.Bias + (tz_id == TIME_ZONE_ID_DAYLIGHT ? tz.DaylightBias : tz_id == TIME_ZONE_ID_STANDARD ? tz.StandardBias : 0);
+    double tz_hrs = -(double)bias / 60.0;
+    int lat_i = cfg_int(L"lat", 99999), lon_i = cfg_int(L"lon", 99999);
+    if (lat_i == 99999) lat_i = tz.Bias == -480 ? 2503 : 3500;
+    if (lon_i == 99999) lon_i = tz.Bias == -480 ? 12156 : (int)(-tz.Bias * 25);
+    double lat = lat_i / 100.0, lon = lon_i / 100.0;
+    const double PI = 3.14159265358979323846, D2R = PI / 180.0, R2D = 180.0 / PI;
+    double doy = (double)day_of_year(&st);
+    double gamma = 2.0 * PI / 365.0 * (doy - 1.0);
+    double eqtime = 229.18 * (0.000075 + 0.001868 * cos(gamma) - 0.032077 * sin(gamma) - 0.014615 * cos(2 * gamma) - 0.040849 * sin(2 * gamma));
+    double decl = 0.006918 - 0.399912 * cos(gamma) + 0.070257 * sin(gamma) - 0.006758 * cos(2 * gamma) + 0.000907 * sin(2 * gamma) - 0.002697 * cos(3 * gamma) + 0.00148 * sin(3 * gamma);
+    double cos_ha = (cos(90.833 * D2R) / (cos(lat * D2R) * cos(decl))) - tan(lat * D2R) * tan(decl);
+    if (cos_ha < -1.0 || cos_ha > 1.0) return;
+    double ha = acos(cos_ha) * R2D;
+    double sr = 720.0 - 4.0 * (lon + ha) - eqtime + tz_hrs * 60.0;
+    double ss = 720.0 - 4.0 * (lon - ha) - eqtime + tz_hrs * 60.0;
+    int sri = (int)floor(sr + 0.5) % 1440; if (sri < 0) sri += 1440;
+    int ssi = (int)floor(ss + 0.5) % 1440; if (ssi < 0) ssi += 1440;
+    *sunrise = sri; *sunset = ssi;
+}
+
+static int check_schedule(void) {                   // lock held; returns scene index to apply, or -1
+    if (pending_ev && GetTickCount64() - ev_at >= 1500) {
+        int ev = pending_ev; pending_ev = 0;
+        for (int i = 0; i < MAX_S; i++) if (S[i].used && (S[i].events & ev)) return i;
+    }
+    SYSTEMTIME st; GetLocalTime(&st);
+    int now_min = st.wHour * 60 + st.wMinute;
+    int day_key = st.wYear * 1000 + day_of_year(&st);
+    int sr = -1, ss = -1, sun_ok = 0;
+    for (int i = 0; i < MAX_S; i++) {
+        Scene *s = &S[i];
+        if (!s->used || !s->sched) continue;
+        int target = -1;
+        if (s->sched == 1) target = s->time_val;
+        else {
+            if (!sun_ok) { scene_sun_times(&sr, &ss); sun_ok = 1; }
+            int base = s->sched == 2 ? sr : ss;
+            if (base >= 0) { target = (base + s->time_val) % 1440; if (target < 0) target += 1440; }
+        }
+        if (target >= 0 && now_min == target && s->last_fired != day_key * 1440 + target) {
+            s->last_fired = day_key * 1440 + target;
+            return i;
+        }
+    }
+    return -1;
+}
+
 static DWORD WINAPI run(void *arg) {
     (void)arg; static Scene s;
     while (!g_stop) {
-        AcquireSRWLockExclusive(&lock); int i = want; want = -1; if (i >= 0) { s = S[i]; if (!s.used) i = -1; } busy = i; ReleaseSRWLockExclusive(&lock);
-        if (i < 0) { WaitForSingleObject(wake, INFINITE); continue; }
+        AcquireSRWLockExclusive(&lock);
+        if (want < 0) want = check_schedule();
+        int i = want; want = -1;
+        if (i >= 0) { s = S[i]; if (!s.used) i = -1; }
+        busy = i;
+        int wait_ms = pending_ev ? 500 : 15000;
+        ReleaseSRWLockExclusive(&lock);
+        if (i < 0) { WaitForSingleObject(wake, (DWORD)wait_ms); continue; }
         int missed = run_one(&s);
         AcquireSRWLockExclusive(&lock); busy = -1; looked = 0; if (S[i].used && want < 0) S[i].missed = missed; ReleaseSRWLockExclusive(&lock);
     }
     return 0;
 }
+void scene_event(int ev) {
+    AcquireSRWLockExclusive(&lock); pending_ev |= ev; ev_at = GetTickCount64(); ReleaseSRWLockExclusive(&lock);
+    if (wake) SetEvent(wake);
+}
+int scene_hotkey_get(uint32_t id) {
+    if (id < 1 || id > MAX_S) return 0;
+    AcquireSRWLockShared(&lock); int hk = S[id - 1].used ? S[id - 1].hotkey : 0; ReleaseSRWLockShared(&lock);
+    return hk;
+}
 void scene_start(void) {
     AcquireSRWLockExclusive(&lock); for (int i = 0; i < MAX_S; i++) load(i); ReleaseSRWLockExclusive(&lock);
+    tray_prefs_changed();
     wake = CreateEventW(NULL, FALSE, FALSE, NULL); thread = CreateThread(NULL, 0, run, NULL, 0, NULL);
 }
 void scene_stop(void) { if (wake) SetEvent(wake); if (thread) WaitForSingleObject(thread, 1000); }
@@ -145,21 +230,28 @@ int scene_get(uint32_t id, int f) {
     if (s->used) {
         if (f == SCN_ACTIVE) look();
         if (f == SCN_HAS) { v = 0; for (int k = 0; k < s->n; k++) v |= part(s->g[k].kind); }
-        else v = f == SCN_ICON ? s->icon : f == SCN_ACTIVE ? s->live : f == SCN_BUSY ? busy == i || want == i : f == SCN_MISSED ? s->missed : f == SCN_SKIP ? s->skip : -1;
+        else v = f == SCN_ICON ? s->icon : f == SCN_ACTIVE ? s->live : f == SCN_BUSY ? busy == i || want == i : f == SCN_MISSED ? s->missed : f == SCN_SKIP ? s->skip
+            : f == SCN_HOTKEY ? s->hotkey : f == SCN_SCHED ? s->sched : f == SCN_TIME ? s->time_val : f == SCN_EVENTS ? s->events : -1;
     }
     ReleaseSRWLockExclusive(&lock); return v;
 }
 void scene_set(uint32_t id, int f, int v) {
-    int i = (int)id - 1; if (id < 1 || id > MAX_S) return;
+    int i = (int)id - 1, hk_changed = 0; if (id < 1 || id > MAX_S) return;
     AcquireSRWLockExclusive(&lock); Scene *s = &S[i]; looked = 0;
     if (s->used) {
         if (f == SCN_APPLY) { want = i; s->missed = 0; }
         else if (f == SCN_ICON) { s->icon = v; save(i); }
         else if (f == SCN_SKIP) { s->skip = v & 7; save(i); }
+        else if (f == SCN_HOTKEY) { s->hotkey = v; hk_changed = 1; save(i); }
+        else if (f == SCN_SCHED) { s->sched = v < 0 ? 0 : v > 3 ? 3 : v; s->last_fired = 0; if (s->sched == 1 && (s->time_val < 0 || s->time_val >= 1440)) s->time_val = 22 * 60; else if (s->sched >= 2 && (s->time_val < -120 || s->time_val > 120)) s->time_val = 0; save(i); }
+        else if (f == SCN_TIME) { s->time_val = s->sched == 1 ? (v < 0 ? 0 : v >= 1440 ? 1439 : v) : (v < -120 ? -120 : v > 120 ? 120 : v); s->last_fired = 0; save(i); }
+        else if (f == SCN_EVENTS) { s->events = v & 3; save(i); }
         else if (f == SCN_STORE) { take(s); save(i); }
-        else if (f == SCN_DELETE) { memset(s, 0, sizeof *s); if (want == i) want = -1; save(i); }
+        else if (f == SCN_DELETE) { hk_changed = s->hotkey != 0; memset(s, 0, sizeof *s); if (want == i) want = -1; save(i); }
     }
-    ReleaseSRWLockExclusive(&lock); if (f == SCN_APPLY && wake) SetEvent(wake);
+    ReleaseSRWLockExclusive(&lock);
+    if (hk_changed) tray_prefs_changed();
+    if (f == SCN_APPLY && wake) SetEvent(wake);
 }
 void scene_name(uint32_t id, wchar_t *out, size_t cap) { out[0] = 0; if (id < 1 || id > MAX_S) return; AcquireSRWLockShared(&lock); wcsncpy_s(out, cap, S[id - 1].name, _TRUNCATE); ReleaseSRWLockShared(&lock); }
 // Renames scene `id`, or keeps the current setup as a new one when it is 0. Returns the id; 0 when the name is no good or there is no room.

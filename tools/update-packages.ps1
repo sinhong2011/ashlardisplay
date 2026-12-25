@@ -5,12 +5,27 @@
 param(
     [Parameter(Position = 0)][string]$Version = '',
     [string]$Sums = '',
-    [string]$Date = '',
+    [object]$Date = '',
     [string]$Directory = '',
     [switch]$SelfTest
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
+
+# PowerShell 7 turns a JSON ISO timestamp into [datetime], which has no Substring.
+function Get-ReleaseDate($Value) {
+    if ($null -eq $Value -or "$Value" -eq '') { throw 'The publish date is missing.' }
+    if ($Value -is [datetime]) { return $Value.ToUniversalTime().ToString('yyyy-MM-dd') }
+    $text = ([string]$Value).Trim()
+    if ($text -match '^(\d{4}-\d{2}-\d{2})') { return $Matches[1] }
+    $parsed = [datetime]::MinValue
+    $styles = [Globalization.DateTimeStyles]::RoundtripKind
+    if ([datetime]::TryParse($text, [cultureinfo]::InvariantCulture, $styles, [ref]$parsed)) {
+        return $parsed.ToUniversalTime().ToString('yyyy-MM-dd')
+    }
+    throw "The date $text is not yyyy-MM-dd."
+}
+
 if ($SelfTest) {
     $tmp = Join-Path ([IO.Path]::GetTempPath()) 'ashlardisplay-packages-self-test'
     if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
@@ -19,10 +34,20 @@ if ($SelfTest) {
     Copy-Item (Join-Path $repo 'packaging\winget\*') (Join-Path $tmp 'packaging\winget')
     $hash = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
     $sums = Join-Path $tmp 'SHA256SUMS.txt'
-    [IO.File]::WriteAllText($sums, "$hash  ashlardisplay.exe`n")
+    [IO.File]::WriteAllText($sums, "$hash  AshlarDisplay-1.2.3-win-x64.exe`n")
+    $installer = Join-Path $tmp 'packaging\winget\sinhong2011.AshlarDisplay.installer.yaml'
     try {
-        & $PSCommandPath -Version '1.2.3' -Sums $sums -Date '2026-01-02' -Directory $tmp
-        & (Join-Path $PSScriptRoot 'check-packages.ps1') -Version '1.2.3' -Directory $tmp
+        foreach ($sample in @(
+                '2026-01-02',
+                '2026-01-02T15:04:05Z',
+                [datetime]::Parse('2026-01-02T15:04:05Z', [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind),
+                ('{"publishedAt":"2026-01-02T15:04:05Z"}' | ConvertFrom-Json).publishedAt
+            )) {
+            & $PSCommandPath -Version '1.2.3' -Sums $sums -Date $sample -Directory $tmp
+            & (Join-Path $PSScriptRoot 'check-packages.ps1') -Version '1.2.3' -Directory $tmp
+            $stamped = (Select-String -Path $installer -Pattern '^ReleaseDate:\s*(.+)$').Matches[0].Groups[1].Value.Trim()
+            if ($stamped -ne '2026-01-02') { throw "ReleaseDate $stamped is not 2026-01-02." }
+        }
     } finally {
         Set-Location $repo
         Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
@@ -35,28 +60,33 @@ $root = if ($Directory) { $Directory } else { $repo }
 Set-Location $root
 
 $tag = "v$Version"
+$exeName = "AshlarDisplay-$Version-win-x64.exe"
+$exePat = [regex]::Escape($exeName)
 if ($Sums) {
     if (-not (Test-Path $Sums)) { throw "$Sums is missing." }
-    $line = Get-Content $Sums | Where-Object { $_ -match 'ashlardisplay\.exe$' } | Select-Object -First 1
-    if ($line -notmatch '^([0-9a-f]{64})\s+ashlardisplay\.exe$') { throw "$Sums has no hash for ashlardisplay.exe." }
+    $line = Get-Content $Sums | Where-Object { $_ -match "$exePat$" } | Select-Object -First 1
+    if ($line -notmatch "^([0-9a-f]{64})\s+$exePat$") { throw "$Sums has no hash for $exeName." }
     $hash = $Matches[1]
     if (-not $Date) { $Date = [DateTime]::UtcNow.ToString('yyyy-MM-dd') }
+    else { $Date = Get-ReleaseDate $Date }
 } else {
     $tmp = Join-Path ([IO.Path]::GetTempPath()) "ashlardisplay-packages-$Version"
     if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
     New-Item -ItemType Directory $tmp | Out-Null
     gh release download $tag --repo sinhong2011/ashlardisplay --pattern SHA256SUMS.txt --dir $tmp
     if ($LASTEXITCODE -ne 0) { throw "Could not download SHA256SUMS.txt from $tag." }
-    $line = Get-Content (Join-Path $tmp 'SHA256SUMS.txt') | Where-Object { $_ -match 'ashlardisplay\.exe$' } | Select-Object -First 1
-    if ($line -notmatch '^([0-9a-f]{64})\s+ashlardisplay\.exe$') { throw "SHA256SUMS.txt of $tag has no hash for ashlardisplay.exe." }
+    $line = Get-Content (Join-Path $tmp 'SHA256SUMS.txt') | Where-Object { $_ -match "$exePat$" } | Select-Object -First 1
+    if ($line -notmatch "^([0-9a-f]{64})\s+$exePat$") { throw "SHA256SUMS.txt of $tag has no hash for $exeName." }
     $hash = $Matches[1]
     $published = gh release view $tag --repo sinhong2011/ashlardisplay --json publishedAt --jq .publishedAt
     if ($LASTEXITCODE -ne 0 -or -not $published) { throw "Could not read the publish date of $tag." }
-    if (-not $Date) { $Date = $published.Substring(0, 10) }
+    if (-not $Date) { $Date = Get-ReleaseDate $published }
     Remove-Item $tmp -Recurse -Force
 }
+$Date = Get-ReleaseDate $Date
 if ($Date -notmatch '^\d{4}-\d{2}-\d{2}$') { throw "The date $Date is not yyyy-MM-dd." }
-$url = "https://github.com/sinhong2011/ashlardisplay/releases/download/$tag/ashlardisplay.exe"
+$url = "https://github.com/sinhong2011/ashlardisplay/releases/download/$tag/$exeName"
+$scoopUrl = "$url#/ashlardisplay.exe"
 $utf8 = New-Object Text.UTF8Encoding $false
 $scoopPath = Join-Path $root 'packaging/scoop/ashlardisplay.json'
 $winget = Join-Path $root 'packaging/winget'
@@ -70,7 +100,7 @@ $scoop = @"
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "$url",
+            "url": "$scoopUrl",
             "hash": "$hash"
         }
     },
@@ -86,7 +116,7 @@ $scoop = @"
     "autoupdate": {
         "architecture": {
             "64bit": {
-                "url": "https://github.com/sinhong2011/ashlardisplay/releases/download/v`$version/ashlardisplay.exe"
+                "url": "https://github.com/sinhong2011/ashlardisplay/releases/download/v`$version/AshlarDisplay-`$version-win-x64.exe#/ashlardisplay.exe"
             }
         }
     }

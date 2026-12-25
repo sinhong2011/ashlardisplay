@@ -321,6 +321,11 @@ void audio_toggle_mute(void) {
     EnterCriticalSection(&W.cs); for (int i = 0; i < DN; i++) if (Dv[i].def) { id = Dv[i].id; m = Dv[i].mute; } LeaveCriticalSection(&W.cs);
     if (id) audio_set(K_DEVICE, id, A_MUTE, !m);
 }
+void audio_volume(int delta) {
+    uint32_t id = 0; int v = 0;
+    EnterCriticalSection(&W.cs); for (int i = 0; i < DN; i++) if (Dv[i].def) { id = Dv[i].id; v = Dv[i].vol; } LeaveCriticalSection(&W.cs);
+    if (id) audio_set(K_DEVICE, id, A_VOL, v + delta);
+}
 int audio_text(int kind, uint32_t id, uint8_t *out, size_t cap) {
     wchar_t b[128] = L"";
     EnterCriticalSection(&W.cs); Item *i = item(kind, id); if (i) wcscpy_s(b, 128, i->name); LeaveCriticalSection(&W.cs);

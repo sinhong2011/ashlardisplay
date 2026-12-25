@@ -20,6 +20,8 @@ const wchar_t *tr(const wchar_t *en) {              // text without an entry sta
         { L"Refresh rate", L"更新率", L"刷新率" },
         { L"Scale", L"縮放", L"缩放" },
         { L"Rotation", L"旋轉", L"旋转" },
+        { L"Input source", L"輸入源", L"输入源" },
+        { L"Microphone", L"麥克風", L"麦克风" },
         { L"Sound output", L"聲音輸出", L"声音输出" },
         { L"Mute", L"靜音", L"静音" }, { L"Unmute", L"取消靜音", L"取消静音" },
         { L"Mute %s", L"將 %s 靜音", L"将 %s 静音" }, { L"Unmute %s", L"取消 %s 靜音", L"取消 %s 静音" },

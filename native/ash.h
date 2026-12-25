@@ -14,7 +14,9 @@ enum { K_DISPLAY = 0, K_DEVICE = 1, K_APP = 2, K_PLUGIN = 3, K_PREF = 4, K_SHOP 
 
 // Display fields.
 enum { D_W, D_H, D_HZ, D_PRIMARY, D_BRIGHT, D_CONTRAST, D_HDR_OK, D_HDR, D_REVERT, D_KEEP, D_HZ_N, D_SDR, D_LEVEL,
-    D_RES, D_RES_N, D_ROT, D_SCALE, D_SCALE_N, D_ON, D_WARM, D_GAMMA, D_SOFT, D_MIRROR, D_X, D_Y, D_LIT, D_HZ_AT = 100, D_RES_AT = 200, D_SCALE_AT = 300 };
+    D_RES, D_RES_N, D_ROT, D_SCALE, D_SCALE_N, D_ON, D_WARM, D_GAMMA, D_SOFT, D_MIRROR, D_X, D_Y, D_LIT,
+    D_INPUT, D_INPUT_N, D_VOL, D_MUTE, D_RATIO,
+    D_HZ_AT = 100, D_RES_AT = 200, D_SCALE_AT = 300, D_INPUT_AT = 400 };
 // Setting D_X and then D_Y moves a display. D_LIT switches between black and the brightness before it. D_REVERT, D_KEEP and D_MIRROR concern the whole layout and use id 0.
 // Fields of an output, app or microphone. A_OUT is the A_TAG of the output an app was sent to, 0 for the default one.
 enum { A_VOL, A_MUTE, A_DEFAULT, A_TAG, A_OUT, A_FX, A_BOOST, A_EQ, A_FXBAD = 12, A_PRESET, A_FORM, A_LEVEL, A_ON }; // A_FORM: what an output is, one of Windows' EndpointFormFactor values; // A_BOOST 0-100 is 100%-300%; A_EQ has five bands, 50 is flat
@@ -26,13 +28,17 @@ enum { PL_STATE, PL_ICON, PL_ITEMS, PL_ENABLE, PL_SCAN, PL_FOLDER, PL_ITEM_AT = 
 enum { PLUG_OFF, PLUG_ON, PLUG_FAILED, PLUG_OTHER_VERSION, PLUG_BUSY, PLUG_STUCK };
 #define MAX_ITEMS 96
 // Preference fields.
-enum { P_HOTKEYS = 1, P_AUTOSTART, P_SYNC, P_BACKDROP, P_VISIBLE, P_LANG, P_LANG_NOW, P_UPDATE_AUTO, P_UPDATE, P_UPDATE_PCT, P_TRAY, P_NOTES }; // P_TRAY: the close button hides the window. P_NOTES: another number whenever ash_notes has other text // backdrop: 1 when the window shows Mica
+enum { P_HOTKEYS = 1, P_AUTOSTART, P_SYNC, P_BACKDROP, P_VISIBLE, P_LANG, P_LANG_NOW, P_UPDATE_AUTO, P_UPDATE, P_UPDATE_PCT, P_TRAY, P_NOTES,
+    P_BRI_STEP, P_VOL_STEP, P_HK_BRI_UP, P_HK_BRI_DN, P_HK_VOL_UP, P_HK_VOL_DN, P_HK_MUTE,
+    P_LAT, P_LON, P_SUNRISE, P_SUNSET }; // P_TRAY: the close button hides the window. P_NOTES: another number whenever ash_notes has other text // backdrop: 1 when the window shows Mica
 
 // P_UPDATE reads what the updater is doing, and is set to what it should do.
 enum { UP_IDLE, UP_CHECK, UP_NEWEST, UP_FOUND, UP_LOAD, UP_INSTALL, UP_OFFLINE, UP_BAD, UP_FOLDER, UP_REFUSED };
 enum { S_STATE, S_HERE }; // a published plugin: how its download goes, as UP_*, and whether it is installed. Setting S_STATE installs it.
 // A scene. SCN_HAS and SCN_SKIP are made of 1 displays, 2 sound, 4 plugins. SCN_ACTIVE: what is set now matches it. Setting SCN_APPLY, SCN_STORE (take the current setup) or SCN_DELETE does that.
-enum { SCN_ICON = 1, SCN_ACTIVE, SCN_BUSY, SCN_MISSED, SCN_HAS, SCN_SKIP, SCN_APPLY, SCN_STORE, SCN_DELETE };
+enum { SCN_ICON = 1, SCN_ACTIVE, SCN_BUSY, SCN_MISSED, SCN_HAS, SCN_SKIP, SCN_APPLY, SCN_STORE, SCN_DELETE,
+    SCN_HOTKEY, SCN_SCHED, SCN_TIME, SCN_EVENTS };
+enum { SCN_EV_CONNECT = 1, SCN_EV_WAKE = 2 };
 enum { UP_DO_CHECK = 1, UP_DO_INSTALL, UP_DO_PAGE };
 
 typedef struct { CRITICAL_SECTION cs; HANDLE wake; } Worker;
@@ -56,7 +62,7 @@ int display_text(uint32_t id, uint8_t *out, size_t cap);
 
 enum { PIC_PX = 48, PIC_BYTES = PIC_PX * PIC_PX * 4 };
 void pic_want(uint32_t id, DWORD pid); int pic_get(uint32_t id, uint8_t *out, size_t cap);
-void audio_start(void); void audio_look(void); void audio_toggle_mute(void);
+void audio_start(void); void audio_look(void); void audio_toggle_mute(void); void audio_volume(int delta);
 uint32_t audio_app(DWORD pid, wchar_t file[128]); int audio_route(DWORD pid, wchar_t key[300]);
 void fx_init(void); void fx_start(void); void fx_stop(void); int fx_get(uint32_t app, int f); void fx_set(uint32_t app, int f, int v);
 int audio_count(int kind); uint32_t audio_id(int kind, int ix);
@@ -72,6 +78,7 @@ void update_begin(void); void update_start(void); void update_stop(void); int up
 int shop_count(void); int shop_get(uint32_t id, int f); void shop_fetch(uint32_t id); void shop_name(uint32_t id, wchar_t *out, size_t cap); int plugin_here(const wchar_t *file);
 void scene_start(void); void scene_stop(void); int scene_count(void); uint32_t scene_id(int ix); int scene_get(uint32_t id, int f); void scene_set(uint32_t id, int f, int v);
 void scene_name(uint32_t id, wchar_t *out, size_t cap); uint32_t scene_keep(uint32_t id, int icon, const uint8_t *text, size_t n);
+void scene_event(int ev); void scene_sun_times(int *sunrise, int *sunset); int scene_hotkey_get(uint32_t id);
 void tray_init(void); void tray_start(void); void tray_stop(void); void tray_hide_main(void); void tray_prefs_changed(void);
 void tray_show_main(void); void tray_quit(void);
 HICON icon_tray(int px); HICON icon_app(int px);

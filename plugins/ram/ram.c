@@ -14,15 +14,15 @@
 #endif
 #define MAX_RAM 16
 #define DEVICE_DRAM 1
-enum { PK_COUNT = 0, PK_DATA = 1, PK_NAME = 50, PK_LIST_CHANGED = 100, PK_LEDS = 1050, PK_CUSTOM = 1100 };
+enum { PK_COUNT = 0, PK_DATA = 1, PK_NAME = 50, PK_LIST_CHANGED = 100, PK_LEDS = 1050, PK_CUSTOM = 1100, PK_UPDATE_MODE = 1101 };
 
-enum { I_ON = 1, I_BRIGHT, I_COLOR };
+enum { I_ON = 1, I_BRIGHT, I_COLOR, I_RESTORE };
 static const AshHost *host; static HANDLE thread; static volatile LONG quit;
 static struct { CRITICAL_SECTION cs; HANDLE wake; } W; // state below, under W.cs
 static SOCKET line_to = INVALID_SOCKET;             // the open connection, so that `stop` can cut it
 static int unsaved;
-static int status, sticks, color = 0xffffff, bright = 100, on = 1, dirty, chosen;
-static struct { uint32_t dev; int leds; } ram[MAX_RAM]; static int ram_n; // worker thread only
+static int status, sticks, color = 0xffffff, bright = 100, on = 1, dirty, chosen, want_restore;
+static struct { uint32_t dev; int leds, orig_idx; uint8_t *orig_mode; size_t orig_len; } ram[MAX_RAM]; static int ram_n; // worker thread only
 static int list_changed;
 enum { NO_SERVER, NO_RAM, READY };                  // status
 
@@ -51,13 +51,44 @@ static void skip(Rd *r, size_t n) { if ((size_t)(r->end - r->p) < n) { r->bad = 
 static uint32_t rd(Rd *r, int n) { uint32_t v = 0; if (r->end - r->p < n) { r->bad = 1; r->p = r->end; return 0; } memcpy(&v, r->p, (size_t)n); r->p += n; return v; }
 static void skip_text(Rd *r) { skip(r, rd(r, 2)); }
 
-// Protocol 0 device block: returns its type, LED count and first colour, or 0 when malformed.
-static int parse(const uint8_t *b, uint32_t n, int *type, int *leds, int *first) {
+static int str_has_ci(const uint8_t *s, uint32_t len, const char *sub) {
+    size_t slen = strlen(sub);
+    while (len > 0 && s[len - 1] == 0) len--;
+    if (slen == 0 || len < slen) return 0;
+    for (uint32_t i = 0; i + slen <= len; i++) if (!_strnicmp((const char *)s + i, sub, slen)) return 1;
+    return 0;
+}
+static int str_eq_ci(const uint8_t *s, uint32_t len, const char *word) {
+    while (len > 0 && s[len - 1] == 0) len--;
+    size_t wlen = strlen(word);
+    return len == wlen && !_strnicmp((const char *)s, word, wlen);
+}
+static int reset_score(const uint8_t *nm, uint32_t nlen, int is_active) {
+    if (str_eq_ci(nm, nlen, "Direct") || str_eq_ci(nm, nlen, "Custom")) return 0;
+    int plain = str_eq_ci(nm, nlen, "Off") || str_eq_ci(nm, nlen, "Static");
+    if (is_active && !plain) return 100;
+    if (str_has_ci(nm, nlen, "Rainbow")) return 80;
+    if (str_has_ci(nm, nlen, "Spectrum") || str_has_ci(nm, nlen, "Cycle") || str_has_ci(nm, nlen, "Default")) return 70;
+    if (!plain) return 50;
+    return str_eq_ci(nm, nlen, "Static") ? 20 : 10;
+}
+
+// Protocol 0 device block: returns its type, LED count, first colour, and the best hardware reset mode bytes, or 0 when malformed.
+static int parse(const uint8_t *b, uint32_t n, int *type, int *leds, int *first, int *orig_idx, const uint8_t **orig_p, size_t *orig_len) {
     Rd r = { b, b + n, 0 };
+    *orig_idx = -1; *orig_p = NULL; *orig_len = 0;
     skip(&r, 4); *type = (int)rd(&r, 4);
     for (int i = 0; i < 5; i++) skip_text(&r);      // name, description, version, serial, location
-    uint32_t k = rd(&r, 2); skip(&r, 4);
-    while (k-- && !r.bad) { skip_text(&r); skip(&r, 9 * 4); skip(&r, (size_t)rd(&r, 2) * 4); }
+    uint32_t k = rd(&r, 2); int active = (int)rd(&r, 4), best = 0;
+    for (uint32_t m = 0; m < k && !r.bad; m++) {
+        const uint8_t *start = r.p;
+        uint32_t nlen = rd(&r, 2); const uint8_t *nm = r.p; skip(&r, nlen);
+        skip(&r, 9 * 4); skip(&r, (size_t)rd(&r, 2) * 4);
+        if (r.bad) break;
+        size_t mlen = (size_t)(r.p - start);
+        int sc = reset_score(nm, nlen, (int)m == active);
+        if (sc > best) { best = sc; *orig_idx = (int)m; *orig_p = start; *orig_len = mlen; }
+    }
     k = rd(&r, 2);
     while (k-- && !r.bad) { skip_text(&r); skip(&r, 4 * 4); skip(&r, rd(&r, 2)); }
     k = rd(&r, 2);
@@ -72,15 +103,32 @@ static int scan(SOCKET s) {
     if (!packet(s, 0, PK_COUNT, NULL, 0)) return 0;
     uint8_t *b = reply(s, PK_COUNT, &n); if (!b) return 0;
     if (n >= 4) memcpy(&count, b, 4);
-    free(b); ram_n = 0;
+    free(b);
+    int prev_n = ram_n;
+    struct { uint32_t dev; int orig_idx; uint8_t *orig_mode; size_t orig_len; } prev[MAX_RAM];
+    for (int i = 0; i < prev_n; i++) { prev[i].dev = ram[i].dev; prev[i].orig_idx = ram[i].orig_idx; prev[i].orig_mode = ram[i].orig_mode; prev[i].orig_len = ram[i].orig_len; }
+    ram_n = 0;
     for (uint32_t i = 0; i < count && i < 128; i++) {
-        int type, leds, first;
-        if (!packet(s, i, PK_DATA, NULL, 0) || !(b = reply(s, PK_DATA, &n))) return 0;
-        if (parse(b, n, &type, &leds, &first) && type == DEVICE_DRAM && leds > 0 && leds <= 1024 && ram_n < MAX_RAM) {
-            ram[ram_n].dev = i; ram[ram_n++].leds = leds; if (seen < 0) seen = first;
+        int type, leds, first, oidx; const uint8_t *op; size_t olen;
+        if (!packet(s, i, PK_DATA, NULL, 0) || !(b = reply(s, PK_DATA, &n))) {
+            for (int k = 0; k < prev_n; k++) free(prev[k].orig_mode);
+            return 0;
+        }
+        if (parse(b, n, &type, &leds, &first, &oidx, &op, &olen) && type == DEVICE_DRAM && leds > 0 && leds <= 1024 && ram_n < MAX_RAM) {
+            ram[ram_n].dev = i; ram[ram_n].leds = leds; ram[ram_n].orig_idx = -1; ram[ram_n].orig_mode = NULL; ram[ram_n].orig_len = 0;
+            for (int k = 0; k < prev_n; k++) if (prev[k].dev == i && prev[k].orig_mode) {
+                ram[ram_n].orig_idx = prev[k].orig_idx; ram[ram_n].orig_mode = prev[k].orig_mode; ram[ram_n].orig_len = prev[k].orig_len;
+                prev[k].orig_mode = NULL; break;
+            }
+            if (!ram[ram_n].orig_mode && oidx >= 0 && op && olen > 0) {
+                uint8_t *cp = malloc(olen);
+                if (cp) { memcpy(cp, op, olen); ram[ram_n].orig_idx = oidx; ram[ram_n].orig_mode = cp; ram[ram_n].orig_len = olen; }
+            }
+            ram_n++; if (seen < 0) seen = first;
         }
         free(b);
     }
+    for (int k = 0; k < prev_n; k++) free(prev[k].orig_mode);
     EnterCriticalSection(&W.cs);
     sticks = ram_n; status = ram_n ? READY : NO_RAM;
     if (chosen) dirty = 1;                          // put the user's colour back after a restart
@@ -91,8 +139,21 @@ static int scan(SOCKET s) {
 
 static int paint(SOCKET s) {
     EnterCriticalSection(&W.cs);
+    int rest_go = want_restore; want_restore = 0;
     int go = dirty, c = color, k = on ? bright : 0; dirty = 0;
     LeaveCriticalSection(&W.cs);
+    if (rest_go) {
+        for (int i = 0; i < ram_n; i++) {
+            if (ram[i].orig_idx < 0 || !ram[i].orig_mode || !ram[i].orig_len) continue;
+            uint32_t total = (uint32_t)(8u + ram[i].orig_len);
+            uint8_t *b = malloc(total); if (!b) return 0;
+            int32_t midx = ram[i].orig_idx;
+            memcpy(b, &total, 4); memcpy(b + 4, &midx, 4); memcpy(b + 8, ram[i].orig_mode, ram[i].orig_len);
+            int ok = packet(s, ram[i].dev, PK_UPDATE_MODE, b, total);
+            free(b); if (!ok) return 0;
+        }
+        return 1;
+    }
     if (!go) return 1;
     uint32_t v = (uint32_t)((c >> 16 & 255) * k / 100) | (uint32_t)((c >> 8 & 255) * k / 100) << 8 | (uint32_t)((c & 255) * k / 100) << 16;
     for (int i = 0; i < ram_n; i++) {
@@ -117,8 +178,8 @@ static SOCKET dial(void) {
 static int number(const wchar_t *k, int def) { wchar_t t[16]; host->get(host->ctx, k, t, 16); return t[0] ? _wtoi(t) : def; }
 static void keep(const wchar_t *k, int v) { wchar_t t[16]; swprintf_s(t, 16, L"%d", v); host->set(host->ctx, k, t); }
 static void save(void) {
-    EnterCriticalSection(&W.cs); int go = unsaved, c = color, b = bright, o = on; unsaved = 0; LeaveCriticalSection(&W.cs);
-    if (go) { keep(L"color", c); keep(L"bright", b); keep(L"on", o); keep(L"set", 1); }
+    EnterCriticalSection(&W.cs); int go = unsaved, c = color, b = bright, o = on, ch = chosen; unsaved = 0; LeaveCriticalSection(&W.cs);
+    if (go) { keep(L"color", c); keep(L"bright", b); keep(L"on", o); keep(L"set", ch); }
 }
 static void rest(DWORD ms) {                        // settings are written once a dragged slider has been still for a moment
     while (WaitForSingleObject(W.wake, unsaved ? 400 : ms) == WAIT_TIMEOUT && unsaved) { save(); ms = ms > 400 ? ms - 400 : 0; }
@@ -160,6 +221,7 @@ static int stop(uint32_t wait_ms) {
     InterlockedExchange(&quit, 1); save(); SetEvent(W.wake);
     EnterCriticalSection(&W.cs); if (line_to != INVALID_SOCKET) shutdown(line_to, SD_BOTH); LeaveCriticalSection(&W.cs);
     if (WaitForSingleObject(thread, wait_ms) != WAIT_OBJECT_0) return 0;
+    for (int i = 0; i < ram_n; i++) { free(ram[i].orig_mode); ram[i].orig_mode = NULL; }
     CloseHandle(thread); CloseHandle(W.wake); DeleteCriticalSection(&W.cs); WSACleanup(); return 1;
 }
 
@@ -177,7 +239,7 @@ static void add(List *l, AshItem item, const char *label, const char *about) {
 static int items(AshItem *out, int cap) {
     static const struct { const char *name; int rgb; } C[] = { { "White", 0xffffff }, { "Warm", 0xff9a3c }, { "Red", 0xff0000 }, { "Orange", 0xff5000 }, { "Green", 0x00ff00 }, { "Cyan", 0x00ffff }, { "Blue", 0x0000ff }, { "Purple", 0x9000ff } };
     List l = { out, 0, cap }; char t[192];
-    EnterCriticalSection(&W.cs); int st = status, k = sticks, c = color, b = bright, o = on; LeaveCriticalSection(&W.cs);
+    EnterCriticalSection(&W.cs); int st = status, k = sticks, c = color, b = bright, o = on, ch = chosen; LeaveCriticalSection(&W.cs);
     if (st == READY) snprintf(t, sizeof t, tr("%d sticks, through OpenRGB"), k);
     else snprintf(t, sizeof t, "%s", tr(st == NO_RAM ? "OpenRGB lists no RAM. It may need its PawnIO driver and administrator rights." : "Start OpenRGB and turn on its SDK server. This page connects by itself."));
     ADD(tr("RAM lights"), t, .kind = ASH_LINE, .icon = ASH_ICON_LIGHT);
@@ -185,15 +247,17 @@ static int items(AshItem *out, int cap) {
     ADD(tr("RAM lights"), "", .kind = ASH_SWITCH, .id = I_ON, .value = o, .flags = ASH_TRAY_HEAD | ASH_SCENE);
     ADD(tr("Brightness"), "", .kind = ASH_SLIDER, .id = I_BRIGHT, .icon = ASH_ICON_LIGHT, .value = b, .flags = ASH_SCENE | (o ? 0 : ASH_FADED));
     ADD(tr("Colour"), "", .kind = ASH_LINE, .icon = ASH_ICON_COLOR);
-    for (size_t i = 0; i < _countof(C); i++) ADD(tr(C[i].name), "", .kind = ASH_COLOR, .id = I_COLOR, .value = C[i].rgb, .flags = ASH_TRAY | ASH_SCENE | (o && c == C[i].rgb ? ASH_MAIN : 0));
+    for (size_t i = 0; i < _countof(C); i++) ADD(tr(C[i].name), "", .kind = ASH_COLOR, .id = I_COLOR, .value = C[i].rgb, .flags = ASH_TRAY | ASH_SCENE | (o && ch && c == C[i].rgb ? ASH_MAIN : 0));
+    ADD(tr("Reset"), tr("Reset RAM lights to their default effect."), .kind = ASH_LINE, .icon = ASH_ICON_SYNC);
+    ADD(tr("Reset"), "", .kind = ASH_BUTTON, .id = I_RESTORE, .value = 1, .flags = ASH_TRAY);
     return l.n;
 }
 static void set(int32_t id, int32_t v) {
     EnterCriticalSection(&W.cs);
-    if (id == I_COLOR) { color = v & 0xffffff; on = 1; }
-    else if (id == I_BRIGHT) bright = v < 0 ? 0 : v > 100 ? 100 : v;
-    else if (id == I_ON) on = v != 0;
-    if (id == I_COLOR || id == I_BRIGHT || id == I_ON) chosen = dirty = unsaved = 1;
+    if (id == I_COLOR) { color = v & 0xffffff; on = 1; want_restore = 0; chosen = dirty = unsaved = 1; }
+    else if (id == I_BRIGHT) { bright = v < 0 ? 0 : v > 100 ? 100 : v; want_restore = 0; chosen = dirty = unsaved = 1; }
+    else if (id == I_ON) { on = v != 0; want_restore = 0; chosen = dirty = unsaved = 1; }
+    else if (id == I_RESTORE) { chosen = 0; dirty = 0; on = 1; want_restore = 1; unsaved = 1; }
     LeaveCriticalSection(&W.cs); SetEvent(W.wake);
 }
 

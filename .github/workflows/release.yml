@@ -1,19 +1,31 @@
 name: Release
+# Tag runs are named for the release; without this the Actions list shows
+# the merge commit. The tag keeps its v prefix because expressions cannot strip it.
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Release {0}', inputs.tag) || format('Release {0}', github.ref_name) }}
 
 on:
   push:
     tags: ['v*']
+  # Re-stamp Scoop and winget from a release that is already public. A v* tag
+  # cannot move, so a failed packages job cannot pick up a later workflow fix.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published stable tag, for example v0.5.0
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
   cancel-in-progress: false
 
 jobs:
   # A final version is only released from main. A release candidate (v1.2.3-rc.1) may come from its release branch.
   check:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -26,12 +38,14 @@ jobs:
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$GITHUB_REF_NAME is not on main."; exit 1; }
 
   build:
+    if: github.event_name == 'push'
     needs: check
     uses: ./.github/workflows/ci.yml
     with:
       tag: ${{ github.ref_name }}
 
   publish:
+    if: github.event_name == 'push'
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -55,10 +69,10 @@ jobs:
           extra=()
           case "$GITHUB_REF_NAME" in *-rc.*) extra=(--prerelease --latest=false) ;; esac
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/ashlardisplay.exe dist/*.dll dist/CHANGELOG*.md dist/LICENSES.txt dist/SHA256SUMS.txt --clobber
+            gh release upload "$GITHUB_REF_NAME" dist/AshlarDisplay-*.exe dist/ashlardisplay.exe dist/*.dll dist/CHANGELOG*.md dist/LICENSES.txt dist/SHA256SUMS.txt --clobber
             gh release edit "$GITHUB_REF_NAME" --title "AshlarDisplay ${GITHUB_REF_NAME#v}" --notes-file page.md "${extra[@]}"
           else
-            gh release create "$GITHUB_REF_NAME" dist/ashlardisplay.exe dist/*.dll dist/CHANGELOG*.md dist/LICENSES.txt dist/SHA256SUMS.txt \
+            gh release create "$GITHUB_REF_NAME" dist/AshlarDisplay-*.exe dist/ashlardisplay.exe dist/*.dll dist/CHANGELOG*.md dist/LICENSES.txt dist/SHA256SUMS.txt \
               --verify-tag --title "AshlarDisplay ${GITHUB_REF_NAME#v}" --notes-file page.md "${extra[@]}"
           fi
 
@@ -66,7 +80,15 @@ jobs:
   # package job publishes or skips with a notice when PACKAGING_TOKEN is not set.
   packages:
     needs: publish
-    if: ${{ !contains(github.ref_name, '-rc.') }}
+    if: >-
+      ${{
+        always()
+        && !cancelled()
+        && (
+          github.event_name == 'workflow_dispatch'
+          || (needs.publish.result == 'success' && !contains(github.ref_name, '-rc.'))
+        )
+      }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -76,15 +98,19 @@ jobs:
       - name: Stamp the manifests from the published checksums
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         shell: pwsh
         run: |
+          $tag = $env:RELEASE_TAG
+          if ($tag -notmatch '^v\d+\.\d+\.\d+$') { throw "$tag is not a stable release tag." }
           New-Item -ItemType Directory dist | Out-Null
-          gh release download "$env:GITHUB_REF_NAME" --pattern SHA256SUMS.txt --dir dist
-          if ($LASTEXITCODE -ne 0) { throw "Could not download SHA256SUMS.txt from $env:GITHUB_REF_NAME." }
-          $published = (gh release view "$env:GITHUB_REF_NAME" --json publishedAt | ConvertFrom-Json).publishedAt
-          if ($LASTEXITCODE -ne 0 -or -not $published) { throw "Could not read the publish date of $env:GITHUB_REF_NAME." }
-          $version = $env:GITHUB_REF_NAME -replace '^v', ''
-          ./tools/update-packages.ps1 -Version $version -Sums dist/SHA256SUMS.txt -Date $published.Substring(0, 10)
+          gh release download $tag --pattern SHA256SUMS.txt --dir dist
+          if ($LASTEXITCODE -ne 0) { throw "Could not download SHA256SUMS.txt from $tag." }
+          $published = gh release view $tag --json publishedAt --jq .publishedAt
+          if ($LASTEXITCODE -ne 0 -or -not $published) { throw "Could not read the publish date of $tag." }
+          $version = $tag.Substring(1)
+          ./tools/update-packages.ps1 -Version $version -Sums dist/SHA256SUMS.txt -Date $published
           ./tools/check-packages.ps1 -Version $version
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -142,6 +168,6 @@ jobs:
         uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
         with:
           identifier: sinhong2011.AshlarDisplay
-          installers-regex: '^ashlardisplay\.exe$'
-          release-tag: ${{ github.ref_name }}
+          installers-regex: '^AshlarDisplay-.*-win-x64\.exe$'
+          release-tag: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           token: ${{ secrets.PACKAGING_TOKEN }}

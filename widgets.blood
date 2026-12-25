@@ -13,7 +13,7 @@ const F_MED: u8 = 18u8
 const F_SEMI: u8 = 19u8
 const F_HEAD: u8 = 20u8
 
-enum Ico { Monitor, Speaker, Muted, Tv, Bulb, Gear, Sun, Contrast, Expand, Refresh, Text, Rotate, Hdr, Heat, Wave, Sync, Copy, Power, Keys, Tray, Paint, Down, Up, Pair, Check, Apps, Link, Plug, Moon, Mic, NoMic, Speakers, Headphones, Headset, Digital, Scenes, Work, Movie, Game, Music, Star }
+enum Ico { Monitor, Speaker, Muted, Tv, Bulb, Gear, Sun, Contrast, Expand, Refresh, Text, Rotate, Hdr, Heat, Wave, Sync, Copy, Power, Keys, Tray, Paint, Down, Up, Pair, Check, Apps, Link, Plug, Moon, Mic, NoMic, Speakers, Headphones, Headset, Digital, Scenes, Work, Movie, Game, Music, Star, Clock }
 
 fn white(a: f32) -> ui.Color { ui.Color.from_rgb(0xffffffu32, a) }
 fn solid(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
@@ -75,6 +75,7 @@ fn glyph(what: Ico) -> str {
         .Game => "\u{e7fc}"
         .Music => "\u{e8d6}"
         .Star => "\u{e734}"
+        .Clock => "\u{e823}"
         .Text => ""
         .Rotate => ""
         .Hdr => ""
@@ -263,7 +264,7 @@ fn drop(mut v: ui.View<Msg>, top: f32, names: Vec<str>, hints: Vec<str>, forms: 
     let long = count > 8u64
     let tall = (if long { 7.5 } else { count.to_f32() }) * 36.0 + (if long { 6.0 } else { 12.0 })
     v.col("drop", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: 0.0 } }) { mut v =>
-        let sheet = v.style(ui.Style { bg: .Some(c_menu()), radius: 14.0, shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.55, overlay: true, blocks_input: false, fade_enter: true, fade_exit: true, enter_dy: -6.0, transition: .Curve(ui.motion.SNAP.enter) })
+        let sheet = v.style(ui.Style { bg: .Some(c_menu()), radius: 14.0, shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.55, overlay: true, blocks_input: false, fade_enter: true, enter_dy: -6.0, transition: .Curve(ui.motion.SNAP.enter) })
         v.col("sheet", ui.Box { w: .Fill, h: .Fixed { pt: tall }, style: sheet }) { mut v =>
             v.scroll("menu", ui.Box { w: .Fill, h: .Fixed { pt: tall } }) { mut v =>
                 v.col("items", ui.Box { pad: ui.Insets.all(6.0) }) { mut v =>
@@ -288,13 +289,13 @@ fn drop(mut v: ui.View<Msg>, top: f32, names: Vec<str>, hints: Vec<str>, forms: 
         }
     }
 }
-/// A small dropdown for the end of a line.
-fn picker(mut v: ui.View<Msg>, key: str, label: str, value: str, w: f32, names: Vec<str>, forms: Vec<i32>, values: Vec<i32>, now: i32, open: bool, kind: i32, id: u32, field: i32) {
+/// A small dropdown for the end of a line, with a separate `open_field` when two pickers share a setting.
+fn picker_open(mut v: ui.View<Msg>, key: str, label: str, value: str, w: f32, names: Vec<str>, forms: Vec<i32>, values: Vec<i32>, now: i32, open: bool, kind: i32, id: u32, field: i32, open_field: i32) {
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 32.0 } }) { mut v =>
         let t = ease(mut v, "open", open, ui.motion.SNAP)
         let look = v.style(ui.Style { bg: .Some(mix(c_well(), c_lift(), t)), radius: 8.0 })
         v.stack("trigger", ui.Box { w: .Fill, h: .Fill, style: look }) { mut v =>
-            press(mut v, "${label}: ${value}", 8.0, c_lift(), Msg.Open { id, field })
+            press(mut v, "${label}: ${value}", 8.0, c_lift(), Msg.Open { id, field: open_field })
             v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
                 v.decorative()
                 let st = ink(mut v, 13.0, F_TEXT, c_text())
@@ -314,6 +315,10 @@ fn picker(mut v: ui.View<Msg>, key: str, label: str, value: str, w: f32, names: 
             drop(mut v, 36.0, names, none, forms, values, now, kind, id, field)
         }
     }
+}
+/// A small dropdown for the end of a line.
+fn picker(mut v: ui.View<Msg>, key: str, label: str, value: str, w: f32, names: Vec<str>, forms: Vec<i32>, values: Vec<i32>, now: i32, open: bool, kind: i32, id: u32, field: i32) {
+    picker_open(mut v, key, label, value, w, names, forms, values, now, open, kind, id, field, field)
 }
 /// A few choices side by side, `cell` points each; a raised pill glides to the current one.
 fn segments(mut v: ui.View<Msg>, key: str, names: Vec<str>, values: Vec<i32>, cell: f32, now: i32, kind: i32, id: u32, field: i32) {
