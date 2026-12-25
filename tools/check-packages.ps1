@@ -52,7 +52,8 @@ $notes = Field $localeFile 'ReleaseNotesUrl'
 if ($notes -ne "https://github.com/sinhong2011/ashlardisplay/releases/tag/v$found") { throw "The winget ReleaseNotesUrl is not for v$found." }
 
 if ($Winget) {
-    winget validate --manifest $wingetDir
+    # The runner's winget can lag the schema in the manifests and then exit with a warning.
+    winget validate --manifest $wingetDir --ignore-warnings
     if ($LASTEXITCODE -ne 0) { throw "winget validate failed ($LASTEXITCODE)." }
 }
 Write-Output "Package manifests agree on $found ($hash)."
