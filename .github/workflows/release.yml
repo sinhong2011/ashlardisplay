@@ -55,10 +55,10 @@ jobs:
           extra=()
           case "$GITHUB_REF_NAME" in *-rc.*) extra=(--prerelease --latest=false) ;; esac
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/AshlarDisplay-*.exe dist/*.dll dist/CHANGELOG*.md dist/LICENSES.txt dist/SHA256SUMS.txt --clobber
+            gh release upload "$GITHUB_REF_NAME" dist/AshlarDisplay-*.exe dist/ashlardisplay.exe dist/*.dll dist/CHANGELOG*.md dist/LICENSES.txt dist/SHA256SUMS.txt --clobber
             gh release edit "$GITHUB_REF_NAME" --title "AshlarDisplay ${GITHUB_REF_NAME#v}" --notes-file page.md "${extra[@]}"
           else
-            gh release create "$GITHUB_REF_NAME" dist/AshlarDisplay-*.exe dist/*.dll dist/CHANGELOG*.md dist/LICENSES.txt dist/SHA256SUMS.txt \
+            gh release create "$GITHUB_REF_NAME" dist/AshlarDisplay-*.exe dist/ashlardisplay.exe dist/*.dll dist/CHANGELOG*.md dist/LICENSES.txt dist/SHA256SUMS.txt \
               --verify-tag --title "AshlarDisplay ${GITHUB_REF_NAME#v}" --notes-file page.md "${extra[@]}"
           fi
 

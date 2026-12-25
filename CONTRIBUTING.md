@@ -31,7 +31,7 @@ Versions follow [Semantic Versioning](https://semver.org/). `package.blood` hold
 5. Push the tag.
 6. A stable tag then stamps the Scoop and winget manifests from the published checksums. If the repository secret `PACKAGING_TOKEN` is set, it pushes `bucket/ashlardisplay.json` to [sinhong2011/scoop-bucket](https://github.com/sinhong2011/scoop-bucket) and opens the next [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) pull request. The token is a classic personal access token with the `public_repo` and `workflow` scopes. Without it, run `powershell -ExecutionPolicy Bypass -File tools\update-packages.ps1 0.2.0` and publish those files by hand. The first winget version has to be submitted by hand.
 
-The tag starts `.github/workflows/release.yml`. It stops if the tag is not on `main`, or does not match `package.blood` and `CHANGELOG.md`. Otherwise it checks, tests, builds and publishes `ashlardisplay.exe`, the plugins, the change logs, the licences and `SHA256SUMS.txt`. The updater in the app relies on these names. A re-run replaces the files of a release that is already public.
+The tag starts `.github/workflows/release.yml`. It stops if the tag is not on `main`, or does not match `package.blood` and `CHANGELOG.md`. Otherwise it checks, tests, builds and publishes `AshlarDisplay-<version>-win-x64.exe`, `ashlardisplay.exe`, the plugins, the change logs, the licences and `SHA256SUMS.txt`. The updater in 0.4.0 looks for `ashlardisplay.exe`; later versions accept either name. A re-run replaces the files of a release that is already public.
 
 A hotfix goes the same way from `hotfix/0.2.1`, started from `main`.
 

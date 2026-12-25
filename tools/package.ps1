@@ -31,8 +31,9 @@ if (Test-Path dist) { Remove-Item dist -Recurse -Force }
 New-Item -ItemType Directory dist | Out-Null
 $dist = "$PWD\dist"
 $utf8 = New-Object Text.UTF8Encoding $false
-# The program is one file, named with its version and architecture for GitHub Releases. GitHub turns spaces in plugin names into dots; the app knows both.
+# The program is one file. GitHub Releases get a versioned name; ashlardisplay.exe stays for the updater in 0.4.0 and earlier, and for Scoop until its manifest moves.
 Copy-Item ashlardisplay.exe (Join-Path $dist "AshlarDisplay-$version-win-x64.exe")
+Copy-Item ashlardisplay.exe (Join-Path $dist 'ashlardisplay.exe')
 foreach ($p in 'LG TV', 'RAM lights') { Copy-Item "plugins\$p.dll" "$dist\$($p.Replace(' ', '.')).dll" }
 # The Blood runtime and toolkit are part of the program, so their notices are published beside it.
 $blood = Split-Path (Split-Path (Get-Command blood).Source)
