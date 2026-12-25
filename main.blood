@@ -2,7 +2,7 @@
 /// it changes what is shown and returns the native call to make.
 namespace ashlardisplay
 
-@derive(Copy, Eq) enum Page { Displays, Sound, Plugin, Settings, News }
+@derive(Copy, Eq) enum Page { Displays, Sound, Scenes, Plugin, Settings, News }
 
 enum Msg {
     Tick
@@ -12,6 +12,12 @@ enum Msg {
     /// Text typed into a plugin's field, and its Save button.
     Type { id: u32, item: i32, text: str }
     Save { id: u32, item: i32 }
+    /// A scene: its name being typed, keeping it (0 is a new one), a new one by a ready-made name, its details, and the first click on Delete.
+    SceneText { id: u32, text: str }
+    SceneSave { id: u32, icon: i32 }
+    SceneNew { icon: i32, name: str }
+    SceneEdit { id: u32 }
+    SceneSure
     Hide
     /// A slider under the pointer; `live` until it is let go.
     Drag { kind: i32, id: u32, field: i32, value: i32, live: bool }
@@ -56,6 +62,11 @@ struct State {
     typed_id: u32 = 0u32
     typed_item: i32 = 0
     refused: bool = false
+    scenes: Vec<Scene> = []
+    /// The scene whose details are open, whether a scene's name is being typed, and whether Delete was clicked once.
+    editing: u32 = 0u32
+    naming: bool = false
+    sure: bool = false
 }
 
 fn set_sound(mut all: Vec<Sound>, id: u32, field: i32, value: i32) {
@@ -95,6 +106,7 @@ fn apply(mut s: State, kind: i32, id: u32, field: i32, value: i32) {
     else if kind == MIC { set_sound(mut s.mics, id, field, value) }
     else if kind == PLUGIN {
         for p in mut s.plugins { if p.id == id { for x in mut p.items { if PL_ITEM + x.id == field && (x.kind == IT_SLIDER || x.kind == IT_SWITCH || x.kind == IT_SELECT) { x.value = value } else if PL_ITEM + x.id == field && x.kind == IT_COLOR && has(x.flags, 1) != (x.value == value) { x.flags = if x.value == value { x.flags + 1 } else { x.flags - 1 } } } } }
+    } else if kind == SCENE { apply_scene(mut s, id, field, value)
     } else if kind == SHOP {
         for x in mut s.offers { if x.id == id { x.state = UP_LOAD } }
     } else if kind == PREF {
@@ -175,7 +187,17 @@ fn hauled(mut s: State, id: u32, dx: f32, dy: f32, k: f32, live: bool) -> bool {
 }
 /// Opens a list, or closes it when it is the open one.
 fn opening(mut s: State, id: u32, field: i32) { s.open = if s.open == field && s.open_id == id { 0 } else { field }; s.open_id = id }
-fn typing(mut s: State, id: u32, item: i32, move text: str) { s.typed = move text; s.typed_id = id; s.typed_item = item; s.refused = false }
+fn typing(mut s: State, id: u32, item: i32, move text: str) { s.typed = move text; s.typed_id = id; s.typed_item = item; s.refused = false; s.naming = false }
+fn naming(mut s: State, id: u32, move text: str) { typing(mut s, id, 0, move text); s.naming = true }
+fn editing(mut s: State, id: u32) { s.editing = if s.editing == id { 0u32 } else { id }; s.sure = false; s.naming = false; s.refused = false }
+/// Keeps a scene; the page then shows it.
+fn keep_scene(mut s: State, id: u32, icon: i32, name: str) needs { Native } {
+    s.refused = Native.scene(id, icon, std.bytes.of_str(name.trim())) == 0u32
+    s.typed_id = id
+    s.naming = s.refused
+    if !s.refused { s.typed = "" }
+    s.scenes = read_scenes()
+}
 
 fn read_newer_news(mut s: State) needs { Native } {
     let rev = Native.get(PREF, 0u32, P_NOTES)
@@ -191,6 +213,7 @@ fn refresh(mut s: State) needs { Native, ui.WindowHost } {
     read_pictures(s.host, s.apps, mut s.pictures)
     s.plugins = read_plugins()
     s.offers = read_offers()
+    s.scenes = read_scenes()
     leave_missing(mut s)
     s.prefs = read_prefs()
     read_newer_news(mut s)
@@ -223,6 +246,16 @@ fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 if !s.refused { s.typed_item = 0; s.plugins = read_plugins() }
             }
         }
+        .SceneText { id, text } => naming(mut s, id, move text)
+        .SceneSave { id, icon } => {
+            let name = if s.naming && s.typed_id == id { s.typed.clone() } else { "" }
+            if name == "" { for x in s.scenes { if x.id == id { name = x.name.clone() } } }
+            if !s.naming || s.typed_id != id { s.typed = name.clone() }
+            keep_scene(mut s, id, icon, name)
+        }
+        .SceneNew { icon, name } => keep_scene(mut s, 0u32, icon, name)
+        .SceneEdit { id } => editing(mut s, id)
+        .SceneSure => s.sure = true
         .Hide => Native.hide()
         .Pick { id } => { s.pick = id; s.open = 0; s.page = .Displays }
         .Haul { id, dx, dy, k, live } => {

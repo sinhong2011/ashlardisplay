@@ -28,6 +28,7 @@ enum {
     ASH_FADED = 4,                                  // a slider that has no effect now, such as a muted volume
     ASH_TRAY = 8,                                   // a slider, switch or colour that is also in the tray panel
     ASH_TRAY_HEAD = 16,                             // a switch that is also beside the plugin's name in the tray
+    ASH_SCENE = 32,                                 // a switch, slider, select or colour that a scene remembers and sets again
 };
 typedef struct {
     int32_t kind, id, icon, value, flags;           // `id` comes back in `set`; choose any number but 0

@@ -1,0 +1,165 @@
+/// The Scenes page: setups kept under a name, each set again with one click.
+namespace ashlardisplay
+
+const SCENE: i32 = 7
+const SCN_ICON: i32 = 1
+const SCN_ACTIVE: i32 = 2
+const SCN_BUSY: i32 = 3
+const SCN_MISSED: i32 = 4
+const SCN_HAS: i32 = 5
+const SCN_SKIP: i32 = 6
+const SCN_APPLY: i32 = 7
+const SCN_STORE: i32 = 8
+const SCN_DELETE: i32 = 9
+const MAX_SCENES: u64 = 8u64
+
+/// `have` and `skip` are made of 1 displays, 2 sound, 4 plugins. `missed` counts what could not be set last time.
+struct Scene { id: u32, name: str, icon: i32 = 6, active: bool = false, busy: bool = false, missed: i32 = 0, have: i32 = 0, skip: i32 = 0 }
+
+fn read_scenes() -> Vec<Scene> needs { Native } {
+    let all: Vec<Scene> = []
+    for i in 0..Native.count(SCENE) {
+        let id = Native.id(SCENE, i)
+        if id == 0u32 { continue }
+        all.push(Scene {
+            id
+            name: read_text(SCENE, id, 0)
+            icon: Native.get(SCENE, id, SCN_ICON)
+            active: Native.get(SCENE, id, SCN_ACTIVE) == 1
+            busy: Native.get(SCENE, id, SCN_BUSY) == 1
+            missed: Native.get(SCENE, id, SCN_MISSED)
+            have: Native.get(SCENE, id, SCN_HAS)
+            skip: Native.get(SCENE, id, SCN_SKIP)
+        })
+    }
+    all
+}
+fn apply_scene(mut s: State, id: u32, field: i32, value: i32) {
+    for x in mut s.scenes {
+        if field == SCN_APPLY { x.busy = x.id == id }
+        if x.id != id { continue }
+        if field == SCN_APPLY { x.missed = 0 }
+        if field == SCN_ICON { x.icon = value }
+        if field == SCN_SKIP { x.skip = value }
+        if field == SCN_STORE { x.active = true; x.missed = 0 }
+    }
+    if field == SCN_DELETE {
+        let left: Vec<Scene> = []
+        for x in s.scenes { if x.id != id { left.push(x.clone()) } }
+        s.scenes = move left
+        s.editing = 0u32
+    }
+    s.sure = false
+}
+
+/// The same pictures as in the tray panel; the names say what each stands for.
+fn scene_icon(n: i32) -> Ico { match n { 0 => .Work, 1 => .Movie, 2 => .Game, 3 => .Moon, 4 => .Sun, 5 => .Music, _ => .Star } }
+fn scene_word(n: i32) -> str { match n { 0 => "Work", 1 => "Movie", 2 => "Game", 3 => "Night", 4 => "Day", 5 => "Music", _ => "Favourite" } }
+
+/// What a scene sets, such as "Displays, Sound".
+fn scene_parts(l: i32, x: Scene) -> str {
+    let out = ""
+    for (bit, name) in [(1i32, "Displays"), (2i32, "Sound"), (4i32, "Plugins")] {
+        if !has(x.have, bit) || has(x.skip, bit) { continue }
+        let (comma, word) = (tr(l, ", "), tr(l, name))
+        out = if out == "" { word.clone() } else { "${out}${comma}${word}" }
+    }
+    if out == "" { tr(l, "Changes nothing") } else { out }
+}
+
+fn icon_choice(mut v: ui.View<Msg>, key: str, label: str, what: Ico, on: bool, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 } }) { mut v =>
+        let owner = v.scope_id().child("action")
+        press(mut v, label, 9.0, ui.Color.clear(), move msg)
+        let t = ease(mut v, "on", on, ui.motion.SNAP)
+        let hot = ease(mut v, "hot", v.is_hovered(owner), ui.motion.SWIFT)
+        let look = v.style(ui.Style { radius: 9.0, bg: .Some(mix(mix(c_well(), c_accent(), t), white(1.0), 0.12 * hot)), focus_for: owner })
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: look }) { mut v =>
+            v.decorative()
+            icon(mut v, "icon", what, 15.0, c_text())
+        }
+    }
+}
+fn name_field(s: State, mut v: ui.View<Msg>, id: u32, now: str, w: f32) {
+    let mine = s.naming && s.typed_id == id
+    let st = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(14.0, F_TEXT), radius: 8.0, bg: .Some(c_well()), color: .Some(c_text()) })
+    v.field("name", tr(s.prefs.lang, "Scene name"), if mine { s.typed.clone() } else { now.clone() }, ui.FieldSpec { w: .Fixed { pt: w }, style: st }) { move text => Msg.SceneText { id, text: move text } }
+}
+
+fn scene_edit(s: State, mut v: ui.View<Msg>, x: Scene) {
+    let l = s.prefs.lang
+    rule(mut v, "r1")
+    line(mut v, "rename", .Text, tr(l, "Name"), "") { mut v =>
+        name_field(s, mut v, x.id, x.name, 190.0)
+        push(mut v, "save", tr(l, "Save"), .Plain, .Hug, Msg.SceneSave { id: x.id, icon: x.icon })
+    }
+    rule(mut v, "r2")
+    line(mut v, "icon", .Paint, tr(l, "Icon"), "") { mut v =>
+        v.row("set", ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+            for n in 0i32..7i32 { icon_choice(mut v, "i${n}", tr(l, scene_word(n)), scene_icon(n), x.icon == n, Msg.Set { kind: SCENE, id: x.id, field: SCN_ICON, value: n }) }
+        }
+    }
+    for (bit, name, what) in [(1i32, "Displays", Ico.Monitor), (2i32, "Sound", Ico.Speaker), (4i32, "Plugins", Ico.Plug)] {
+        if !has(x.have, bit) { continue }
+        let on = !has(x.skip, bit)
+        let about = match bit { 1 => "Which screens are on, brightness, contrast, HDR and picture.", 2 => "The output in use, its volume and mute.", _ => "What each plugin offers, such as TV power and light colours." }
+        v.col("part${bit}", ui.Box {}) { mut v =>
+            rule(mut v, "r")
+            line(mut v, "line", what, tr(l, name), tr(l, about)) { mut v => toggle(mut v, "on", tr(l, name), on, Msg.Set { kind: SCENE, id: x.id, field: SCN_SKIP, value: if on { x.skip + bit } else { x.skip - bit } }) }
+        }
+    }
+    rule(mut v, "r3")
+    line(mut v, "again", .Sync, tr(l, "Use the current setup"), tr(l, "Replaces what this scene remembers.")) { mut v =>
+        push(mut v, "store", tr(l, "Update scene"), .Plain, .Hug, Msg.Set { kind: SCENE, id: x.id, field: SCN_STORE, value: 1 })
+        if s.sure { push(mut v, "really", tr(l, "Delete for good"), .Danger, .Hug, Msg.Set { kind: SCENE, id: x.id, field: SCN_DELETE, value: 1 }) }
+        else { push(mut v, "delete", tr(l, "Delete"), .Danger, .Hug, Msg.SceneSure) }
+    }
+}
+
+fn scenes_page(s: State, mut v: ui.View<Msg>) {
+    let l = s.prefs.lang
+    heading(mut v, tr(l, "Scenes"))
+    note(mut v, "what", tr(l, "Set everything the way you like it, keep it as a scene, and bring it back with one click here or in the tray."))
+    if s.revert > 0 {
+        group(mut v, "confirm") { mut v =>
+            line(mut v, "line", .Refresh, tr(l, "Keep this display layout?"), fill(tr(l, "Going back in {} s."), "${s.revert}")) { mut v =>
+                push(mut v, "back", tr(l, "Go back"), .Plain, .Hug, dset(0u32, D_KEEP, 0))
+                push(mut v, "keep", tr(l, "Keep"), .Main, .Hug, dset(0u32, D_KEEP, 1))
+            }
+        }
+    }
+    for x in s.scenes {
+        group(mut v, "s${x.id}") { mut v =>
+            let about = if x.busy { tr(l, "Setting everything up...") } else if x.missed > 0 { tr(l, "Not everything could be set. A screen or device may be missing.") } else { scene_parts(l, x) }
+            line(mut v, "top", scene_icon(x.icon), x.name, about) { mut v =>
+                if x.active && !x.busy { pill(mut v, "now", tr(l, "In use"), c_good()) }
+                // Stays there while in use: the volume may have changed since.
+                if !x.busy { push(mut v, "use", tr(l, "Use"), if x.active { .Plain } else { .Main }, .Hug, Msg.Set { kind: SCENE, id: x.id, field: SCN_APPLY, value: 1 }) }
+                push(mut v, "edit", if s.editing == x.id { tr(l, "Done") } else { tr(l, "Edit") }, .Plain, .Hug, Msg.SceneEdit { id: x.id })
+            }
+            if s.editing == x.id {
+                let come = v.style(ui.Style { fade_enter: true, enter_dy: -6.0, transition: .Curve(ui.motion.SETTLE.enter) })
+                v.col("more", ui.Box { w: .Fill, style: come }) { mut v => scene_edit(s, mut v, x) }
+            }
+        }
+        if s.refused && s.naming && s.typed_id == x.id { v.col("bad${x.id}", ui.Box {}) { mut v => say(mut v, "text", tr(l, "Use a name of 1 to 31 characters."), 12.5, F_TEXT, c_bad()) } }
+    }
+    if s.scenes.len() >= MAX_SCENES { note(mut v, "full", tr(l, "Eight scenes is the most. Delete one to add another.")); return }
+    section(mut v, "s_new", tr(l, "New scene"))
+    group(mut v, "new") { mut v =>
+        line(mut v, "make", .Star, tr(l, "Keep the current setup"), tr(l, "Displays, sound, and the plugins that are on.")) { mut v =>
+            name_field(s, mut v, 0u32, "", 150.0)
+            push(mut v, "save", tr(l, "Save"), .Main, .Hug, Msg.SceneSave { id: 0u32, icon: 6i32 })
+        }
+        // Common names, one click each, until they are taken.
+        v.row("ideas", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: ROW_PAD + 34.0, top: 0.0, right: ROW_PAD, bottom: 14.0 } }) { mut v =>
+            for n in 0i32..4i32 {
+                let word = tr(l, scene_word(n))
+                let taken = false
+                for x in s.scenes { if x.name == word { taken = true } }
+                if !taken { push(mut v, "idea${n}", word, .Plain, .Hug, Msg.SceneNew { icon: n, name: word.clone() }) }
+            }
+        }
+    }
+    if s.refused && s.naming && s.typed_id == 0u32 { say(mut v, "bad", tr(l, "Use a name of 1 to 31 characters."), 12.5, F_TEXT, c_bad()) }
+}

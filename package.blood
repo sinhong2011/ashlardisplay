@@ -1,12 +1,12 @@
 Package {
     name: "ashlardisplay"
-    version: "0.3.0"
+    version: "0.4.0"
     entry: "ashlardisplay.main"
     deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }]
     ffi: .Some { value: Ffi {
         symbols: ["ash_*"]
         windows: Link {
-            c_sources: ["native/core.c", "native/display.c", "native/audio.c", "native/fx.c", "native/plugin.c", "native/lang.c", "native/picture.c", "native/font.c", "native/panel.c", "native/tray.c", "native/update.c"]
+            c_sources: ["native/core.c", "native/display.c", "native/audio.c", "native/fx.c", "native/plugin.c", "native/scene.c", "native/lang.c", "native/picture.c", "native/font.c", "native/panel.c", "native/tray.c", "native/update.c"]
             include_dirs: ["native"]
             c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS", "-D_CRT_SECURE_NO_WARNINGS"]
             libs: ["user32", "gdi32", "shell32", "ole32", "dxva2", "ws2_32", "advapi32", "gdiplus", "dwmapi", "d2d1", "runtimeobject", "shlwapi", "version", "mmdevapi", "avrt", "winhttp", "bcrypt"]

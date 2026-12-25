@@ -34,6 +34,7 @@ const wchar_t *tr(const wchar_t *en) {              // text without an entry sta
         { L"Show less", L"收合", L"收起" },
         { L"%d more", L"還有 %d 個", L"还有 %d 个" },
         { L"Sound", L"聲音", L"声音" },
+        { L"Scenes", L"情境", L"情景" }, { L"Setting everything up...", L"正在套用…", L"正在应用…" }, { L"Not everything could be set", L"有些設定沒有套用", L"有些设置未能应用" },
         { L"Apps", L"應用程式", L"应用" },
         { L"System sounds", L"系統音效", L"系统声音" },
         { L"RAM lights", L"記憶體燈光", L"内存灯光" },

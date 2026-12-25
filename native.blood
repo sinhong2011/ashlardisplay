@@ -16,6 +16,8 @@ extern service Native {
     fn picture(app: u32, mut out: [u8]) -> i32 = "ash_picture"
     /// What changed in each version, as Markdown in the chosen language.
     fn notes(mut out: [u8]) -> i32 = "ash_notes"
+    /// Renames a scene, or keeps the current setup as a new one when `id` is 0. The id, or 0 when refused.
+    fn scene(id: u32, icon: i32, name: [u8]) -> u32 = "ash_scene"
     fn plugin_text(id: u32, item: i32, text: [u8]) -> i32 = "ash_plugin_text"
 }
 
