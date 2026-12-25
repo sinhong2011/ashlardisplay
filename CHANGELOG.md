@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0 - 2026-12-25
+
+### Highlights
+
+- **Native Windows on ARM.** On a Windows on ARM PC, download `AshlarDisplay-0.6.0-win-arm64.exe`. Settings installs the ARM64 LG TV and RAM lights plugins from the same release.
+
 ## 0.5.0 - 2026-12-25
 
 ### Highlights
