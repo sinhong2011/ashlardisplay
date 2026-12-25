@@ -1,0 +1,67 @@
+// AshlarDisplay native layer. Each subsystem owns a worker thread and a locked snapshot;
+// every ash_* call only touches the snapshot, so the UI thread never waits on hardware.
+#pragma once
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <windows.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "ash_plugin.h"
+
+enum { K_DISPLAY = 0, K_DEVICE = 1, K_APP = 2, K_PLUGIN = 3, K_PREF = 4, K_MIC = 6 };
+
+// Display fields.
+enum { D_W, D_H, D_HZ, D_PRIMARY, D_BRIGHT, D_CONTRAST, D_HDR_OK, D_HDR, D_REVERT, D_KEEP, D_HZ_N, D_SDR, D_LEVEL,
+    D_RES, D_RES_N, D_ROT, D_SCALE, D_SCALE_N, D_ON, D_WARM, D_GAMMA, D_SOFT, D_MIRROR, D_X, D_Y, D_LIT, D_HZ_AT = 100, D_RES_AT = 200, D_SCALE_AT = 300 };
+// Setting D_X and then D_Y moves a display. D_LIT switches between black and the brightness before it. D_REVERT, D_KEEP and D_MIRROR concern the whole layout and use id 0.
+// Fields of an output, app or microphone. A_OUT is the A_TAG of the output an app was sent to, 0 for the default one.
+enum { A_VOL, A_MUTE, A_DEFAULT, A_TAG, A_OUT, A_FX, A_BOOST, A_EQ, A_FXBAD = 12, A_PRESET, A_FORM, A_LEVEL, A_ON }; // A_FORM: what an output is, one of Windows' EndpointFormFactor values; // A_BOOST 0-100 is 100%-300%; A_EQ has five bands, 50 is flat
+// A_LEVEL is how loud an output or app is right now: 0 silent, else 1 to 100. A_ON is the A_TAG of the output an app is heard on.
+// Plugin fields. Reading PL_ITEMS takes a new list of items; item i then has its six numbers from
+// PL_ITEM_AT + i * 8 and its two texts at the same place. Setting PL_SCAN or PL_FOLDER uses id 0, and
+// setting an item uses PL_ITEM_AT + its own id.
+enum { PL_STATE, PL_ICON, PL_ITEMS, PL_ENABLE, PL_SCAN, PL_FOLDER, PL_ITEM_AT = 1000 };
+enum { PLUG_OFF, PLUG_ON, PLUG_FAILED, PLUG_OTHER_VERSION, PLUG_BUSY, PLUG_STUCK };
+#define MAX_ITEMS 96
+// Preference fields.
+enum { P_HOTKEYS = 1, P_AUTOSTART, P_SYNC, P_BACKDROP, P_VISIBLE, P_LANG, P_LANG_NOW }; // backdrop: 1 when the window shows Mica
+
+typedef struct { CRITICAL_SECTION cs; HANDLE wake; } Worker;
+extern volatile LONG g_stop;
+
+uint32_t ash_hash(const wchar_t *s);
+int  ash_utf8(const wchar_t *w, uint8_t *out, size_t cap);
+int  cfg_int(const wchar_t *key, int def);
+int lang_pick(void); void lang_set(int v); int lang_now(void); const wchar_t *tr(const wchar_t *en);
+void *font_fallback(void); int font_asked(void);
+void cfg_set_int(const wchar_t *key, int v);
+void cfg_text(const wchar_t *key, wchar_t *out, DWORD cap);
+void cfg_set_text(const wchar_t *key, const wchar_t *v); // NULL removes the key
+void cfg_text_in(const wchar_t *section, const wchar_t *key, wchar_t *out, DWORD cap);
+void cfg_set_text_in(const wchar_t *section, const wchar_t *key, const wchar_t *v);
+
+void display_start(void); void display_stop(void); void display_refresh(void); void display_brightness(int value, int relative);
+int display_count(void); uint32_t display_id(int ix);
+int display_get(uint32_t id, int f); void display_set(uint32_t id, int f, int v);
+int display_text(uint32_t id, uint8_t *out, size_t cap);
+
+void audio_start(void); void audio_look(void); void audio_toggle_mute(void);
+uint32_t audio_app(DWORD pid, wchar_t file[128]); int audio_route(DWORD pid, wchar_t key[300]);
+void fx_init(void); void fx_start(void); void fx_stop(void); int fx_get(uint32_t app, int f); void fx_set(uint32_t app, int f, int v);
+int audio_count(int kind); uint32_t audio_id(int kind, int ix);
+int audio_get(int kind, uint32_t id, int f); void audio_set(int kind, uint32_t id, int f, int v);
+int audio_text(int kind, uint32_t id, uint8_t *out, size_t cap);
+
+void plugin_start(void); void plugin_stop(void); void plugin_scan(void); void plugin_folder(void); void plugin_event(int what);
+int plugin_count(void); uint32_t plugin_id(int ix); int plugin_get(uint32_t id, int f); void plugin_name(uint32_t id, wchar_t *out, int cap);
+int plugin_items(uint32_t id, AshItem *out, int cap); void plugin_set(uint32_t id, int item, int v);
+int plugin_set_text(uint32_t id, int item, const uint8_t *s, size_t n); void plugin_enable(uint32_t id, int on);
+
+void tray_init(void); void tray_start(void); void tray_stop(void); void tray_hide_main(void); void tray_prefs_changed(void);
+void tray_show_main(void); void tray_quit(void);
+HICON icon_tray(int px); HICON icon_app(int px);
+void panel_open(HWND owner, UINT uid); void panel_close(void); int panel_open_or_just_closed(void); int panel_visible(void); int backdrop_get(void); int main_visible(void);
+void dim_set(uint32_t id, const wchar_t *gdi, int dim); void dim_moved(uint32_t id, const wchar_t *gdi);
+int autostart_get(void); void autostart_set(int on);

@@ -1,0 +1,528 @@
+// Monitors: layout, modes and HDR through the display configuration API, brightness and contrast over
+// DDC/CI, and picture adjustments through the graphics card's gamma ramp.
+#include "ash.h"
+#include <physicalmonitorenumerationapi.h>
+#include <lowlevelmonitorconfigurationapi.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#ifndef ASH_TRIAL
+#define ASH_TRIAL 0                                 // 1 checks layout changes without making them
+#endif
+
+#define MAX_D 16
+#define MAX_HZ 12
+#define MAX_RES 24
+#define MAX_SCALE 12
+#define REVERT_MS 15000
+
+typedef struct {
+    uint32_t id; wchar_t gdi[32]; wchar_t name[80];
+    int w, h, hz, primary, bright, contrast, sdr, bmax, cmax, hdr_ok, hdr;
+    int hz_n, hz_at[MAX_HZ], silent;
+    int res_n, res[MAX_RES], rot, off, x, y;        // sizes are packed as width << 16 | height
+    int scale, scale_n, scale_at[MAX_SCALE];
+    LUID adapter; UINT32 target, source;
+    HANDLE phys; int has_phys;                      // 0 is a valid monitor handle
+} Disp;
+typedef struct { uint32_t id; int bright, contrast, hdr, sdr, hz, res, rot, scale, primary, on, x, y, move; } Want;
+
+static Worker W;
+static Disp S[MAX_D]; static int N;                 // published snapshot, under W.cs
+static Want Q[MAX_D]; static int QN; static int rescan = 1;
+static int want_keep = -1, want_mirror = -1, mirrored; // whole-layout requests, under W.cs
+static struct { int on; ULONGLONG at; } revert;      // under W.cs
+static Disp S0[MAX_D]; static int N0;               // the snapshot from before that change
+
+static Disp *find(Disp *d, int n, uint32_t id) { for (int i = 0; i < n; i++) if (d[i].id == id) return &d[i]; return NULL; }
+static int pct(DWORD v, DWORD max) { if (!max) return -1; if (v > max) v = max; return (int)((v * 100 + max / 2) / max); }
+
+typedef struct { Disp *d; int n; } Scan;
+static BOOL CALLBACK on_monitor(HMONITOR m, HDC dc, LPRECT r, LPARAM lp) {
+    (void)dc; (void)r;
+    Scan *s = (Scan *)lp;
+    MONITORINFOEXW mi; mi.cbSize = sizeof mi;
+    if (s->n >= MAX_D || !GetMonitorInfoW(m, (MONITORINFO *)&mi)) return TRUE;
+    Disp *d = &s->d[s->n];
+    memset(d, 0, sizeof *d);
+    wcsncpy_s(d->gdi, 32, mi.szDevice, _TRUNCATE);
+    wcsncpy_s(d->name, 80, mi.szDevice, _TRUNCATE);
+    d->primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+    d->bright = d->contrast = d->sdr = -1;
+    DEVMODEW dm = {0}; dm.dmSize = sizeof dm;
+    if (EnumDisplaySettingsW(d->gdi, ENUM_CURRENT_SETTINGS, &dm)) {
+        d->w = (int)dm.dmPelsWidth; d->h = (int)dm.dmPelsHeight; d->hz = (int)dm.dmDisplayFrequency;
+        d->rot = (int)dm.dmDisplayOrientation; d->x = dm.dmPosition.x; d->y = dm.dmPosition.y;
+        DEVMODEW o = {0}; o.dmSize = sizeof o;
+        for (DWORD i = 0; EnumDisplaySettingsW(d->gdi, i, &o); i++) {
+            if (o.dmBitsPerPel != dm.dmBitsPerPel) continue;
+            int f = (int)o.dmDisplayFrequency, k = 0, w = (int)o.dmPelsWidth, h = (int)o.dmPelsHeight;
+            if ((w < h ? w : h) >= 720) {           // largest first
+                int v = w << 16 | h;
+                while (k < d->res_n && (d->res[k] >> 16) * (d->res[k] & 0xffff) > w * h) k++;
+                int at = k; while (at < d->res_n && d->res[at] != v) at++;
+                if (at == d->res_n && k < MAX_RES) {
+                    if (d->res_n == MAX_RES) d->res_n--;
+                    memmove(&d->res[k + 1], &d->res[k], sizeof(int) * (size_t)(d->res_n - k)); d->res[k] = v; d->res_n++;
+                }
+            }
+            if (w != d->w || h != d->h) continue;
+            k = 0; while (k < d->hz_n && d->hz_at[k] < f) k++;
+            if ((k < d->hz_n && d->hz_at[k] == f) || d->hz_n >= MAX_HZ) continue;
+            memmove(&d->hz_at[k + 1], &d->hz_at[k], sizeof(int) * (size_t)(d->hz_n - k));
+            d->hz_at[k] = f; d->hz_n++;
+        }
+    }
+    // The first physical monitor behind this desktop region; cloned outputs share its controls.
+    DWORD pn = 0;
+    if (GetNumberOfPhysicalMonitorsFromHMONITOR(m, &pn) && pn > 0 && pn <= 8) {
+        PHYSICAL_MONITOR pm[8];
+        if (GetPhysicalMonitorsFromHMONITOR(m, pn, pm)) {
+            d->phys = pm[0].hPhysicalMonitor; d->has_phys = 1;
+            for (DWORD i = 1; i < pn; i++) DestroyPhysicalMonitor(pm[i].hPhysicalMonitor);
+        }
+    }
+    s->n++;
+    return TRUE;
+}
+
+static int sdr_read(const Disp *d);
+
+// Text and window scale. The Settings app uses these two private requests; values are steps away
+// from the scale Windows recommends for the screen.
+static const int SCALES[MAX_SCALE] = { 100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500 };
+typedef struct { DISPLAYCONFIG_DEVICE_INFO_HEADER header; INT32 lo, now, hi; } ScaleGet;
+typedef struct { DISPLAYCONFIG_DEVICE_INFO_HEADER header; INT32 step; } ScaleSet;
+static int scale_get(const Disp *d, ScaleGet *g) {
+    memset(g, 0, sizeof *g); g->header.type = (DISPLAYCONFIG_DEVICE_INFO_TYPE)-3; g->header.size = sizeof *g;
+    g->header.adapterId = d->adapter; g->header.id = d->source;
+    return DisplayConfigGetDeviceInfo(&g->header) == ERROR_SUCCESS && g->lo <= 0 && g->hi >= 0 && g->hi - g->lo < MAX_SCALE;
+}
+static void scale_read(Disp *d) {
+    ScaleGet g; d->scale = -1; d->scale_n = 0;
+    if (!scale_get(d, &g)) return;
+    for (int i = 0; i <= g.hi - g.lo; i++) d->scale_at[d->scale_n++] = SCALES[i];
+    int now = g.now < g.lo ? g.lo : g.now > g.hi ? g.hi : g.now; d->scale = SCALES[now - g.lo];
+}
+static int scale_write(const Disp *d, int pct) {
+    ScaleGet g; if (!scale_get(d, &g)) return 0;
+    for (int i = 0; i <= g.hi - g.lo; i++) if (SCALES[i] == pct) {
+        ScaleSet s = {0}; s.header.type = (DISPLAYCONFIG_DEVICE_INFO_TYPE)-4; s.header.size = sizeof s;
+        s.header.adapterId = d->adapter; s.header.id = d->source; s.step = i + g.lo;
+        return DisplayConfigSetDeviceInfo(&s.header) == ERROR_SUCCESS;
+    }
+    return 0;
+}
+
+// The whole desktop layout, so any change can be undone in one step.
+typedef struct { UINT32 pn, mn; DISPLAYCONFIG_PATH_INFO p[32]; DISPLAYCONFIG_MODE_INFO m[64]; } Layout;
+static Layout undo;                                 // worker thread only
+static int layout_read(Layout *l) {
+    l->pn = 32; l->mn = 64;
+    return QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &l->pn, l->p, &l->mn, l->m, NULL) == ERROR_SUCCESS;
+}
+static int layout_write(Layout *l, UINT32 extra) {
+    UINT32 f = SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES;
+    if (SetDisplayConfig(l->pn, l->p, l->mn, l->m, f | SDC_VALIDATE) != ERROR_SUCCESS) return 0;
+    return ASH_TRIAL || SetDisplayConfig(l->pn, l->p, l->mn, l->m, f | SDC_APPLY | extra) == ERROR_SUCCESS;
+}
+static int path_of(const Layout *l, const Disp *d) {
+    for (UINT32 i = 0; i < l->pn; i++) if (l->p[i].targetInfo.id == d->target && !memcmp(&l->p[i].targetInfo.adapterId, &d->adapter, sizeof(LUID))) return (int)i;
+    return -1;
+}
+// The main display is the one at 0,0.
+static int make_main(Layout *l, int path) {
+    UINT32 at = l->p[path].sourceInfo.modeInfoIdx; if (at >= l->mn) return 0;
+    POINTL o = l->m[at].sourceMode.position;
+    for (UINT32 i = 0; i < l->mn; i++) if (l->m[i].infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) { l->m[i].sourceMode.position.x -= o.x; l->m[i].sourceMode.position.y -= o.y; }
+    return 1;
+}
+static int set_main(const Disp *d) { Layout l; int i; return layout_read(&l) && (i = path_of(&l, d)) >= 0 && make_main(&l, i) && layout_write(&l, 0); }
+// Moves one display on the desktop. The main one stays at 0,0, so moving it shifts the others instead.
+static int set_place(const Disp *d, const Disp *all, int n, int x, int y, int save) {
+    Layout l; int i, k = -1; if (!layout_read(&l) || (i = path_of(&l, d)) < 0) return 0;
+    UINT32 at = l.p[i].sourceInfo.modeInfoIdx; if (at >= l.mn) return 0;
+    l.m[at].sourceMode.position = (POINTL){ x, y };
+    for (int j = 0; j < n; j++) if (all[j].primary) k = path_of(&l, &all[j]);
+    return k >= 0 && make_main(&l, k) && layout_write(&l, save ? SDC_SAVE_TO_DATABASE : 0);
+}
+static int set_off(const Disp *d) {
+    Layout l; int i;
+    if (!layout_read(&l) || l.pn < 2 || (i = path_of(&l, d)) < 0) return 0; // never the last one
+    memmove(&l.p[i], &l.p[i + 1], sizeof l.p[0] * (l.pn - (UINT32)i - 1)); l.pn--;
+    if (d->primary && !make_main(&l, 0)) return 0;
+    return layout_write(&l, 0);
+}
+static int topology(UINT32 t) { return SetDisplayConfig(0, NULL, 0, NULL, t | (ASH_TRIAL ? SDC_VALIDATE : SDC_APPLY)) == ERROR_SUCCESS; }
+
+static void add_off(Disp *d, int *n) {              // connected screens that are not part of the desktop
+    UINT32 pn = 0, mn = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ALL_PATHS, &pn, &mn) != ERROR_SUCCESS || !pn) return;
+    DISPLAYCONFIG_PATH_INFO *p = calloc(pn, sizeof *p); DISPLAYCONFIG_MODE_INFO *m = calloc(mn ? mn : 1, sizeof *m);
+    if (p && m && QueryDisplayConfig(QDC_ALL_PATHS, &pn, p, &mn, m, NULL) == ERROR_SUCCESS) for (UINT32 i = 0; i < pn && *n < MAX_D; i++) {
+        if (!p[i].targetInfo.targetAvailable || (p[i].flags & DISPLAYCONFIG_PATH_ACTIVE)) continue;
+        DISPLAYCONFIG_TARGET_DEVICE_NAME t = {0};
+        t.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME; t.header.size = sizeof t;
+        t.header.adapterId = p[i].targetInfo.adapterId; t.header.id = p[i].targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&t.header) != ERROR_SUCCESS || !t.monitorDevicePath[0]) continue;
+        uint32_t id = ash_hash(t.monitorDevicePath); int seen = 0;
+        for (UINT32 k = 0; k < pn; k++) seen |= (p[k].flags & DISPLAYCONFIG_PATH_ACTIVE) && p[k].targetInfo.id == p[i].targetInfo.id && !memcmp(&p[k].targetInfo.adapterId, &p[i].targetInfo.adapterId, sizeof(LUID));
+        if (seen || find(d, *n, id)) continue;
+        Disp *o = &d[(*n)++]; memset(o, 0, sizeof *o);
+        o->id = id; o->off = 1; o->bright = o->contrast = o->sdr = o->scale = -1; o->adapter = p[i].targetInfo.adapterId; o->target = p[i].targetInfo.id;
+        wcsncpy_s(o->name, 80, t.monitorFriendlyDeviceName[0] ? t.monitorFriendlyDeviceName : L"Display", _TRUNCATE);
+    }
+    free(p); free(m);
+}
+static int clones;                                  // worker thread only
+static void add_paths(Disp *d, int n) {
+    clones = 0;
+    UINT32 pn = 0, mn = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pn, &mn) != ERROR_SUCCESS || !pn) return;
+    DISPLAYCONFIG_PATH_INFO *p = calloc(pn, sizeof *p);
+    DISPLAYCONFIG_MODE_INFO *m = calloc(mn ? mn : 1, sizeof *m);
+    if (p && m && QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pn, p, &mn, m, NULL) == ERROR_SUCCESS) {
+        for (UINT32 i = 0; i < pn; i++) {
+            DISPLAYCONFIG_SOURCE_DEVICE_NAME src = {0};
+            src.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME; src.header.size = sizeof src;
+            src.header.adapterId = p[i].sourceInfo.adapterId; src.header.id = p[i].sourceInfo.id;
+            for (UINT32 k = 0; k < i; k++) clones |= p[k].sourceInfo.id == p[i].sourceInfo.id && !memcmp(&p[k].sourceInfo.adapterId, &p[i].sourceInfo.adapterId, sizeof(LUID));
+            if (DisplayConfigGetDeviceInfo(&src.header) != ERROR_SUCCESS) continue;
+            for (int k = 0; k < n; k++) {
+                if (d[k].target || wcscmp(d[k].gdi, src.viewGdiDeviceName)) continue;
+                d[k].adapter = p[i].targetInfo.adapterId; d[k].target = p[i].targetInfo.id; d[k].source = p[i].sourceInfo.id;
+                scale_read(&d[k]);
+                // Windows cuts 59.95 Hz down to 59 here, while the real 59.94 Hz mode is also called 59.
+                DISPLAYCONFIG_RATIONAL f = p[i].targetInfo.refreshRate;
+                if (f.Denominator) { double r = (double)f.Numerator / f.Denominator, whole = floor(r + 0.5); if (fabs(r - whole) < 0.1 && fabs(r - whole / 1.001) > 0.005) d[k].hz = (int)whole; }
+                DISPLAYCONFIG_TARGET_DEVICE_NAME t = {0};
+                t.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME; t.header.size = sizeof t;
+                t.header.adapterId = d[k].adapter; t.header.id = d[k].target;
+                if (DisplayConfigGetDeviceInfo(&t.header) == ERROR_SUCCESS) {
+                    if (t.monitorFriendlyDeviceName[0]) wcsncpy_s(d[k].name, 80, t.monitorFriendlyDeviceName, _TRUNCATE);
+                    if (t.monitorDevicePath[0]) d[k].id = ash_hash(t.monitorDevicePath);
+                }
+                DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO c = {0};
+                c.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO; c.header.size = sizeof c;
+                c.header.adapterId = d[k].adapter; c.header.id = d[k].target;
+                if (DisplayConfigGetDeviceInfo(&c.header) == ERROR_SUCCESS) {
+                    d[k].hdr_ok = c.advancedColorSupported && !c.advancedColorForceDisabled;
+                    d[k].hdr = c.advancedColorEnabled;
+                    d[k].sdr = sdr_read(&d[k]);
+                }
+            }
+        }
+    }
+    free(p); free(m);
+}
+
+static int vcp(const Disp *d, BYTE code, DWORD *cur, DWORD *max) {
+    MC_VCP_CODE_TYPE ty;
+    for (int i = 0; d->has_phys && i < 3; i++) {
+        if (GetVCPFeatureAndVCPFeatureReply(d->phys, code, &ty, cur, max)) return 1;
+        Sleep(40);
+    }
+    return 0;
+}
+// Some monitors answer a control they have locked (brightness in HDR, say) with their previous
+// reply. A reading counts only if it is the same after two different queries and is not the
+// input-select reply. Without this we would show, and scale writes by, another control's value.
+static int vcp_read(const Disp *d, BYTE code, int *max) {
+    DWORD c0 = 0, m0 = 0, c1, m1, c2, m2, x, y;
+    *max = 0;
+    int input = vcp(d, 0x60, &c0, &m0);
+    if (!vcp(d, code, &c1, &m1) || !m1 || (input && c1 == c0 && m1 == m0)) return -1;
+    vcp(d, code == 0x10 ? 0x12 : 0x10, &x, &y);
+    if (!vcp(d, code, &c2, &m2) || c1 != c2 || m1 != m2) return -1;
+    *max = (int)m1; return pct(c1, m1);
+}
+
+// While HDR is on, Windows scales ordinary content by a "white level": 1000 is 80 nits, 6000 is 480.
+// Reading it is documented; setting it is the private request the Settings app makes.
+#define SET_SDR_WHITE_LEVEL ((DISPLAYCONFIG_DEVICE_INFO_TYPE)0xFFFFFFEE)
+typedef struct { DISPLAYCONFIG_DEVICE_INFO_HEADER header; ULONG level; BYTE final; } SdrWhite;
+static int sdr_read(const Disp *d) {
+    DISPLAYCONFIG_SDR_WHITE_LEVEL w = {0};
+    w.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL; w.header.size = sizeof w;
+    w.header.adapterId = d->adapter; w.header.id = d->target;
+    if (!d->hdr || DisplayConfigGetDeviceInfo(&w.header) != ERROR_SUCCESS) return -1;
+    int p = ((int)w.SDRWhiteLevel - 1000 + 25) / 50;
+    return p < 0 ? 0 : p > 100 ? 100 : p;
+}
+static int sdr_write(const Disp *d, int p) {
+    SdrWhite w = {0};
+    w.header.type = SET_SDR_WHITE_LEVEL; w.header.size = sizeof w;
+    w.header.adapterId = d->adapter; w.header.id = d->target;
+    w.level = (ULONG)(1000 + p * 50); w.final = 1;
+    return DisplayConfigSetDeviceInfo(&w.header) == ERROR_SUCCESS;
+}
+
+// Changes the size, rate and rotation together; 0 or -1 keeps a value. When the wanted rate does not
+// exist at a new size, the fastest one that does is used.
+static int set_mode(const wchar_t *gdi, int res, int hz, int rot) {
+    DEVMODEW dm = {0}; dm.dmSize = sizeof dm;
+    if (!EnumDisplaySettingsW(gdi, ENUM_CURRENT_SETTINGS, &dm)) return 0;
+    if (res > 0) { dm.dmPelsWidth = (DWORD)(res >> 16); dm.dmPelsHeight = (DWORD)(res & 0xffff); }
+    if (rot >= 0) {
+        if ((rot ^ (int)dm.dmDisplayOrientation) & 1) { DWORD t = dm.dmPelsWidth; dm.dmPelsWidth = dm.dmPelsHeight; dm.dmPelsHeight = t; }
+        dm.dmDisplayOrientation = (DWORD)rot;
+    }
+    if (hz > 0) dm.dmDisplayFrequency = (DWORD)hz;
+    dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY | (rot >= 0 ? DM_DISPLAYORIENTATION : 0);
+    if (ChangeDisplaySettingsExW(gdi, &dm, NULL, CDS_TEST, NULL) != DISP_CHANGE_SUCCESSFUL) {
+        if (res <= 0) return 0;
+        DEVMODEW o = {0}; o.dmSize = sizeof o; DWORD best = 0;
+        for (DWORD i = 0; EnumDisplaySettingsW(gdi, i, &o); i++) if (o.dmPelsWidth == dm.dmPelsWidth && o.dmPelsHeight == dm.dmPelsHeight && o.dmBitsPerPel == dm.dmBitsPerPel && o.dmDisplayFrequency > best) best = o.dmDisplayFrequency;
+        dm.dmDisplayFrequency = best;
+        if (!best || ChangeDisplaySettingsExW(gdi, &dm, NULL, CDS_TEST, NULL) != DISP_CHANGE_SUCCESSFUL) return 0;
+    }
+    return ASH_TRIAL || ChangeDisplaySettingsExW(gdi, &dm, NULL, 0, NULL) == DISP_CHANGE_SUCCESSFUL;
+}
+
+// Picture adjustments. 0 warmth, 50 gamma and 50 contrast leave the picture alone.
+typedef struct { uint32_t id; int warm, gamma, soft, live; WORD was[3][256]; } Pic;
+static Pic P[MAX_D]; static int PN;                 // under W.cs
+static Pic *pic_of(uint32_t id) {
+    for (int i = 0; i < PN; i++) if (P[i].id == id) return &P[i];
+    if (PN == MAX_D) return NULL;
+    Pic *p = &P[PN++]; wchar_t k[32]; memset(p, 0, sizeof *p); p->id = id;
+    swprintf_s(k, 32, L"warm_%u", id); p->warm = cfg_int(k, 0);
+    swprintf_s(k, 32, L"gamma_%u", id); p->gamma = cfg_int(k, 50);
+    swprintf_s(k, 32, L"soft_%u", id); p->soft = cfg_int(k, 50);
+    return p;
+}
+static void pic_ramp(const Pic *p, WORD out[3][256]) {
+    double tint[3] = { 1, 1 - 0.22 * p->warm / 100, 1 - 0.48 * p->warm / 100 };
+    double g = pow(2.0, (50 - p->gamma) / 60.0), c = 0.6 + 0.8 * p->soft / 100;
+    for (int i = 0; i < 256; i++) {
+        double v = pow(i / 255.0, g); v = (v - 0.5) * c + 0.5; v = v < 0 ? 0 : v > 1 ? 1 : v;
+        for (int k = 0; k < 3; k++) {               // Windows refuses ramps further than this from a straight line
+            double x = v * tint[k] * 65535, lin = i * 257.0; x = x < lin - 32000 ? lin - 32000 : x > lin + 32000 ? lin + 32000 : x;
+            out[k][i] = (WORD)(x < 0 ? 0 : x > 65535 ? 65535 : x);
+        }
+    }
+}
+static int pic_apply(const Disp *d, int restore) {
+    if (d->off || !d->gdi[0]) return 0;
+    EnterCriticalSection(&W.cs); Pic *p = pic_of(d->id), c; if (p) c = *p; LeaveCriticalSection(&W.cs);
+    if (!p || (!c.live && (restore || (c.warm == 0 && c.gamma == 50 && c.soft == 50)))) return 1;
+    HDC dc = CreateDCW(NULL, d->gdi, NULL, NULL); if (!dc) return 0;
+    static WORD ramp[3][256]; int ok = 1;
+    if (!c.live) ok = GetDeviceGammaRamp(dc, c.was);
+    int plain = restore || (c.warm == 0 && c.gamma == 50 && c.soft == 50);
+    if (ok) { if (!plain) pic_ramp(&c, ramp); ok = SetDeviceGammaRamp(dc, plain ? c.was : ramp); }
+    DeleteDC(dc);
+    if (ok) { EnterCriticalSection(&W.cs); memcpy(p->was, c.was, sizeof c.was); p->live = !plain; LeaveCriticalSection(&W.cs); }
+    return ok;
+}
+
+// One brightness scale per screen. From 30 up it moves the hardware (the monitor's own brightness, or
+// SDR brightness in HDR); below 30 the hardware is at its minimum and a black overlay does the rest.
+#define SPLIT 30
+typedef struct { uint32_t id; int level, base, dim, was; } Level;
+static Level L[MAX_D]; static int LN;               // under W.cs
+static Level *level_of(uint32_t id) { for (int i = 0; i < LN; i++) if (L[i].id == id) return &L[i]; return NULL; }
+static int base_of(const Disp *d) { return d->bright >= 0 ? d->bright : d->sdr; }
+static int level_read(const Disp *d) {
+    const Level *l = level_of(d->id); int b = base_of(d);
+    if (b < 0) return l ? l->dim : 100;
+    if (l && l->base == b) return l->level;
+    return l && l->dim < 100 ? l->dim * SPLIT / 100 : SPLIT + b * (100 - SPLIT) / 100;
+}
+
+static void publish(const Disp *d, int n) {
+    EnterCriticalSection(&W.cs);
+    memcpy(S, d, sizeof(Disp) * (size_t)n); N = n; mirrored = clones;
+    for (int i = 0; i < N; i++) if (!S[i].off) dim_moved(S[i].id, S[i].gdi);
+    for (int i = 0; i < QN; i++) { // keep showing a value the user is still dragging
+        Disp *p = find(S, N, Q[i].id); if (!p) continue;
+        if (Q[i].bright >= 0) p->bright = Q[i].bright;
+        if (Q[i].contrast >= 0) p->contrast = Q[i].contrast;
+        if (Q[i].sdr >= 0) p->sdr = Q[i].sdr;
+    }
+    LeaveCriticalSection(&W.cs);
+}
+
+// Remembers the layout from before the first unconfirmed change.
+static void changed_layout(const Layout *before) {
+    EnterCriticalSection(&W.cs);
+    if (!revert.on) { undo = *before; revert.on = 1; memcpy(S0, S, sizeof S0); N0 = N; }
+    revert.at = GetTickCount64() + REVERT_MS; rescan = 1;
+    LeaveCriticalSection(&W.cs); SetEvent(W.wake);
+}
+static HANDLE thread;
+static DWORD WINAPI run(void *arg) {
+    (void)arg;
+    static Disp d[MAX_D], was[MAX_D]; int n = 0; ULONGLONG last = 0;
+    while (!g_stop) {
+        ULONGLONG now = GetTickCount64();
+        EnterCriticalSection(&W.cs);
+        int changed = rescan, need = rescan || now - last > 60000; rescan = 0;
+        LeaveCriticalSection(&W.cs);
+        if (need) {
+            for (int i = 0; i < n; i++) if (d[i].has_phys) DestroyPhysicalMonitor(d[i].phys);
+            int wn = n; memcpy(was, d, sizeof was);
+            Scan s = { d, 0 };
+            EnumDisplayMonitors(NULL, NULL, on_monitor, (LPARAM)&s);
+            n = s.n;
+            add_paths(d, n); add_off(d, &n);
+            for (int i = 0; i < n; i++) {
+                if (!d[i].id) d[i].id = ash_hash(d[i].gdi);
+                Disp *o = find(was, wn, d[i].id);   // hold the last values until the monitor answers
+                if (o) { d[i].bright = o->bright; d[i].contrast = o->contrast; d[i].bmax = o->bmax; d[i].cmax = o->cmax; d[i].silent = o->silent; }
+            }
+            for (int i = 0; i < n; i++) pic_apply(&d[i], 0); // a mode change resets the ramp
+            publish(d, n);                          // names and modes first; DDC reads are slow
+            for (int i = 0; i < n; i++) {
+                if (d[i].silent && !changed) continue; // a screen without DDC/CI takes seconds to time out
+                d[i].bright = vcp_read(&d[i], 0x10, &d[i].bmax);
+                d[i].contrast = d[i].bmax ? vcp_read(&d[i], 0x12, &d[i].cmax) : -1;
+                d[i].silent = !d[i].bmax;
+                publish(d, n);
+            }
+            last = GetTickCount64();
+        }
+        Want q[MAX_D]; int qn, keep, mirror;
+        EnterCriticalSection(&W.cs);
+        qn = QN; memcpy(q, Q, sizeof q); QN = 0; keep = want_keep; mirror = want_mirror; want_keep = want_mirror = -1;
+        LeaveCriticalSection(&W.cs);
+        for (int i = 0; i < qn; i++) {
+            Disp *p = find(d, n, q[i].id); if (!p) continue;
+            if (q[i].bright >= 0 && p->bmax && SetVCPFeature(p->phys, 0x10, (DWORD)(q[i].bright * p->bmax + 50) / 100)) p->bright = q[i].bright;
+            if (q[i].contrast >= 0 && p->cmax && SetVCPFeature(p->phys, 0x12, (DWORD)(q[i].contrast * p->cmax + 50) / 100)) p->contrast = q[i].contrast;
+            if (q[i].sdr >= 0 && p->hdr && sdr_write(p, q[i].sdr)) p->sdr = q[i].sdr;
+            if (q[i].hdr >= 0 && p->hdr_ok) {
+                DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE c = {0};
+                c.header.type = DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE; c.header.size = sizeof c;
+                c.header.adapterId = p->adapter; c.header.id = p->target; c.enableAdvancedColor = (UINT32)(q[i].hdr != 0);
+                if (DisplayConfigSetDeviceInfo(&c.header) == ERROR_SUCCESS) {
+                    p->hdr = q[i].hdr != 0; p->silent = 0;
+                    EnterCriticalSection(&W.cs); rescan = 1; LeaveCriticalSection(&W.cs); // HDR changes which controls work
+                    SetEvent(W.wake);
+                }
+            }
+            if (q[i].scale > 0 && !p->off && scale_write(p, q[i].scale)) p->scale = q[i].scale;
+            Layout before;
+            if ((q[i].hz > 0 || q[i].res > 0 || q[i].rot >= 0 || q[i].primary > 0 || q[i].on >= 0) && layout_read(&before)) {
+                int ok = q[i].on == 0 ? set_off(p) : q[i].on == 1 ? p->off && topology(SDC_TOPOLOGY_EXTEND)
+                    : q[i].primary > 0 ? set_main(p) : !p->off && set_mode(p->gdi, q[i].res, q[i].hz, q[i].rot);
+                if (ok) changed_layout(&before);
+            }
+            if (q[i].move && !p->off) {             // no question afterwards: the picture stays where it is
+                EnterCriticalSection(&W.cs); int asking = revert.on; LeaveCriticalSection(&W.cs);
+                set_place(p, d, n, q[i].x, q[i].y, !asking);
+                EnterCriticalSection(&W.cs); rescan = 1; LeaveCriticalSection(&W.cs);
+            }
+            pic_apply(p, 0);
+        }
+        if (mirror >= 0) { Layout before; if (layout_read(&before) && topology(mirror ? SDC_TOPOLOGY_CLONE : SDC_TOPOLOGY_EXTEND)) changed_layout(&before); }
+        if (qn) publish(d, n);
+        // An unconfirmed change goes back by itself, in case the picture is gone.
+        EnterCriticalSection(&W.cs);
+        int on = revert.on, back = on && (keep == 0 || GetTickCount64() >= revert.at), save = on && keep == 1;
+        if (back || save) { revert.on = 0; rescan = 1; }
+        if (back) {                                 // show the old layout at once; Windows takes seconds to switch
+            for (int i = 0; i < N0; i++) { Disp *o = find(S, N, S0[i].id); if (o) { S0[i].bright = o->bright; S0[i].contrast = o->contrast; S0[i].sdr = o->sdr; } }
+            memcpy(S, S0, sizeof S); N = N0;
+        }
+        int waiting = revert.on, again = rescan;
+        LeaveCriticalSection(&W.cs);
+        if (back) layout_write(&undo, 0);
+        else if (save) { Layout l; if (layout_read(&l)) layout_write(&l, SDC_SAVE_TO_DATABASE); }
+        if (back || save || again) { Sleep(300); continue; } // let the screens settle before reading them
+        WaitForSingleObject(W.wake, waiting ? 250 : 5000);
+    }
+    for (int i = 0; i < n; i++) pic_apply(&d[i], 1);
+    if (revert.on) layout_write(&undo, 0);          // quitting is not a confirmation
+    return 0;
+}
+void display_stop(void) { SetEvent(W.wake); if (thread) WaitForSingleObject(thread, 2500); }
+
+void display_start(void) {
+    InitializeCriticalSection(&W.cs);
+    W.wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+    thread = CreateThread(NULL, 0, run, NULL, 0, NULL);
+}
+void display_refresh(void) { EnterCriticalSection(&W.cs); rescan = 1; LeaveCriticalSection(&W.cs); SetEvent(W.wake); }
+
+int display_count(void) { EnterCriticalSection(&W.cs); int n = N; LeaveCriticalSection(&W.cs); return n; }
+uint32_t display_id(int ix) { EnterCriticalSection(&W.cs); uint32_t v = ix >= 0 && ix < N ? S[ix].id : 0; LeaveCriticalSection(&W.cs); return v; }
+int display_get(uint32_t id, int f) {
+    int v = -1;
+    EnterCriticalSection(&W.cs);
+    Disp *d = find(S, N, id); ULONGLONG now = GetTickCount64();
+    if (!id) v = f == D_REVERT ? revert.on ? revert.at > now ? (int)((revert.at - now + 999) / 1000) : 1 : 0 : f == D_MIRROR ? mirrored : -1;
+    if (d) switch (f) {
+        case D_W: v = d->w; break; case D_H: v = d->h; break; case D_HZ: v = d->hz; break;
+        case D_PRIMARY: v = d->primary; break; case D_BRIGHT: v = d->bright; break; case D_CONTRAST: v = d->contrast; break; case D_SDR: v = d->sdr; break; case D_LEVEL: v = level_read(d); break; case D_LIT: v = level_read(d) > 0; break;
+        case D_HDR_OK: v = d->hdr_ok; break; case D_HDR: v = d->hdr; break; case D_HZ_N: v = d->hz_n; break;
+        case D_RES: v = d->w << 16 | d->h; break; case D_RES_N: v = d->res_n; break; case D_ROT: v = d->rot; break; case D_ON: v = !d->off; break; case D_X: v = d->x; break; case D_Y: v = d->y; break;
+        case D_SCALE: v = d->scale; break; case D_SCALE_N: v = d->scale_n; break;
+        case D_WARM: case D_GAMMA: case D_SOFT: { const Pic *p = pic_of(id); v = !p ? -1 : f == D_WARM ? p->warm : f == D_GAMMA ? p->gamma : p->soft; break; }
+        default:
+            if (f >= D_HZ_AT && f < D_HZ_AT + d->hz_n) v = d->hz_at[f - D_HZ_AT];
+            else if (f >= D_RES_AT && f < D_RES_AT + d->res_n) v = d->res[f - D_RES_AT];
+            else if (f >= D_SCALE_AT && f < D_SCALE_AT + d->scale_n) v = d->scale_at[f - D_SCALE_AT];
+    }
+    LeaveCriticalSection(&W.cs);
+    return v;
+}
+static void want(uint32_t id, int f, int v) { // W.cs held
+    if (!id) { if (f == D_KEEP) want_keep = v != 0; else if (f == D_MIRROR) want_mirror = v != 0; return; }
+    Disp *d = find(S, N, id); if (!d) return;
+    Want *q = NULL;
+    for (int i = 0; i < QN; i++) if (Q[i].id == id) q = &Q[i];
+    if (!q) { if (QN >= MAX_D) return; q = &Q[QN++]; *q = (Want){ id, -1, -1, -1, -1, 0, 0, -1, 0, 0, -1 }; }
+    int p = v < 0 ? 0 : v > 100 ? 100 : v;
+    if (f == D_BRIGHT && d->bright >= 0) d->bright = q->bright = p;
+    else if (f == D_CONTRAST && d->contrast >= 0) d->contrast = q->contrast = p;
+    else if (f == D_SDR && d->sdr >= 0) d->sdr = q->sdr = p;
+    else if (f == D_LEVEL) {
+        Level *l = level_of(id); int b = base_of(d);
+        if (!l) { if (LN >= MAX_D) return; l = &L[LN++]; l->id = id; }
+        l->level = p; l->dim = b < 0 ? p : p < SPLIT ? p * 100 / SPLIT : 100;
+        l->base = b < 0 ? -1 : p < SPLIT ? 0 : ((p - SPLIT) * 100 + (100 - SPLIT) / 2) / (100 - SPLIT);
+        if (d->bright >= 0) d->bright = q->bright = l->base;
+        else if (d->sdr >= 0) d->sdr = q->sdr = l->base;
+        dim_set(id, d->gdi, l->dim);
+    }
+    else if (f == D_HDR) q->hdr = v != 0;
+    else if (f == D_HZ) q->hz = v;
+    else if (f == D_RES) q->res = v;
+    else if (f == D_ROT) q->rot = v & 3;
+    else if (f == D_SCALE) q->scale = v;
+    else if (f == D_PRIMARY) q->primary = v != 0;
+    else if (f == D_ON) q->on = v != 0;
+    else if (f == D_X) q->x = v;
+    else if (f == D_Y) { q->y = v; q->move = 1; }
+    else if (f == D_WARM || f == D_GAMMA || f == D_SOFT) {
+        Pic *c = pic_of(id); wchar_t k[32]; if (!c) return;
+        if (f == D_WARM) c->warm = p; else if (f == D_GAMMA) c->gamma = p; else c->soft = p;
+        swprintf_s(k, 32, f == D_WARM ? L"warm_%u" : f == D_GAMMA ? L"gamma_%u" : L"soft_%u", id); cfg_set_int(k, p);
+    }
+}
+static void light(uint32_t id, int on) {            // W.cs held
+    Disp *d = find(S, N, id); int now = d ? level_read(d) : 0; Level *l = level_of(id);
+    if (!d || d->off || on == (now > 0)) return;
+    want(id, D_LEVEL, !on ? 0 : l && l->was > 0 ? l->was : 100);
+    if (!on && (l = level_of(id))) l->was = now;
+}
+void display_set(uint32_t id, int f, int v) {
+    EnterCriticalSection(&W.cs);
+    int all = cfg_int(L"sync", 0);
+    if (f == D_LIT) { if (!all) light(id, v); else for (int i = 0; i < N; i++) light(S[i].id, v); }
+    else if (f == D_LEVEL && all) { for (int i = 0; i < N; i++) if (!S[i].off) want(S[i].id, f, v); }
+    else want(id, f, v);
+    LeaveCriticalSection(&W.cs); SetEvent(W.wake);
+}
+void display_brightness(int value, int relative) {
+    EnterCriticalSection(&W.cs);
+    for (int i = 0; i < N; i++) if (!S[i].off) want(S[i].id, D_LEVEL, relative ? level_read(&S[i]) + value : value);
+    LeaveCriticalSection(&W.cs); SetEvent(W.wake);
+}
+int display_text(uint32_t id, uint8_t *out, size_t cap) {
+    wchar_t b[80] = L"";
+    EnterCriticalSection(&W.cs); Disp *d = find(S, N, id); if (d) wcscpy_s(b, 80, d->name); LeaveCriticalSection(&W.cs);
+    return ash_utf8(b, out, cap);
+}

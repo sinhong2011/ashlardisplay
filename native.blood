@@ -1,0 +1,215 @@
+/// Bindings to `native/*.c` and the snapshot the UI draws from. The numbers match `native/ash.h`.
+namespace ashlardisplay
+
+extern service Native {
+    fn start() = "ash_start"
+    /// Before the window opens: Chinese text in the font of the chosen language.
+    fn fonts() = "ash_fonts"
+    fn stop() = "ash_stop"
+    fn hide() = "ash_hide"
+    fn count(kind: i32) -> i32 = "ash_count"
+    fn id(kind: i32, ix: i32) -> u32 = "ash_id"
+    fn get(kind: i32, id: u32, field: i32) -> i32 = "ash_get"
+    fn set(kind: i32, id: u32, field: i32, value: i32) = "ash_set"
+    fn text(kind: i32, id: u32, field: i32, mut out: [u8]) -> i32 = "ash_text"
+    fn plugin_text(id: u32, item: i32, text: [u8]) -> i32 = "ash_plugin_text"
+}
+
+const DISPLAY: i32 = 0
+const DEVICE: i32 = 1
+const APP: i32 = 2
+const PLUGIN: i32 = 3
+const PREF: i32 = 4
+const MIC: i32 = 6
+
+const D_HZ: i32 = 2
+const D_CONTRAST: i32 = 5
+const D_HDR: i32 = 7
+const D_KEEP: i32 = 9
+const D_LEVEL: i32 = 12
+const D_PRIMARY: i32 = 3
+const D_RES: i32 = 13
+const D_ROT: i32 = 15
+const D_SCALE: i32 = 16
+const D_ON: i32 = 18
+const D_WARM: i32 = 19
+const D_GAMMA: i32 = 20
+const D_SOFT: i32 = 21
+const D_MIRROR: i32 = 22
+const D_X: i32 = 23
+const D_Y: i32 = 24
+const D_LIT: i32 = 25
+const A_VOL: i32 = 0
+const A_MUTE: i32 = 1
+const A_DEFAULT: i32 = 2
+const A_TAG: i32 = 3
+const A_OUT: i32 = 4
+const A_FX: i32 = 5
+const A_BOOST: i32 = 6
+const A_EQ: i32 = 7
+const A_FXBAD: i32 = 12
+const A_PRESET: i32 = 13
+const A_FORM: i32 = 14
+const A_LEVEL: i32 = 15
+const A_ON: i32 = 16
+const P_LANG: i32 = 6
+// Plugin fields: an item is set at PL_ITEM plus its id.
+const PL_ENABLE: i32 = 3
+const PL_SCAN: i32 = 4
+const PL_FOLDER: i32 = 5
+const PL_ITEM: i32 = 1000
+const PLUG_ON: i32 = 1
+// Kinds of item, as in `native/ash_plugin.h`. From IT_PILL on they belong to the line before them.
+const IT_GROUP: i32 = 1
+const IT_LINE: i32 = 2
+const IT_SLIDER: i32 = 3
+const IT_NOTE: i32 = 4
+const IT_PILL: i32 = 5
+const IT_BUTTON: i32 = 6
+const IT_SWITCH: i32 = 7
+const IT_FIELD: i32 = 8
+const IT_SELECT: i32 = 9
+const IT_OPTION: i32 = 10
+const IT_COLOR: i32 = 11
+
+struct Display {
+    id: u32
+    name: str
+    w: i32 = 0
+    h: i32 = 0
+    hz: i32 = 0
+    primary: bool = false
+    level: i32 = 100
+    contrast: i32 = -1
+    hdr_ok: bool = false
+    hdr: bool = false
+    rates: Vec<i32> = []
+    sizes: Vec<i32> = []
+    scales: Vec<i32> = []
+    x: i32 = 0
+    y: i32 = 0
+    size: i32 = 0
+    scale: i32 = -1
+    rot: i32 = 0
+    warm: i32 = 0
+    gamma: i32 = 50
+    soft: i32 = 50
+    on: bool = true
+}
+
+/// An output, microphone or app. `level` is how loud it is now, 0 when silent, and `at` the `tag` of the output an app is heard on. `out` is the `tag` of the output an app was sent to, 0 for the default.
+struct Sound { id: u32, name: str, vol: i32 = 0, mute: bool = false, on: bool = false, tag: i32 = 0, out: i32 = 0, form: i32 = 10, level: i32 = 0, at: i32 = 0, fx: bool = false, bad: bool = false, boost: i32 = 0, eq: Vec<i32> = [50, 50, 50, 50, 50] }
+
+struct Item { kind: i32, id: i32 = 0, icon: i32 = 0, value: i32 = 0, flags: i32 = 0, partner: i32 = 0, label: str = "", about: str = "" }
+/// State: 0 off, 1 on, 2 would not start, 3 made for another version, 4 changing, 5 off after a restart.
+struct Plugin { id: u32, name: str, state: i32 = 0, icon: i32 = 0, items: Vec<Item> = [] }
+
+struct Prefs { hotkeys: bool = false, autostart: bool = false, sync: bool = false, mica: bool = false, lang_pick: i32 = 0, lang: i32 = 0 }
+
+fn read_text(kind: i32, id: u32, field: i32) -> str needs { Native } {
+    let out: Vec<u8> = []
+    for _ in 0..256u64 { out.push(0u8) }
+    let n = Native.text(kind, id, field, mut out)
+    if n <= 0 { return "" }
+    out.truncate(n.to_u64())
+    std.text.from_utf8(out) ?? ""
+}
+
+fn read_displays() -> Vec<Display> needs { Native } {
+    let all: Vec<Display> = []
+    for i in 0..Native.count(DISPLAY) {
+        let id = Native.id(DISPLAY, i)
+        if id == 0u32 { continue }
+        let rates: Vec<i32> = []
+        for k in 0..Native.get(DISPLAY, id, 10) { rates.push(Native.get(DISPLAY, id, 100 + k)) }
+        let sizes: Vec<i32> = []
+        for k in 0..Native.get(DISPLAY, id, 14) { sizes.push(Native.get(DISPLAY, id, 200 + k)) }
+        let scales: Vec<i32> = []
+        for k in 0..Native.get(DISPLAY, id, 17) { scales.push(Native.get(DISPLAY, id, 300 + k)) }
+        all.push(Display {
+            id
+            name: read_text(DISPLAY, id, 0)
+            w: Native.get(DISPLAY, id, 0)
+            h: Native.get(DISPLAY, id, 1)
+            hz: Native.get(DISPLAY, id, D_HZ)
+            primary: Native.get(DISPLAY, id, 3) == 1
+            level: Native.get(DISPLAY, id, D_LEVEL)
+            contrast: Native.get(DISPLAY, id, D_CONTRAST)
+            hdr_ok: Native.get(DISPLAY, id, 6) == 1
+            hdr: Native.get(DISPLAY, id, D_HDR) == 1
+            rates: move rates
+            sizes: move sizes
+            scales: move scales
+            x: Native.get(DISPLAY, id, D_X)
+            y: Native.get(DISPLAY, id, D_Y)
+            size: Native.get(DISPLAY, id, D_RES)
+            scale: Native.get(DISPLAY, id, D_SCALE)
+            rot: Native.get(DISPLAY, id, D_ROT)
+            warm: Native.get(DISPLAY, id, D_WARM)
+            gamma: Native.get(DISPLAY, id, D_GAMMA)
+            soft: Native.get(DISPLAY, id, D_SOFT)
+            on: Native.get(DISPLAY, id, D_ON) == 1
+        })
+    }
+    all
+}
+
+fn read_sounds(kind: i32) -> Vec<Sound> needs { Native } {
+    let all: Vec<Sound> = []
+    for i in 0..Native.count(kind) {
+        let id = Native.id(kind, i)
+        if id == 0u32 { continue }
+        all.push(Sound {
+            id
+            name: read_text(kind, id, 0)
+            vol: Native.get(kind, id, A_VOL)
+            mute: Native.get(kind, id, A_MUTE) == 1
+            on: Native.get(kind, id, A_DEFAULT) == 1
+            tag: Native.get(kind, id, A_TAG)
+            out: Native.get(kind, id, A_OUT)
+            form: Native.get(kind, id, A_FORM)
+            level: Native.get(kind, id, A_LEVEL)
+            at: Native.get(kind, id, A_ON)
+            fx: kind == APP && Native.get(kind, id, A_FX) == 1
+            bad: kind == APP && Native.get(kind, id, A_FXBAD) == 1
+            boost: if kind == APP { Native.get(kind, id, A_BOOST) } else { 0 }
+            eq: if kind == APP { [Native.get(kind, id, A_EQ), Native.get(kind, id, A_EQ + 1), Native.get(kind, id, A_EQ + 2), Native.get(kind, id, A_EQ + 3), Native.get(kind, id, A_EQ + 4)] } else { [50, 50, 50, 50, 50] }
+        })
+    }
+    all
+}
+
+fn read_plugins() -> Vec<Plugin> needs { Native } {
+    let all: Vec<Plugin> = []
+    for i in 0..Native.count(PLUGIN) {
+        let id = Native.id(PLUGIN, i)
+        if id == 0u32 { continue }
+        let items: Vec<Item> = []
+        for k in 0..Native.get(PLUGIN, id, 2) {
+            let at = PL_ITEM + k * 8
+            items.push(Item {
+                kind: Native.get(PLUGIN, id, at)
+                id: Native.get(PLUGIN, id, at + 1)
+                icon: Native.get(PLUGIN, id, at + 2)
+                value: Native.get(PLUGIN, id, at + 3)
+                flags: Native.get(PLUGIN, id, at + 4)
+                partner: Native.get(PLUGIN, id, at + 5)
+                label: read_text(PLUGIN, id, at)
+                about: read_text(PLUGIN, id, at + 1)
+            })
+        }
+        all.push(Plugin { id, name: read_text(PLUGIN, id, 0), state: Native.get(PLUGIN, id, 0), icon: Native.get(PLUGIN, id, 1), items: move items })
+    }
+    all
+}
+
+fn read_prefs() -> Prefs needs { Native } {
+    Prefs {
+        hotkeys: Native.get(PREF, 0u32, 1) == 1
+        autostart: Native.get(PREF, 0u32, 2) == 1
+        sync: Native.get(PREF, 0u32, 3) == 1
+        mica: Native.get(PREF, 0u32, 4) == 1
+        lang_pick: Native.get(PREF, 0u32, P_LANG)
+        lang: Native.get(PREF, 0u32, P_LANG + 1)
+    }
+}

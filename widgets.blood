@@ -1,0 +1,440 @@
+/// The app's own look: palette, icons and the controls every page shares. Colours are close to solid on
+/// purpose: Windows mixes see-through layers differently on HDR screens, where faint ones vanish.
+namespace ashlardisplay
+
+const SIDE_W: f32 = 208.0
+const ROW_PAD: f32 = 16.0
+const BAR_H: f32 = 18.0  // what shows
+const BAR_HIT: f32 = 30.0 // what can be pressed
+// Faces set in `main`.
+const FACE_ICON: u8 = 16u8
+const F_TEXT: u8 = 17u8
+const F_MED: u8 = 18u8
+const F_SEMI: u8 = 19u8
+const F_HEAD: u8 = 20u8
+
+enum Ico { Monitor, Speaker, Muted, Tv, Bulb, Gear, Sun, Contrast, Expand, Refresh, Text, Rotate, Hdr, Heat, Wave, Sync, Copy, Power, Keys, Tray, Paint, Down, Up, Pair, Check, Apps, Link, Plug, Moon, Mic, NoMic, Speakers, Headphones, Headset, Digital }
+
+fn white(a: f32) -> ui.Color { ui.Color.from_rgb(0xffffffu32, a) }
+fn solid(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+fn c_solid() -> ui.Color { solid(0x1e2022u32) }
+fn c_card() -> ui.Color { ui.Color.from_rgb(0x303437u32, 0.84) } // a little of the window's Mica tint comes through
+fn c_edge() -> ui.Color { solid(0x484d51u32) }
+fn c_well() -> ui.Color { solid(0x42474bu32) }
+fn c_lift() -> ui.Color { solid(0x51575cu32) }
+fn c_track() -> ui.Color { solid(0x4b5055u32) }
+fn c_fill() -> ui.Color { solid(0xa6abafu32) }
+fn c_menu() -> ui.Color { solid(0x3b4044u32) }
+fn c_text() -> ui.Color { white(1.0) }
+fn c_soft() -> ui.Color { solid(0xbfc4c8u32) }
+fn c_dim() -> ui.Color { solid(0x959b9fu32) }
+fn c_accent() -> ui.Color { ui.Color.from_rgb(0x4c8dffu32, 1.0) }
+fn c_accent_text() -> ui.Color { solid(0x8fb8ffu32) }
+fn c_good() -> ui.Color { ui.Color.from_rgb(0x6ccb8fu32, 1.0) }
+fn c_warn() -> ui.Color { ui.Color.from_rgb(0xf0b95au32, 1.0) }
+fn c_bad() -> ui.Color { ui.Color.from_rgb(0xff8a84u32, 1.0) }
+
+/// Width of the page's cards at the current window size.
+fn page_w(mut v: ui.View<Msg>) -> f32 {
+    let w = v.width() - SIDE_W - 56.0
+    if w > 880.0 { 880.0 } else if w < 480.0 { 480.0 } else { w }
+}
+
+/// Part of the way from `a` to `b`.
+fn mix(a: ui.Color, b: ui.Color, t: f32) -> ui.Color {
+    ui.Color { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: a.a + (b.a - a.a) * t }
+}
+/// 0 at rest, 1 when `on`, and everything between on the way.
+fn ease(mut v: ui.View<Msg>, key: str, on: bool, token: ui.motion.Token) -> f32 { v.spring(key, if on { 1.0 } else { 0.0 }, token) }
+
+fn ink(mut v: ui.View<Msg>, size: f32, face: u8, c: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(c) })
+}
+fn say(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, c: ui.Color) {
+    let st = ink(mut v, size, face, c)
+    v.text(key, text, st)
+}
+fn note(mut v: ui.View<Msg>, key: str, text: str) { say(mut v, key, text, 12.5, F_TEXT, c_soft()) }
+
+/// Segoe Fluent Icons, the set Windows itself uses.
+fn glyph(what: Ico) -> str {
+    match what {
+        .Monitor => ""
+        .Speaker => ""
+        .Muted => ""
+        .Tv => ""
+        .Bulb => ""
+        .Gear => ""
+        .Sun => ""
+        .Contrast => ""
+        .Expand => ""
+        .Refresh => ""
+        .Text => ""
+        .Rotate => ""
+        .Hdr => ""
+        .Heat => ""
+        .Wave => ""
+        .Sync => ""
+        .Copy => ""
+        .Power => ""
+        .Keys => ""
+        .Tray => ""
+        .Paint => ""
+        .Pair => ""
+        .Check => ""
+        .Down => ""
+        .Up => ""
+        .Apps => ""
+        .Link => ""
+        .Mic => ""
+        .NoMic => ""
+        .Moon => ""
+        .Speakers => ""
+        .Headphones => ""
+        .Headset => ""
+        .Digital => ""
+        .Plug => ""
+    }
+}
+/// The picture of an output, from what Windows says it is.
+fn output_icon(form: i32) -> Ico {
+    match form { 3 => .Headphones, 5 => .Headset, 7 => .Digital, 8 => .Digital, 9 => .Monitor, _ => .Speakers }
+}
+fn icon(mut v: ui.View<Msg>, key: str, what: Ico, size: f32, color: ui.Color) {
+    let st = v.style(ui.Style { font: ui.Font.sized(size, FACE_ICON), color: .Some(color), text_align: .Some(.Center) })
+    v.text_box(key, glyph(what), .Fixed { pt: size + 4.0 }, .Hug, st)
+}
+
+/// A see-through button that fills its box; the visible parts are drawn over it.
+fn press(mut v: ui.View<Msg>, label: str, radius: f32, hover: ui.Color, move msg: Msg) {
+    let id = v.scope_id().child("action")
+    let over = v.is_hovered(id)
+    let t = ease(mut v, "hover", over, ui.motion.SWIFT)
+    let bg = mix(ui.Color.clear(), hover, t)
+    let st = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), color: .Some(ui.Color.clear()), radius, bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(hover) })
+    v.button_box("action", label, .Fill, .Fill, st, move msg)
+}
+
+fn level_msg(kind: i32, id: u32, field: i32, x: i32) -> Msg {
+    Msg.Set { kind, id, field, value: if x < 0 { 0 } else if x > 100 { 100 } else { x } }
+}
+
+/// A rounded track that contains its knob, with a dot at every tenth. It glides to a new value,
+/// but stays under the pointer while `live`.
+fn bar(mut v: ui.View<Msg>, live: bool, key: str, label: str, value: i32, w: f32, tint: ui.Color, kind: i32, id: u32, field: i32) {
+    let exact = ui.clamp01(value.to_f32() / 100.0)
+    let travel = w - BAR_H
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: BAR_HIT } }) { mut v =>
+        let owner = v.scope_id().child("action")
+        press(mut v, label, BAR_H / 2.0, ui.Color.clear(), level_msg(kind, id, field, value + 1))
+        v.describe_u64(0u8, (exact * 100.0).to_u64())
+        let level = if live { exact } else { ui.clamp01(v.spring("level", exact, ui.motion.SWIFT)) }
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            if ev.kind is .Cancel { return .Some(Msg.Drag { kind, id, field, value, live: false }) }
+            let span = ev.rect.w - BAR_H
+            if !(span > 0.0) { return .None }
+            let next = std.f32.round(ui.clamp01((ev.x - ev.rect.x - BAR_H / 2.0) / span) * 100.0).to_i32()
+            if next == value && live && !(ev.kind is .End) { .None } else { .Some(Msg.Drag { kind, id, field, value: next, live: ev.kind is .Move }) }
+        })
+        v.on_key(.Left, ui.Mods {}, level_msg(kind, id, field, value - 1))
+        v.on_key(.Down, ui.Mods {}, level_msg(kind, id, field, value - 1))
+        v.on_key(.Right, ui.Mods {}, level_msg(kind, id, field, value + 1))
+        v.on_key(.Up, ui.Mods {}, level_msg(kind, id, field, value + 1))
+        v.on_key(.PageDown, ui.Mods {}, level_msg(kind, id, field, value - 10))
+        v.on_key(.PageUp, ui.Mods {}, level_msg(kind, id, field, value + 10))
+        v.on_key(.Home, ui.Mods {}, level_msg(kind, id, field, 0))
+        v.on_key(.End, ui.Mods {}, level_msg(kind, id, field, 100))
+        v.stack("visual", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(0.0, (BAR_HIT - BAR_H) / 2.0) }) { mut v =>
+            v.decorative()
+            let track = v.style(ui.Style { corners: .Capsule, bg: .Some(c_track()) })
+            v.row("track", ui.Box { w: .Fill, h: .Fill, style: track }) { mut v =>
+                let fill = v.style(ui.Style { corners: .Capsule, bg: .Some(tint) })
+                v.row("fill", ui.Box { w: .Fixed { pt: travel * level + BAR_H }, h: .Fill, style: fill }) { mut _v => }
+            }
+            let left = BAR_H / 2.0 - 1.0
+            v.row("dots", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: travel / 10.0 - 2.0, pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                for i in 0..11u64 {
+                    let dot = v.style(ui.Style { corners: .Circle, bg: .Some(if i.to_f32() / 10.0 <= level { white(0.55) } else { solid(0x7f858au32) }) })
+                    v.row_ix(i, ui.Box { w: .Fixed { pt: 2.0 }, h: .Fixed { pt: 2.0 }, style: dot }) { mut _v => }
+                }
+            }
+            v.row("knob_row", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: travel * level + 2.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                let knob = v.style(ui.Style { corners: .Circle, bg: .Some(c_text()), shadow_blur: 4.0, shadow_dy: 1.0, shadow_alpha: 0.35, focus_for: owner })
+                v.row("knob", ui.Box { w: .Fixed { pt: BAR_H - 4.0 }, h: .Fixed { pt: BAR_H - 4.0 }, style: knob }) { mut _v => }
+            }
+        }
+    }
+}
+
+/// A settings line: icon, name, slider and value.
+fn slide_row(mut v: ui.View<Msg>, live: bool, key: str, what: Ico, label: str, num: str, value: i32, tint: ui.Color, kind: i32, id: u32, field: i32) {
+    let w = page_w(mut v) - ROW_PAD * 2.0 - 20.0 - 130.0 - 48.0 - 14.0 * 3.0
+    v.row(key, ui.Box { h: .Fixed { pt: 50.0 }, align: .Center, gap: 14.0, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
+        icon(mut v, "icon", what, 16.0, c_soft())
+        let name = ink(mut v, 14.0, F_TEXT, c_text())
+        v.text_box("name", label, .Fixed { pt: 130.0 }, .Hug, name)
+        bar(mut v, live, "bar", label, value, w, tint, kind, id, field)
+        value_text(mut v, num)
+    }
+}
+/// A round icon that switches something; blue while it is on.
+fn flip_button(mut v: ui.View<Msg>, key: str, label: str, what: Ico, off: Ico, on: bool, move flip: Msg) {
+    v.stack(key, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 } }) { mut v =>
+        let owner = v.scope_id().child("action")
+        press(mut v, label, 14.0, ui.Color.clear(), move flip)
+        v.describe_switch(on)
+        let t = ease(mut v, "on", on, ui.motion.SNAP)
+        let hot = ease(mut v, "hot", v.is_hovered(owner), ui.motion.SWIFT)
+        let look = v.style(ui.Style { corners: .Circle, bg: .Some(mix(mix(c_well(), solid(0x2c4f94u32), t), white(1.0), 0.14 * hot)), focus_for: owner })
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: look }) { mut v =>
+            v.decorative()
+            icon(mut v, "icon", if on { what } else { off }, 15.0, mix(c_soft(), c_text(), t))
+        }
+    }
+}
+/// The same line for something its icon can switch off and on again; blue while it is on.
+fn switch_row(mut v: ui.View<Msg>, live: bool, key: str, what: Ico, off: Ico, on: bool, move flip: Msg, label: str, num: str, value: i32, kind: i32, id: u32, field: i32) {
+    let w = page_w(mut v) - ROW_PAD * 2.0 - 20.0 - 130.0 - 48.0 - 14.0 * 3.0
+    v.row(key, ui.Box { h: .Fixed { pt: 50.0 }, align: .Center, gap: 14.0, pad: ui.Insets { left: ROW_PAD - 4.0, top: 0.0, right: ROW_PAD, bottom: 0.0 } }) { mut v =>
+        v.row("head", ui.Box { w: .Fixed { pt: 168.0 }, align: .Center, gap: 10.0 }) { mut v =>
+            flip_button(mut v, "flip", label, what, off, on, move flip)
+            let name = ink(mut v, 14.0, F_TEXT, c_text())
+            v.text_box("name", label, .Fixed { pt: 130.0 }, .Hug, name)
+        }
+        bar(mut v, live, "bar", label, value, w, if on { c_fill() } else { c_dim() }, kind, id, field)
+        value_text(mut v, num)
+    }
+}
+fn value_text(mut v: ui.View<Msg>, num: str) {
+    let st = v.style(ui.Style { font: ui.Font.sized(13.0, F_TEXT), color: .Some(c_soft()), text_align: .Some(.Right) })
+    v.text_box("num", num, .Fixed { pt: 48.0 }, .Hug, st)
+}
+/// A settings line with a name, a short explanation and whatever `body` puts at its end.
+@inline
+fn line(mut v: ui.View<Msg>, key: str, what: Ico, label: str, about: str, body: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { align: .Center, gap: 14.0, min_h: 50.0, pad: ui.Insets.xy(ROW_PAD, if about == "" { 7.0 } else { 11.0 }) }) { mut v =>
+        icon(mut v, "icon", what, 16.0, c_soft())
+        v.col("names", ui.Box { gap: 2.0 }) { mut v =>
+            say(mut v, "label", label, 14.0, F_TEXT, c_text())
+            if about != "" { note(mut v, "about", about) }
+        }
+        body(mut v)
+    }
+}
+/// Shows the current choice and opens a floating list. Each option is a name and a short hint.
+fn select(mut v: ui.View<Msg>, key: str, label: str, value: str, w: f32, names: Vec<str>, hints: Vec<str>, values: Vec<i32>, now: i32, open: bool, id: u32, field: i32) {
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 60.0 } }) { mut v =>
+        let t = ease(mut v, "open", open, ui.motion.SNAP)
+        let look = v.style(ui.Style { bg: .Some(mix(c_card(), c_lift(), t)), radius: 12.0 })
+        v.stack("trigger", ui.Box { w: .Fill, h: .Fill, style: look }) { mut v =>
+            press(mut v, "${label}: ${value}", 12.0, c_well(), Msg.Open { id, field })
+            v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
+                v.decorative()
+                v.col("text", ui.Box { gap: 1.0 }) { mut v =>
+                    note(mut v, "label", label)
+                    say(mut v, "value", value, 15.0, F_SEMI, c_text())
+                }
+                icon(mut v, "arrow", .Pair, 12.0, c_soft())
+            }
+        }
+        if open { drop(mut v, 66.0, names, hints, [], values, now, DISPLAY, id, field) }
+    }
+}
+/// `forms` puts the picture of an output before each name.
+/// The floating list itself, `top` points below the start of the control that opened it.
+fn drop(mut v: ui.View<Msg>, top: f32, names: Vec<str>, hints: Vec<str>, forms: Vec<i32>, values: Vec<i32>, now: i32, kind: i32, id: u32, field: i32) {
+    // Eight lines at most. A longer list ends in half a line, which shows that it scrolls.
+    let count = values.len()
+    let long = count > 8u64
+    let tall = (if long { 7.5 } else { count.to_f32() }) * 36.0 + (if long { 6.0 } else { 12.0 })
+    v.col("drop", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let sheet = v.style(ui.Style { bg: .Some(c_menu()), radius: 14.0, shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.55, overlay: true, blocks_input: false, fade_enter: true, fade_exit: true, enter_dy: -6.0, transition: .Curve(ui.motion.SNAP.enter) })
+        v.col("sheet", ui.Box { w: .Fill, h: .Fixed { pt: tall }, style: sheet }) { mut v =>
+            v.scroll("menu", ui.Box { w: .Fill, h: .Fixed { pt: tall } }) { mut v =>
+                v.col("items", ui.Box { pad: ui.Insets.all(6.0) }) { mut v =>
+                    for i in 0..count {
+                        let on = values[i] == now
+                        v.stack_ix(i, ui.Box { h: .Fixed { pt: 36.0 }, pad: ui.Insets.xy(0.0, 1.0) }) { mut v =>
+                            let st = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), color: .Some(ui.Color.clear()), radius: 8.0, bg: .Some(if on { solid(0x50575cu32) } else { c_menu() }), hover_bg: .Some(solid(0x5c6469u32)), pressed_bg: .Some(solid(0x3d4246u32)) })
+                            v.button_box("item", "${names[i]} ${hints[i]}", .Fill, .Fill, st, Msg.Set { kind, id, field, value: values[i] })
+                            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                            v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets { left: 11.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+                                v.decorative()
+                                if forms.len() > 0u64 { icon(mut v, "form", output_icon(forms[i]), 16.0, if on { c_accent_text() } else { c_text() }) }
+                                say(mut v, "name", names[i], 14.0, if on { F_SEMI } else { F_TEXT }, c_text())
+                                v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+                                if hints[i] != "" { say(mut v, "hint", hints[i], 12.5, F_TEXT, c_soft()) }
+                                if on { icon(mut v, "check", .Check, 12.0, c_accent_text()) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+/// A small dropdown for the end of a line.
+fn picker(mut v: ui.View<Msg>, key: str, label: str, value: str, w: f32, names: Vec<str>, forms: Vec<i32>, values: Vec<i32>, now: i32, open: bool, kind: i32, id: u32, field: i32) {
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 32.0 } }) { mut v =>
+        let t = ease(mut v, "open", open, ui.motion.SNAP)
+        let look = v.style(ui.Style { bg: .Some(mix(c_well(), c_lift(), t)), radius: 8.0 })
+        v.stack("trigger", ui.Box { w: .Fill, h: .Fill, style: look }) { mut v =>
+            press(mut v, "${label}: ${value}", 8.0, c_lift(), Msg.Open { id, field })
+            v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                v.decorative()
+                let st = ink(mut v, 13.0, F_TEXT, c_text())
+                let shown = forms.len() > 0u64 && w > 230.0
+                if shown {
+                    let form = forms[0]
+                    for i in 0..values.len() { if values[i] == now { form = forms[i] } }
+                    icon(mut v, "form", output_icon(form), 15.0, c_text())
+                }
+                v.text_box("value", value, .Fixed { pt: w - 42.0 - (if shown { 25.0 } else { 0.0 }) }, .Hug, st)
+                icon(mut v, "arrow", if open { .Up } else { .Down }, 10.0, c_soft())
+            }
+        }
+        if open {
+            let none: Vec<str> = []
+            for _ in values { none.push("") }
+            drop(mut v, 36.0, names, none, forms, values, now, kind, id, field)
+        }
+    }
+}
+/// A few choices side by side, `cell` points each; a raised pill glides to the current one.
+fn segments(mut v: ui.View<Msg>, key: str, names: Vec<str>, values: Vec<i32>, cell: f32, now: i32, kind: i32, id: u32, field: i32) {
+    let well = v.style(ui.Style { bg: .Some(c_well()), corners: .Capsule })
+    let at: f32 = 0.0
+    for i in 0..values.len() { if values[i] == now { at = i.to_f32() } }
+    v.stack(key, ui.Box { w: .Fixed { pt: cell * values.len().to_f32() + 6.0 }, h: .Fixed { pt: 32.0 }, style: well }) { mut v =>
+        let x = v.spring("at", at, ui.motion.SNAP)
+        v.row("thumb_row", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 3.0 + x * cell, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            let thumb = v.style(ui.Style { corners: .Capsule, bg: .Some(ui.Color.from_rgb(0xf4f4f4u32, 1.0)), shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.25 })
+            v.row("thumb", ui.Box { w: .Fixed { pt: cell }, h: .Fixed { pt: 26.0 }, style: thumb }) { mut _v => }
+        }
+        v.row("set", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(3.0, 0.0) }) { mut v =>
+            for i in 0..values.len() {
+                let away = std.f32.abs(x - i.to_f32())
+                let near = if away < 1.0 { 1.0 - away } else { 0.0 }
+                let st = v.style(ui.Style {
+                    pad: ui.Insets.xy(0.0, 5.0), corners: .Capsule, text_align: .Some(.Center), font: ui.Font.sized(12.5, F_MED)
+                    color: .Some(mix(c_soft(), ui.Color.from_rgb(0x1a1a1au32, 1.0), near))
+                    bg: .Some(ui.Color.clear()), hover_bg: .Some(if values[i] == now { ui.Color.clear() } else { c_well() })
+                })
+                v.button_box("c${values[i]}", names[i], .Fixed { pt: cell }, .Hug, st, Msg.Set { kind, id, field, value: values[i] })
+            }
+        }
+    }
+}
+
+fn toggle(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Fixed { pt: 42.0 }, h: .Fixed { pt: 24.0 } }) { mut v =>
+        let owner = v.scope_id().child("action")
+        press(mut v, label, 12.0, ui.Color.clear(), move msg)
+        v.describe_switch(on)
+        let t = ease(mut v, "on", on, ui.motion.POP)
+        let track = v.style(ui.Style { corners: .Capsule, bg: .Some(mix(c_track(), c_accent(), ui.clamp01(t))), focus_for: owner, pad: ui.Insets { left: 3.0 + 18.0 * t, top: 3.0, right: 0.0, bottom: 3.0 } })
+        v.row("track", ui.Box { w: .Fill, h: .Fill, style: track }) { mut v =>
+            v.decorative()
+            let knob = v.style(ui.Style { corners: .Circle, bg: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)) })
+            v.row("knob", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, style: knob }) { mut _v => }
+        }
+    }
+}
+
+enum Look { Plain, Main, Danger }
+fn push(mut v: ui.View<Msg>, key: str, label: str, look: Look, w: ui.Sizing, move msg: Msg) {
+    let base = match look { .Plain => c_well(), .Main => c_accent(), .Danger => solid(0x523436u32) }
+    let over = match look { .Plain => c_lift(), .Main => c_accent().with_alpha(0.88), .Danger => solid(0x64393cu32) }
+    let hot = v.is_hovered(v.scope_id().child(key))
+    let t = ease(mut v, "hover_${key}", hot, ui.motion.SWIFT)
+    let bg = mix(base, over, t)
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(14.0, 7.0), corners: .Capsule, text_align: .Some(.Center)
+        font: ui.Font.sized(13.0, F_MED)
+        color: .Some(match look { .Plain => c_text(), .Main => c_text(), .Danger => c_bad() })
+        bg: .Some(bg), hover_bg: .Some(bg)
+        pressed_bg: .Some(match look { .Plain => c_card(), .Main => c_accent().with_alpha(0.75), .Danger => solid(0x452d2fu32) })
+    })
+    v.button_box(key, label, w, .Hug, st, move msg)
+}
+
+/// Three bars as tall as the sound is loud, for whatever is playing now.
+fn dance(mut v: ui.View<Msg>, key: str, level: i32, w: f32) {
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center, gap: 2.0 }) { mut v =>
+        v.decorative()
+        let loud = ui.clamp01(level.to_f32() / 100.0)
+        let shape = [0.65f32, 1.0f32, 0.45f32]
+        for i in 0..3u64 {
+            // The loudness itself moves them; each answers it a little differently.
+            let turn = ui.clamp01(loud * 1.4 - (if (level + i.to_i32() * 7) % 3 == 0 { 0.35 } else { 0.0 }))
+            let tall = v.spring("h${i}", 5.0 + 11.0 * shape[i] * turn, ui.motion.SETTLE)
+            let st = v.style(ui.Style { corners: .Capsule, bg: .Some(c_accent_text()) })
+            v.row_ix(i, ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: tall }, style: st }) { mut _v => }
+        }
+    }
+}
+
+/// A round colour to pick; the chosen one gets a ring with a gap around it.
+fn swatch(mut v: ui.View<Msg>, key: str, label: str, rgb: i32, chosen: bool, move msg: Msg) {
+    let c = ui.Color.from_rgb(rgb.to_u32(), 1.0)
+    let halo = v.style(ui.Style { corners: .Circle, border_w: 2.0, border: .Some(if chosen { c_text() } else { ui.Color.clear() }), pad: ui.Insets.all(4.0) })
+    v.row(key, ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, style: halo }) { mut v =>
+        let st = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), color: .Some(ui.Color.clear()), corners: .Circle, bg: .Some(c), hover_bg: .Some(c.with_alpha(0.8)) })
+        v.button_box("pick", label, .Fill, .Fill, st, move msg)
+    }
+}
+
+/// A state in words, with a dot in its colour.
+fn pill(mut v: ui.View<Msg>, key: str, text: str, color: ui.Color) {
+    v.row(key, ui.Box { w: .Hug, align: .Center, gap: 8.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+        let dot = v.style(ui.Style { corners: .Circle, bg: .Some(color) })
+        v.row("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: dot }) { mut v => v.decorative() }
+        say(mut v, "text", text, 13.0, F_TEXT, c_soft())
+    }
+}
+
+/// A group of settings lines.
+@inline
+fn group(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
+    let w = page_w(mut v)
+    let st = v.style(ui.Style { bg: .Some(c_card()), radius: 12.0 })
+    v.col(key, ui.Box { w: .Fixed { pt: w }, style: st }) { mut v => body(mut v) }
+}
+fn rule(mut v: ui.View<Msg>, key: str) {
+    let st = v.style(ui.Style { bg: .Some(c_edge()) })
+    v.row(key, ui.Box { h: .Fixed { pt: 1.0 }, style: st }) { mut v => v.decorative() }
+}
+fn title(mut v: ui.View<Msg>, text: str) { say(mut v, "title", text, 14.0, F_SEMI, c_text()) }
+/// The small heading above a group.
+fn section(mut v: ui.View<Msg>, key: str, text: str) {
+    v.row(key, ui.Box { pad: ui.Insets { left: 2.0, top: 10.0, right: 0.0, bottom: 0.0 } }) { mut v => title(mut v, text) }
+}
+fn heading(mut v: ui.View<Msg>, text: str) { say(mut v, "heading", text, 28.0, F_HEAD, c_text()) }
+
+/// "Speakers (Realtek Audio)" as its name and its hardware.
+fn split_name(full: str) -> (str, str) {
+    let b = std.bytes.of_str(full)
+    let n = b.len()
+    let at = n
+    for i in 1..n { if at == n && b[i] == 40u8 && b[i - 1] == 32u8 { at = i } }
+    if at == n || b[n - 1] != 41u8 { return (full.clone(), "") }
+    let name: Vec<u8> = []
+    let maker: Vec<u8> = []
+    for i in 0..at - 1 { name.push(b[i]) }
+    for i in at + 1..n - 1 { maker.push(b[i]) }
+    (std.text.from_utf8(name) ?? "", std.text.from_utf8(maker) ?? "")
+}
+
+/// "BenQ EW3280U" as "BenQ" and "EW3280U".
+fn first_word(full: str) -> (str, str) {
+    let b = std.bytes.of_str(full)
+    let at = b.len()
+    for i in 0..b.len() { if at == b.len() && b[i] == 32u8 { at = i } }
+    if at == b.len() { return (full.clone(), "") }
+    let a: Vec<u8> = []
+    let z: Vec<u8> = []
+    for i in 0..at { a.push(b[i]) }
+    for i in at + 1u64..b.len() { z.push(b[i]) }
+    (std.text.from_utf8(a) ?? "", std.text.from_utf8(z) ?? "")
+}

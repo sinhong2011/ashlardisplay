@@ -1,0 +1,236 @@
+/// State, updates and the window loop. `update` is pure so it can be tested without hardware:
+/// it changes what is shown and returns the native call to make.
+namespace ashlardisplay
+
+@derive(Copy, Eq) enum Page { Displays, Sound, Plugin, Settings }
+
+enum Msg {
+    Tick
+    Go { page: Page }
+    Set { kind: i32, id: u32, field: i32, value: i32 }
+    GoPlugin { id: u32 }
+    /// Text typed into a plugin's field, and its Save button.
+    Type { id: u32, item: i32, text: str }
+    Save { id: u32, item: i32 }
+    Hide
+    /// A slider under the pointer; `live` until it is let go.
+    Drag { kind: i32, id: u32, field: i32, value: i32, live: bool }
+    Pick { id: u32 }
+    Open { id: u32, field: i32 }
+    /// A display being dragged on the stage, by `dx`, `dy` points at `k` points per pixel.
+    Haul { id: u32, dx: f32, dy: f32, k: f32, live: bool }
+}
+
+struct State {
+    page: Page = .Displays
+    displays: Vec<Display> = []
+    revert: i32 = 0
+    mirror: bool = false
+    /// The display being adjusted, and which of its lists is open.
+    pick: u32 = 0u32
+    open: i32 = 0
+    open_id: u32 = 0u32
+    /// The display being dragged, 0 for none, and how far.
+    haul: u32 = 0u32
+    haul_x: f32 = 0.0
+    haul_y: f32 = 0.0
+    put_x: i32 = 0
+    put_y: i32 = 0
+    live: bool = false
+    devices: Vec<Sound> = []
+    apps: Vec<Sound> = []
+    mics: Vec<Sound> = []
+    plugins: Vec<Plugin> = []
+    /// The plugin whose page is open.
+    plugin: u32 = 0u32
+    prefs: Prefs = Prefs {}
+    /// What is being typed, and into which plugin's field; item 0 means nowhere.
+    typed: str = ""
+    typed_id: u32 = 0u32
+    typed_item: i32 = 0
+    refused: bool = false
+}
+
+fn set_sound(mut all: Vec<Sound>, id: u32, field: i32, value: i32) {
+    for x in mut all {
+        if field == A_DEFAULT { x.on = x.id == id }
+        else if x.id == id {
+            if field == A_VOL { x.vol = value }
+            if field == A_MUTE { x.mute = value == 1 }
+            if field == A_OUT { x.out = value }
+            if field == A_FX { x.fx = value == 1; x.bad = false }
+            if field == A_BOOST { x.boost = value }
+            if field >= A_EQ && field < A_EQ + 5 { x.eq[(field - A_EQ).to_u64()] = value }
+            if field == A_PRESET { x.eq = preset(value) }
+        }
+    }
+}
+
+/// Shows a change at once; the next tick replaces it with what the hardware reports.
+fn apply(mut s: State, kind: i32, id: u32, field: i32, value: i32) {
+    if kind == DISPLAY {
+        if field == D_LEVEL && s.prefs.sync { for d in mut s.displays { if d.on { d.level = value } } }
+        if id == 0u32 && field == D_KEEP { s.revert = 0 }
+        for d in mut s.displays {
+            if d.id == id {
+                if field == D_LEVEL { d.level = value }
+                if field == D_LIT && value == 0 { d.level = 0 }
+                if field == D_CONTRAST { d.contrast = value }
+                if field == D_HDR { d.hdr = value == 1 }
+                if field == D_SCALE { d.scale = value }
+                if field == D_WARM { d.warm = value }
+                if field == D_GAMMA { d.gamma = value }
+                if field == D_SOFT { d.soft = value }
+            }
+        }
+    } else if kind == DEVICE { set_sound(mut s.devices, id, field, value) }
+    else if kind == APP { set_sound(mut s.apps, id, field, value) }
+    else if kind == MIC { set_sound(mut s.mics, id, field, value) }
+    else if kind == PLUGIN {
+        for p in mut s.plugins { if p.id == id { for x in mut p.items { if PL_ITEM + x.id == field && (x.kind == IT_SLIDER || x.kind == IT_SWITCH || x.kind == IT_SELECT) { x.value = value } else if PL_ITEM + x.id == field && x.kind == IT_COLOR && has(x.flags, 1) != (x.value == value) { x.flags = if x.value == value { x.flags + 1 } else { x.flags - 1 } } } } }
+    } else if kind == PREF {
+        if field == 1 { s.prefs.hotkeys = value == 1 }
+        if field == 2 { s.prefs.autostart = value == 1 }
+        if field == 3 { s.prefs.sync = value == 1 }
+        if field == P_LANG { s.prefs.lang_pick = value; if value > 0 { s.prefs.lang = value - 1 } }
+    }
+}
+
+/// The equaliser's ready-made settings: flat, bass, voice, bright.
+fn preset(n: i32) -> Vec<i32> {
+    match n { 1 => [78, 66, 50, 50, 50], 2 => [34, 44, 62, 70, 54], 3 => [50, 46, 50, 64, 74], _ => [50, 50, 50, 50, 50] }
+}
+/// A slider's place as decibels, "+6 dB".
+fn decibels(v: i32) -> str {
+    let d = (v * 24 + 50) / 100 - 12
+    if d > 0 { "+${d} dB" } else { "${d} dB" }
+}
+
+/// A plugin's page closes when the plugin is turned off.
+fn leave_missing(mut s: State) {
+    if s.page != Page.Plugin { return }
+    for p in s.plugins { if p.id == s.plugin && p.state == PLUG_ON { return } }
+    s.page = .Settings
+}
+/// Where a `len` long side lands beside one from `o` to `o + olen`: lined up when close, always touching.
+fn along(v: i32, len: i32, o: i32, olen: i32) -> i32 {
+    let near = olen / 10
+    let share = (if len < olen { len } else { olen }) / 8
+    if std.i32.abs(v - o) < near { return o }
+    if std.i32.abs(v + len - o - olen) < near { return o + olen - len }
+    if v < o - len + share { o - len + share } else if v > o + olen - share { o + olen - share } else { v }
+}
+/// The free spot nearest to `x`, `y` where display `at` touches another one without covering any.
+fn settle(all: Vec<Display>, at: u64, x: i32, y: i32) -> (i32, i32) {
+    let (w, h) = (all[at].w, all[at].h)
+    let (bx, by) = (all[at].x, all[at].y)
+    let best: f32 = -1.0
+    for i in 0..all.len() {
+        if i == at || !all[i].on { continue }
+        let (ox, oy, ow, oh) = (all[i].x, all[i].y, all[i].w, all[i].h)
+        for (cx, cy) in [(ox - w, along(y, h, oy, oh)), (ox + ow, along(y, h, oy, oh)), (along(x, w, ox, ow), oy - h), (along(x, w, ox, ow), oy + oh)] {
+            let free = true
+            for j in 0..all.len() {
+                let d = all[j]
+                if j != at && d.on && cx < d.x + d.w && d.x < cx + w && cy < d.y + d.h && d.y < cy + h { free = false }
+            }
+            let (ex, ey) = ((cx - x).to_f32(), (cy - y).to_f32())
+            let far = ex * ex + ey * ey
+            if free && (best < 0.0 || far < best) { best = far; bx = cx; by = cy }
+        }
+    }
+    (bx, by)
+}
+/// Follows a drag on the stage. True when it ended somewhere new; the display then has its new place.
+fn hauled(mut s: State, id: u32, dx: f32, dy: f32, k: f32, live: bool) -> bool {
+    if live { s.haul = id; s.haul_x = dx; s.haul_y = dy; return false }
+    s.haul = 0u32
+    s.pick = id
+    if std.f32.abs(dx) + std.f32.abs(dy) < 5.0 || !(k > 0.0) { return false }
+    for i in 0..s.displays.len() {
+        if s.displays[i].id != id { continue }
+        let (was_x, was_y) = (s.displays[i].x, s.displays[i].y)
+        let (x, y) = settle(s.displays, i, was_x + (dx / k).to_i32(), was_y + (dy / k).to_i32())
+        if x == was_x && y == was_y { return false }
+        s.displays[i].x = x
+        s.displays[i].y = y
+        s.put_x = x
+        s.put_y = y
+        return true
+    }
+    false
+}
+/// Opens a list, or closes it when it is the open one.
+fn opening(mut s: State, id: u32, field: i32) { s.open = if s.open == field && s.open_id == id { 0 } else { field }; s.open_id = id }
+fn typing(mut s: State, id: u32, item: i32, move text: str) { s.typed = move text; s.typed_id = id; s.typed_item = item; s.refused = false }
+
+fn refresh(mut s: State) needs { Native } {
+    s.displays = read_displays()
+    s.revert = Native.get(DISPLAY, 0u32, 8)
+    s.mirror = Native.get(DISPLAY, 0u32, D_MIRROR) == 1
+    s.devices = read_sounds(DEVICE)
+    s.apps = read_sounds(APP)
+    s.mics = read_sounds(MIC)
+    s.plugins = read_plugins()
+    leave_missing(mut s)
+    s.prefs = read_prefs()
+}
+
+fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { Native } {
+    match move msg {
+        .Tick => {
+            // Nobody is looking at a hidden window, so it checks less often.
+            let seen = Native.get(PREF, 0u32, 5) == 1
+            if seen { refresh(mut s) }
+            cmds.after(std.time.millis(if seen { 500 } else { 1000 }), .Tick)
+        }
+        .Go { page } => { s.page = page; s.open = 0 }
+        .Set { kind, id, field, value } => {
+            apply(mut s, kind, id, field, value)
+            Native.set(kind, id, field, value)
+            if s.open == field && s.open_id == id { s.open = 0 }
+        }
+        .Drag { kind, id, field, value, live } => {
+            s.live = live
+            apply(mut s, kind, id, field, value)
+            Native.set(kind, id, field, value)
+        }
+        .GoPlugin { id } => { s.page = .Plugin; s.plugin = id }
+        .Type { id, item, text } => typing(mut s, id, item, move text)
+        .Save { id, item } => {
+            if s.typed_item == item && s.typed_id == id {
+                s.refused = Native.plugin_text(id, item, std.bytes.of_str(s.typed.trim())) != 1
+                if !s.refused { s.typed_item = 0; s.plugins = read_plugins() }
+            }
+        }
+        .Hide => Native.hide()
+        .Pick { id } => { s.pick = id; s.open = 0; s.page = .Displays }
+        .Haul { id, dx, dy, k, live } => {
+            let moved = hauled(mut s, id, dx, dy, k, live)
+            if moved { Native.set(DISPLAY, id, D_X, s.put_x); Native.set(DISPLAY, id, D_Y, s.put_y) }
+        }
+        .Open { id, field } => opening(mut s, id, field)
+    }
+    move cmds
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, Native } {
+        Native.fonts()
+        let sh = ui.Window.open(980.0, 760.0, "AshlarDisplay", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard { min_w_pt: 820.0, min_h_pt: 540.0 })
+        if !sh.is_open() { return 2u8 }
+        defer sh.close()
+        if !sh.font(FACE_ICON, "Segoe Fluent Icons", 0u8) { let _ = sh.font(FACE_ICON, "Segoe MDL2 Assets", 0u8) }
+        // Windows 11's own face, with separate cuts for small text and headings.
+        for (face, name, weight) in [(F_TEXT, "Segoe UI Variable Text", 0u8), (F_MED, "Segoe UI Variable Text", 1u8), (F_SEMI, "Segoe UI Variable Text", 2u8), (F_HEAD, "Segoe UI Variable Display", 2u8)] {
+            if !sh.font(face, name, weight) { let _ = sh.font(face, "Segoe UI", weight) }
+        }
+        Native.start()
+        defer Native.stop()
+        let w = ui.Scene.new<Msg>(980.0, 760.0)
+        let s = State {}
+        ui.dispatch_with(mut w, mut s, Msg.Tick, draw, { mut s, move m, move c => handle(mut s, move m, move c) })
+        sh.run_with(mut w, mut s, 16u64, draw, { mut s, move m, move c => handle(mut s, move m, move c) })
+        0u8
+    }
+}

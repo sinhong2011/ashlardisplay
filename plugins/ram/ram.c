@@ -1,0 +1,203 @@
+// The RAM lights plugin: RAM lighting through OpenRGB's local SDK server. RAM lights sit on the same bus as the memory's SPD
+// chips and need a signed kernel driver to reach, so the bus work is left to OpenRGB.
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "ash_plugin.h"
+#include "ram_text.h"
+
+#ifndef RGB_PORT
+#define RGB_PORT 6742
+#endif
+#define MAX_RAM 16
+#define DEVICE_DRAM 1
+enum { PK_COUNT = 0, PK_DATA = 1, PK_NAME = 50, PK_LIST_CHANGED = 100, PK_LEDS = 1050, PK_CUSTOM = 1100 };
+
+enum { I_ON = 1, I_BRIGHT, I_COLOR };
+static const AshHost *host; static HANDLE thread; static volatile LONG quit;
+static struct { CRITICAL_SECTION cs; HANDLE wake; } W; // state below, under W.cs
+static SOCKET line_to = INVALID_SOCKET;             // the open connection, so that `stop` can cut it
+static int unsaved;
+static int status, sticks, color = 0xffffff, bright = 100, on = 1, dirty, chosen;
+static struct { uint32_t dev; int leds; } ram[MAX_RAM]; static int ram_n; // worker thread only
+static int list_changed;
+enum { NO_SERVER, NO_RAM, READY };                  // status
+
+static int send_all(SOCKET s, const void *b, int n) { const char *p = b; while (n > 0) { int k = send(s, p, n, 0); if (k <= 0) return 0; p += k; n -= k; } return 1; }
+static int recv_all(SOCKET s, void *b, int n) { char *p = b; while (n > 0) { int k = recv(s, p, n, 0); if (k <= 0) return 0; p += k; n -= k; } return 1; }
+static int packet(SOCKET s, uint32_t dev, uint32_t id, const void *data, uint32_t n) {
+    uint32_t h[4] = { 0x4247524fu, dev, id, n };    // "ORGB"
+    return send_all(s, h, sizeof h) && (!n || send_all(s, data, (int)n));
+}
+// Waits for the reply `id`; the caller frees it. Other packets are notices we may skip.
+static uint8_t *reply(SOCKET s, uint32_t id, uint32_t *n) {
+    for (int i = 0; i < 64; i++) {
+        uint32_t h[4];
+        if (!recv_all(s, h, sizeof h) || h[0] != 0x4247524fu || h[3] > (1u << 22)) return NULL;
+        uint8_t *b = malloc(h[3] + 1u); if (!b) return NULL;
+        if (h[3] && !recv_all(s, b, (int)h[3])) { free(b); return NULL; }
+        if (h[2] == id) { *n = h[3]; return b; }
+        if (h[2] == PK_LIST_CHANGED) list_changed = 1;
+        free(b);
+    }
+    return NULL;
+}
+
+typedef struct { const uint8_t *p, *end; int bad; } Rd;
+static void skip(Rd *r, size_t n) { if ((size_t)(r->end - r->p) < n) { r->bad = 1; r->p = r->end; } else r->p += n; }
+static uint32_t rd(Rd *r, int n) { uint32_t v = 0; if (r->end - r->p < n) { r->bad = 1; r->p = r->end; return 0; } memcpy(&v, r->p, (size_t)n); r->p += n; return v; }
+static void skip_text(Rd *r) { skip(r, rd(r, 2)); }
+
+// Protocol 0 device block: returns its type, LED count and first colour, or 0 when malformed.
+static int parse(const uint8_t *b, uint32_t n, int *type, int *leds, int *first) {
+    Rd r = { b, b + n, 0 };
+    skip(&r, 4); *type = (int)rd(&r, 4);
+    for (int i = 0; i < 5; i++) skip_text(&r);      // name, description, version, serial, location
+    uint32_t k = rd(&r, 2); skip(&r, 4);
+    while (k-- && !r.bad) { skip_text(&r); skip(&r, 9 * 4); skip(&r, (size_t)rd(&r, 2) * 4); }
+    k = rd(&r, 2);
+    while (k-- && !r.bad) { skip_text(&r); skip(&r, 4 * 4); skip(&r, rd(&r, 2)); }
+    k = rd(&r, 2);
+    while (k-- && !r.bad) { skip_text(&r); skip(&r, 4); }
+    k = rd(&r, 2); uint32_t c = k ? rd(&r, 4) : 0; if (k) skip(&r, (size_t)(k - 1) * 4);
+    *leds = (int)k; *first = (int)((c & 0xff) << 16 | (c & 0xff00) | (c >> 16 & 0xff)); // wire order is BGR
+    return !r.bad;
+}
+
+static int scan(SOCKET s) {
+    uint32_t n = 0, count = 0; int seen = -1;
+    if (!packet(s, 0, PK_COUNT, NULL, 0)) return 0;
+    uint8_t *b = reply(s, PK_COUNT, &n); if (!b) return 0;
+    if (n >= 4) memcpy(&count, b, 4);
+    free(b); ram_n = 0;
+    for (uint32_t i = 0; i < count && i < 128; i++) {
+        int type, leds, first;
+        if (!packet(s, i, PK_DATA, NULL, 0) || !(b = reply(s, PK_DATA, &n))) return 0;
+        if (parse(b, n, &type, &leds, &first) && type == DEVICE_DRAM && leds > 0 && leds <= 1024 && ram_n < MAX_RAM) {
+            ram[ram_n].dev = i; ram[ram_n++].leds = leds; if (seen < 0) seen = first;
+        }
+        free(b);
+    }
+    EnterCriticalSection(&W.cs);
+    sticks = ram_n; status = ram_n ? READY : NO_RAM;
+    if (chosen) dirty = 1;                          // put the user's colour back after a restart
+    else if (seen > 0) color = seen;
+    LeaveCriticalSection(&W.cs);
+    return 1;
+}
+
+static int paint(SOCKET s) {
+    EnterCriticalSection(&W.cs);
+    int go = dirty, c = color, k = on ? bright : 0; dirty = 0;
+    LeaveCriticalSection(&W.cs);
+    if (!go) return 1;
+    uint32_t v = (uint32_t)((c >> 16 & 255) * k / 100) | (uint32_t)((c >> 8 & 255) * k / 100) << 8 | (uint32_t)((c & 255) * k / 100) << 16;
+    for (int i = 0; i < ram_n; i++) {
+        uint32_t n = 6u + 4u * (uint32_t)ram[i].leds; uint8_t *b = malloc(n); if (!b) return 0;
+        uint16_t l = (uint16_t)ram[i].leds;
+        memcpy(b, &n, 4); memcpy(b + 4, &l, 2);
+        for (int j = 0; j < ram[i].leds; j++) memcpy(b + 6 + j * 4, &v, 4);
+        int ok = packet(s, ram[i].dev, PK_CUSTOM, NULL, 0) && packet(s, ram[i].dev, PK_LEDS, b, n);
+        free(b); if (!ok) return 0;
+    }
+    return 1;
+}
+
+static SOCKET dial(void) {
+    SOCKADDR_IN a = { .sin_family = AF_INET, .sin_port = htons(RGB_PORT) }; a.sin_addr.S_un.S_addr = htonl(INADDR_LOOPBACK);
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); DWORD ms = 5000;
+    if (s == INVALID_SOCKET) return s;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char *)&ms, sizeof ms); setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (char *)&ms, sizeof ms);
+    if (connect(s, (SOCKADDR *)&a, sizeof a)) { closesocket(s); return INVALID_SOCKET; }
+    return s;
+}
+static int number(const wchar_t *k, int def) { wchar_t t[16]; host->get(host->ctx, k, t, 16); return t[0] ? _wtoi(t) : def; }
+static void keep(const wchar_t *k, int v) { wchar_t t[16]; swprintf_s(t, 16, L"%d", v); host->set(host->ctx, k, t); }
+static void save(void) {
+    EnterCriticalSection(&W.cs); int go = unsaved, c = color, b = bright, o = on; unsaved = 0; LeaveCriticalSection(&W.cs);
+    if (go) { keep(L"color", c); keep(L"bright", b); keep(L"on", o); keep(L"set", 1); }
+}
+static void rest(DWORD ms) {                        // settings are written once a dragged slider has been still for a moment
+    while (WaitForSingleObject(W.wake, unsaved ? 400 : ms) == WAIT_TIMEOUT && unsaved) { save(); ms = ms > 400 ? ms - 400 : 0; }
+}
+static DWORD WINAPI run(void *arg) {
+    (void)arg;
+    while (!quit) {
+        SOCKET s = dial();
+        if (s != INVALID_SOCKET) {
+            EnterCriticalSection(&W.cs); line_to = s; LeaveCriticalSection(&W.cs);
+            ULONGLONG at = GetTickCount64();
+            int ok = !quit && packet(s, 0, PK_NAME, "AshlarDisplay", 14) && scan(s);
+            while (ok && !quit) {
+                ok = paint(s); rest(1000);
+                u_long waiting = 0; ioctlsocket(s, FIONREAD, &waiting);
+                if (ok && !quit && (waiting || GetTickCount64() - at > 15000)) { // a notice arrived, or time to check the link
+                    uint32_t n; at = GetTickCount64(); list_changed = 0;
+                    uint8_t *b = packet(s, 0, PK_COUNT, NULL, 0) ? reply(s, PK_COUNT, &n) : NULL;
+                    ok = b != NULL; free(b);
+                    if (ok && (list_changed || !ram_n)) ok = scan(s);
+                }
+            }
+            EnterCriticalSection(&W.cs); line_to = INVALID_SOCKET; LeaveCriticalSection(&W.cs); closesocket(s);
+        }
+        EnterCriticalSection(&W.cs); status = NO_SERVER; sticks = 0; LeaveCriticalSection(&W.cs);
+        if (!quit) rest(5000);
+    }
+    return 0;
+}
+
+static int start(const AshHost *h) {
+    WSADATA wd; host = h; if (WSAStartup(MAKEWORD(2, 2), &wd)) return 0;
+    InitializeCriticalSection(&W.cs); W.wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+    chosen = number(L"set", 0);
+    if (chosen) { color = number(L"color", 0xffffff) & 0xffffff; bright = number(L"bright", 100); on = number(L"on", 1) != 0; if (bright < 0 || bright > 100) bright = 100; }
+    return (thread = CreateThread(NULL, 0, run, NULL, 0, NULL)) != NULL;
+}
+static int stop(uint32_t wait_ms) {
+    InterlockedExchange(&quit, 1); save(); SetEvent(W.wake);
+    EnterCriticalSection(&W.cs); if (line_to != INVALID_SOCKET) shutdown(line_to, SD_BOTH); LeaveCriticalSection(&W.cs);
+    if (WaitForSingleObject(thread, wait_ms) != WAIT_OBJECT_0) return 0;
+    CloseHandle(thread); CloseHandle(W.wake); DeleteCriticalSection(&W.cs); WSACleanup(); return 1;
+}
+
+static const char *tr(const char *en) {
+    int l = host && host->language ? host->language(host->ctx) : 0;
+    if (l == 1 || l == 2) for (size_t i = 0; i < _countof(RAM_TEXT); i++) if (!strcmp(en, RAM_TEXT[i][0])) return RAM_TEXT[i][l];
+    return en;
+}
+typedef struct { AshItem *at; int n, cap; } List;
+static void add(List *l, AshItem item, const char *label, const char *about) {
+    if (l->n == l->cap) return;
+    snprintf(item.label, sizeof item.label, "%s", label); snprintf(item.about, sizeof item.about, "%s", about); l->at[l->n++] = item;
+}
+#define ADD(label, about, ...) add(&l, (AshItem){ __VA_ARGS__ }, label, about)
+static int items(AshItem *out, int cap) {
+    static const struct { const char *name; int rgb; } C[] = { { "White", 0xffffff }, { "Warm", 0xff9a3c }, { "Red", 0xff0000 }, { "Orange", 0xff5000 }, { "Green", 0x00ff00 }, { "Cyan", 0x00ffff }, { "Blue", 0x0000ff }, { "Purple", 0x9000ff } };
+    List l = { out, 0, cap }; char t[192];
+    EnterCriticalSection(&W.cs); int st = status, k = sticks, c = color, b = bright, o = on; LeaveCriticalSection(&W.cs);
+    if (st == READY) snprintf(t, sizeof t, tr("%d sticks, through OpenRGB"), k);
+    else snprintf(t, sizeof t, "%s", tr(st == NO_RAM ? "OpenRGB lists no RAM. It may need its PawnIO driver and administrator rights." : "Start OpenRGB and turn on its SDK server. This page connects by itself."));
+    ADD(tr("RAM lights"), t, .kind = ASH_LINE, .icon = ASH_ICON_LIGHT);
+    if (st != READY) { ADD(tr(st == NO_RAM ? "No RAM found" : "OpenRGB is not running"), "", .kind = ASH_PILL, .value = st == NO_RAM ? ASH_WARN : ASH_QUIET); return l.n; }
+    ADD(tr("RAM lights"), "", .kind = ASH_SWITCH, .id = I_ON, .value = o, .flags = ASH_TRAY_HEAD);
+    ADD(tr("Brightness"), "", .kind = ASH_SLIDER, .id = I_BRIGHT, .icon = ASH_ICON_LIGHT, .value = b, .flags = o ? 0 : ASH_FADED);
+    ADD(tr("Colour"), "", .kind = ASH_LINE, .icon = ASH_ICON_COLOR);
+    for (size_t i = 0; i < _countof(C); i++) ADD(tr(C[i].name), "", .kind = ASH_COLOR, .id = I_COLOR, .value = C[i].rgb, .flags = ASH_TRAY | (o && c == C[i].rgb ? ASH_MAIN : 0));
+    return l.n;
+}
+static void set(int32_t id, int32_t v) {
+    EnterCriticalSection(&W.cs);
+    if (id == I_COLOR) { color = v & 0xffffff; on = 1; }
+    else if (id == I_BRIGHT) bright = v < 0 ? 0 : v > 100 ? 100 : v;
+    else if (id == I_ON) on = v != 0;
+    if (id == I_COLOR || id == I_BRIGHT || id == I_ON) chosen = dirty = unsaved = 1;
+    LeaveCriticalSection(&W.cs); SetEvent(W.wake);
+}
+
+__declspec(dllexport) const AshPlugin *ash_plugin(uint32_t host_abi) {
+    static const AshPlugin me = { ASH_PLUGIN_ABI, "ramlights", "RAM lights", ASH_ICON_LIGHT, start, stop, items, set, NULL, NULL };
+    return host_abi == ASH_PLUGIN_ABI ? &me : NULL;
+}

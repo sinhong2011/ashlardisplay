@@ -1,0 +1,128 @@
+/// The window's text in Traditional and Simplified Chinese. English is the text in the code itself.
+namespace ashlardisplay
+
+// Words spelled alike in both end in an invisible character (200b) in the second: the toolkit remembers drawn
+// text by its characters, and would keep the other language's font after a switch.
+
+/// `en` in language `l`: 0 English, 1 Traditional Chinese, 2 Simplified Chinese. Text without an entry stays as it is.
+fn tr(l: i32, en: str) -> str {
+    if l == 0 { return en.clone() }
+    let (hant, hans) = match en {
+        "Displays" => ("顯示器", "显示器")
+        "Sound" => ("聲音", "声音")
+        "Settings" => ("設定", "设置")
+        "Off" => ("關閉", "关闭")
+        "Main" => ("主顯示器", "主显示器")
+        "Adjust {}" => ("調整 {}", "调整 {}")
+        "Smoothest" => ("最流暢", "最流畅")
+        "Film" => ("電影", "电影")
+        "European TV" => ("歐洲電視", "欧洲电视")
+        "Video" => ("影片", "视频")
+        "Standard" => ("標準", "标准")
+        "{} at {} Hz" => ("{}，{} Hz", "{}，{} Hz\u{200b}")
+        "Connected, but turned off" => ("已連接，但已關閉", "已连接，但已关闭")
+        "Turn on" => ("開啟", "打开")
+        "Make main" => ("設為主顯示器", "设为主显示器")
+        "Turn off" => ("關閉顯示器", "关闭显示器")
+        "Resolution" => ("解析度", "分辨率")
+        "Refresh rate" => ("更新率", "刷新率")
+        "Scale" => ("縮放", "缩放")
+        "Brightness" => ("亮度", "亮度\u{200b}")
+        "Contrast" => ("對比", "对比度")
+        "Volume" => ("音量", "音量\u{200b}")
+        "Volume (muted)" => ("音量（靜音）", "音量（静音）")
+        "Sound output" => ("聲音輸出", "声音输出")
+        "Playing here, through {}" => ("正在這裡播放，經由 {}", "正在此处播放，通过 {}")
+        "Not in use, {}" => ("未使用，{}", "未使用，{}\u{200b}")
+        "Play sound here" => ("在這裡播放", "在此处播放")
+        "Picture" => ("畫面", "画面")
+        "Rotation" => ("旋轉", "旋转")
+        "Warmth" => ("色溫", "色温")
+        "Image contrast" => ("影像對比", "图像对比度")
+        "Keep this display layout?" => ("要保留這個顯示設定嗎？", "要保留此显示设置吗？")
+        "Going back in {} s." => ("{} 秒後還原。", "{} 秒后还原。")
+        "Go back" => ("還原", "还原")
+        "Keep" => ("保留", "保留\u{200b}")
+        "Looking for displays..." => ("正在尋找顯示器…", "正在查找显示器…")
+        "Drag a display to move it." => ("拖動顯示器即可調整位置。", "拖动显示器即可调整位置。")
+        "All displays" => ("所有顯示器", "所有显示器")
+        "Same brightness everywhere" => ("同步亮度", "同步亮度\u{200b}")
+        "Moving one brightness slider moves them all." => ("調整一個亮度，全部一起變。", "调整一个亮度，全部一起变化。")
+        "Mirror displays" => ("鏡像顯示", "镜像显示")
+        "Shows the same picture on every screen." => ("每個螢幕顯示相同畫面。", "每个屏幕显示相同画面。")
+        "At 0% a screen is fully black. Ctrl+Alt+Page Up brings the picture back." => ("0% 時螢幕全黑。按 Ctrl+Alt+Page Up 恢復畫面。", "0% 时屏幕全黑。按 Ctrl+Alt+Page Up 恢复画面。")
+        "Use {}" => ("使用 {}", "使用 {}\u{200b}")
+        "Default output" => ("預設輸出", "默认输出")
+        "{} plays through" => ("{} 的輸出裝置", "{} 的输出设备")
+        "Mute {}" => ("將 {} 靜音", "将 {} 静音")
+        "Unmute {}" => ("取消 {} 靜音", "取消 {} 静音")
+        "{} volume" => ("{} 音量", "{} 音量\u{200b}")
+        "System sounds" => ("系統音效", "系统声音")
+        "Windows would not hand over this app's sound." => ("Windows 無法提供這個 App 的聲音。", "Windows 无法提供此应用的声音。")
+        "On. Plays a moment later than usual." => ("已開啟，聲音會稍有延遲。", "已开启，声音会稍有延迟。")
+        "Boost and equaliser" => ("增強與等化器", "增强与均衡器")
+        "Boost and equaliser for {}" => ("{} 的增強與等化器", "{} 的增强与均衡器")
+        "Boost" => ("增強", "增强")
+        "Flat" => ("原音", "原声")
+        "Bass" => ("低音", "低音\u{200b}")
+        "Voice" => ("人聲", "人声")
+        "Bright" => ("明亮", "明亮\u{200b}")
+        "In use. Its volume is with the display." => ("使用中，音量在顯示器頁面調整。", "使用中，音量在显示器页面调整。")
+        "Show display" => ("前往顯示器", "前往显示器")
+        "In use" => ("使用中", "使用中\u{200b}")
+        "In use, {}" => ("使用中，{}", "使用中，{}\u{200b}")
+        "Apps" => ("應用程式", "应用")
+        "No app is using sound right now" => ("目前沒有應用程式使用聲音", "目前没有应用使用声音")
+        "Turn it on for the apps you choose. AshlarDisplay has to stay open, and video may look slightly ahead of the sound." => ("只對你選的應用程式開啟。AshlarDisplay 需要保持執行，影片畫面可能比聲音稍快。", "只对你选择的应用开启。AshlarDisplay 需要保持运行，视频画面可能比声音稍快。")
+        "Microphones" => ("麥克風", "麦克风")
+        "Input level" => ("輸入音量", "输入音量")
+        "Input (muted)" => ("輸入（靜音）", "输入（静音）")
+        "Other outputs" => ("其他輸出", "其他输出")
+        "Click an output to switch to it. Screens with sound have it on the Displays page." => ("點一下即可切換輸出。螢幕的聲音在「顯示器」頁面。", "点一下即可切换输出。屏幕的声音在“显示器”页面。")
+        "Windows remembers an app's output. Some apps switch only after they restart." => ("Windows 會記住每個應用程式的輸出。有些要重新啟動後才會切換。", "Windows 会记住每个应用的输出。有些需要重新启动后才会切换。")
+        "On" => ("開啟", "开启")
+        "This plugin could not start." => ("這個外掛無法啟動。", "此插件无法启动。")
+        "Made for another version of AshlarDisplay." => ("適用於其他版本的 AshlarDisplay。", "适用于其他版本的 AshlarDisplay。")
+        "Turning off..." => ("正在關閉…", "正在关闭…")
+        "Turns off fully after AshlarDisplay restarts." => ("重新啟動 AshlarDisplay 後才會完全關閉。", "重新启动 AshlarDisplay 后才会完全关闭。")
+        "Save" => ("儲存", "保存")
+        "Text" => ("文字", "文字\u{200b}")
+        "Playing" => ("播放中", "播放中\u{200b}")
+        "Playing on {}" => ("正在 {} 播放", "正在 {} 播放\u{200b}")
+        "RAM lights" => ("記憶體燈光", "内存灯光")
+        "General" => ("一般", "常规")
+        "Language" => ("語言", "语言")
+        "Follow Windows" => ("跟隨 Windows", "跟随 Windows")
+        "Start with Windows" => ("隨 Windows 啟動", "随 Windows 启动")
+        "Opens when you sign in." => ("登入時自動開啟。", "登录时自动打开。")
+        "Global shortcuts" => ("全域快速鍵", "全局快捷键")
+        "Ctrl+Alt+Page Up and Page Down change brightness. Ctrl+Alt+M mutes sound." => ("Ctrl+Alt+Page Up 和 Page Down 調整亮度，Ctrl+Alt+M 靜音。", "Ctrl+Alt+Page Up 和 Page Down 调整亮度，Ctrl+Alt+M 静音。")
+        "Keep running in the tray" => ("在系統匣中執行", "在系统托盘中运行")
+        "Hides this window. Double-click the tray icon to bring it back." => ("隱藏這個視窗。按兩下系統匣圖示即可重新開啟。", "隐藏此窗口。双击托盘图标即可重新打开。")
+        "Hide now" => ("立即隱藏", "立即隐藏")
+        "Plugins" => ("外掛", "插件")
+        "Plugin folder" => ("外掛資料夾", "插件文件夹")
+        "A plugin can do anything this app can. Add only ones you trust." => ("外掛擁有與本程式相同的權限，請只加入你信任的外掛。", "插件拥有与本程序相同的权限，请只添加你信任的插件。")
+        "Look again" => ("重新掃描", "重新扫描")
+        "Open folder" => ("開啟資料夾", "打开文件夹")
+        "Close the list" => ("關閉清單", "关闭列表")
+        _ => return en.clone()
+    }
+    if l == 1 { hant } else { hans }
+}
+/// Puts `x` where `text` has its first {}.
+fn fill(text: str, x: str) -> str {
+    let b = std.bytes.of_str(text)
+    let n = b.len()
+    let out: Vec<u8> = []
+    let i: u64 = 0u64
+    let done = false
+    while i < n {
+        if !done && i + 1u64 < n && b[i] == 123u8 && b[i + 1u64] == 125u8 {
+            for c in std.bytes.of_str(x) { out.push(c) }
+            done = true
+            i += 2u64
+        } else { out.push(b[i]); i += 1u64 }
+    }
+    std.text.from_utf8(out) ?? ""
+}

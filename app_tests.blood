@@ -1,0 +1,400 @@
+/// Headless tests of the update logic and the pages; no hardware is touched.
+namespace ashlardisplay
+
+fn sample() -> State {
+    let s = State {}
+    s.displays.push(Display { id: 7u32, name: "Desk", w: 3840, h: 2160, hz: 60, level: 40, contrast: 50, hdr_ok: true, rates: [60, 120] })
+    s.displays.push(Display { id: 8u32, name: "TV", w: 3840, h: 2160, hz: 120, primary: true })
+    s.devices.push(Sound { id: 1u32, name: "Speakers", vol: 30, on: true })
+    s.devices.push(Sound { id: 2u32, name: "Headphones", vol: 60 })
+    s.apps.push(Sound { id: 3u32, name: "Player", vol: 80 })
+    s.mics.push(Sound { id: 6u32, name: "Mic (USB)", vol: 70, on: true })
+    s.mics.push(Sound { id: 10u32, name: "Webcam", vol: 50 })
+    s.plugins.push(Plugin { id: 40u32, name: "Remote", state: PLUG_ON, icon: 1, items: [
+        Item { kind: IT_LINE, icon: 1, label: "Remote", about: "About" }
+        Item { kind: IT_PILL, value: 1, label: "Connected" }
+        Item { kind: IT_NOTE, label: "A problem" }
+        Item { kind: IT_SLIDER, id: 1, icon: 2, value: 40, flags: 12, label: "Volume" }
+        Item { kind: IT_LINE, icon: 4, label: "Screen" }
+        Item { kind: IT_SWITCH, id: 3, value: 1, flags: 8, label: "Screen" }
+        Item { kind: IT_SWITCH, id: 5, value: 1, flags: 16, label: "Power" }
+        Item { kind: IT_GROUP, label: "Connection" }
+        Item { kind: IT_LINE, icon: 5, label: "Address" }
+        Item { kind: IT_FIELD, id: 9, label: "192.168.1.20", about: "Wrong address" }
+        Item { kind: IT_BUTTON, id: 7, value: 1, flags: 1, label: "Find" }
+        Item { kind: IT_LINE, icon: 5, label: "Input" }
+        Item { kind: IT_SELECT, id: 8, value: 2, label: "None" }
+        Item { kind: IT_OPTION, value: 1, label: "PC" }
+        Item { kind: IT_OPTION, value: 2, label: "Console" }
+    ] })
+    s
+}
+
+test "brightness changes only the chosen display" {
+    let s = sample()
+    apply(mut s, DISPLAY, 7u32, D_LEVEL, 75)
+    assert s.displays[0].level == 75
+    assert s.displays[1].level == 100
+}
+
+test "the brightness icon switches one screen to black" {
+    let s = sample()
+    apply(mut s, DISPLAY, 7u32, D_LIT, 0)
+    assert s.displays[0].level == 0
+    assert s.displays[1].level == 100
+}
+
+test "choosing an output device clears the previous one" {
+    let s = sample()
+    apply(mut s, DEVICE, 2u32, A_DEFAULT, 1)
+    assert !s.devices[0].on
+    assert s.devices[1].on
+}
+
+test "muting an app leaves its volume and the devices alone" {
+    let s = sample()
+    apply(mut s, APP, 3u32, A_MUTE, 1)
+    assert s.apps[0].mute
+    assert s.apps[0].vol == 80
+    assert !s.devices[0].mute
+}
+
+test "a plugin's changes show at once, and only its own" {
+    let s = sample()
+    apply(mut s, PLUGIN, 40u32, PL_ITEM + 1, 12)
+    apply(mut s, PLUGIN, 40u32, PL_ITEM + 3, 0)
+    apply(mut s, PLUGIN, 41u32, PL_ITEM + 1, 99)
+    assert s.plugins[0].items[3].value == 12
+    assert s.plugins[0].items[5].value == 0
+}
+
+test "a plugin's chosen colour gets the ring at once" {
+    let s = sample()
+    s.plugins[0].items.push(Item { kind: IT_COLOR, id: 6, value: 255, flags: 9, label: "Blue" })
+    s.plugins[0].items.push(Item { kind: IT_COLOR, id: 6, value: 65280, flags: 8, label: "Green" })
+    apply(mut s, PLUGIN, 40u32, PL_ITEM + 6, 65280)
+    assert s.plugins[0].items[15].flags == 8 && s.plugins[0].items[16].flags == 9
+    s.page = .Plugin
+    s.plugin = 40u32
+    let w = ui.Scene.open<Msg>(1024, 980.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let blue = ui.key("window").child("root").child("p_plugin40").child("body").child("card1").child("l3").child("c255").child("pick")
+    assert w.rect_of(blue) != .None
+    w.input_with(mut s, .Activate { id: blue }, draw, on_test)
+    assert s.plugins[0].items[15].flags == 9 && s.plugins[0].items[16].flags == 8
+}
+
+test "what is playing is marked, with the output it plays on" {
+    let s = sample()
+    s.page = .Sound
+    s.devices[1].tag = 22
+    let line = ui.key("window").child("root").child("p_sound").child("body").child("apps").child("a3").child("line").child("who").child("face")
+    let w = ui.Scene.open<Msg>(1024, 980.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.rect_of(line.child("live")) == .None
+    s.apps[0].level = 60
+    s.apps[0].at = 22
+    s.devices[1].level = 60
+    assert playing_on(s, s.apps[0]) == "Playing on Headphones"
+    let on = ui.Scene.open<Msg>(1024, 980.0, 760.0)
+    let _ = on.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert on.rect_of(line.child("live")) != .None
+    s.apps[0].at = 0
+    assert playing_on(s, s.apps[0]) == "Playing"
+}
+
+test "a device name splits into name and hardware" {
+    let (a, b) = split_name("Speakers (Realtek Audio)")
+    assert a == "Speakers"
+    assert b == "Realtek Audio"
+    let (c, d) = split_name("Headphones")
+    assert c == "Headphones"
+    assert d == ""
+}
+
+test "a screen name splits after its first word" {
+    let (a, b) = first_word("BenQ EW3280U")
+    assert a == "BenQ"
+    assert b == "EW3280U"
+    let (c, d) = first_word("Desk")
+    assert c == "Desk"
+    assert d == ""
+}
+
+test "a sound output joins the one screen of the same name" {
+    let s = sample()
+    let hdmi = Sound { id: 5u32, name: "Desk (NVIDIA High Definition Audio)", vol: 50 }
+    assert owner_of(s, hdmi) == 7u32
+    assert owner_of(s, s.devices[0]) == 0u32
+    s.displays[0].on = false
+    assert owner_of(s, hdmi) == 0u32
+    s.displays[0].on = true
+    s.displays.push(Display { id: 9u32, name: "Desk" })
+    assert owner_of(s, hdmi) == 0u32
+}
+
+test "a screen with sound draws its volume" {
+    let s = sample()
+    s.pick = 7u32
+    s.devices.push(Sound { id: 5u32, name: "Desk (NVIDIA High Definition Audio)", vol: 50 })
+    let w = ui.Scene.open<Msg>(512, 980.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    s.page = .Sound
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+test "synced brightness moves every display that is on" {
+    let s = sample()
+    s.prefs.sync = true
+    s.displays[1].on = false
+    s.displays.push(Display { id: 9u32, name: "Side" })
+    apply(mut s, DISPLAY, 7u32, D_LEVEL, 30)
+    assert s.displays[0].level == 30
+    assert s.displays[1].level == 100
+    assert s.displays[2].level == 30
+}
+
+test "an opened display card and the keep question draw" {
+    let s = sample()
+    s.pick = 7u32
+    s.open = D_RES
+    s.revert = 9
+    s.displays[0].sizes = [251660400i32, 167773600i32]
+    s.displays[0].scales = [100i32, 150i32]
+    let w = ui.Scene.open<Msg>(512, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let body = ui.key("window").child("root").child("p_displays").child("body")
+    w.input_with(mut s, .Activate { id: body.child("confirm").child("line").child("keep") }, draw, on_test)
+    assert s.revert == 0
+}
+
+test "letting go of a slider keeps the value under the pointer" {
+    let s = sample()
+    s.pick = 8u32
+    let w = ui.Scene.open<Msg>(512, 980.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let knob = ui.key("window").child("root").child("p_displays").child("body").child("d8").child("light").child("level").child("bar").child("action")
+    let r = w.rect_of(knob) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    assert r.w > 200.0
+    let y = r.y + r.h / 2.0
+    w.input_with(mut s, .Down { x: r.x + r.w - 14.0, y }, draw, on_test)
+    w.input_with(mut s, .Move { x: r.x + r.w * 0.75, y }, draw, on_test)
+    assert s.live
+    w.input_with(mut s, .Move { x: r.x + r.w / 2.0, y }, draw, on_test)
+    w.input_with(mut s, .Up { x: r.x + r.w / 2.0, y }, draw, on_test)
+    assert !s.live
+    assert s.displays[1].level == 50
+}
+
+test "one click outside an open list closes it" {
+    let s = sample()
+    s.pick = 7u32
+    s.open = D_HZ
+    let w = ui.Scene.open<Msg>(512, 980.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Down { x: 60.0, y: 480.0 }, draw, on_test)
+    w.input_with(mut s, .Up { x: 60.0, y: 480.0 }, draw, on_test)
+    assert s.open == 0
+}
+
+test "the arrangement keeps positions and proportions" {
+    let s = sample()
+    s.displays[0].x = -3840
+    s.displays[1].on = false
+    s.displays.push(Display { id: 9u32, name: "Side", w: 2160, h: 3840 })
+    let p = arrange(s.displays, 600.0, 170.0)
+    assert p[0].x < p[2].x
+    assert p[2].x < p[1].x
+    assert p[2].h > p[2].w
+    for x in p { assert x.x >= 0.0 && x.y >= 0.0 && x.x + x.w <= 600.5 && x.y + x.h <= 170.5 }
+}
+
+test "the main display is adjusted until another is picked" {
+    let s = sample()
+    assert picked(s) == 1u64
+    s.pick = 7u32
+    assert picked(s) == 0u64
+    s.pick = 99u32
+    assert picked(s) == 1u64
+}
+
+fn on_test(mut s: State, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move m {
+        .Go { page } => s.page = page
+        .GoPlugin { id } => { s.page = .Plugin; s.plugin = id }
+        .Set { kind, id, field, value } => apply(mut s, kind, id, field, value)
+        .Open { id, field } => opening(mut s, id, field)
+        .Drag { kind, id, field, value, live } => { s.live = live; apply(mut s, kind, id, field, value) }
+        _ => {}
+    }
+    move c
+}
+
+test "the sidebar opens every page" {
+    let s = sample()
+    let w = ui.Scene.open<Msg>(256, 900.0, 640.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let side = ui.key("window").child("root").child("side")
+    w.input_with(mut s, .Activate { id: side.child("sound").child("action") }, draw, on_test)
+    assert s.page == Page.Sound
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: side.child("p40").child("action") }, draw, on_test)
+    assert s.page == Page.Plugin
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: side.child("settings").child("action") }, draw, on_test)
+    assert s.page == Page.Settings
+}
+
+test "a plugin's page draws its controls" {
+    let s = sample()
+    s.page = .Plugin
+    s.plugin = 40u32
+    typing(mut s, 40u32, 9, "nonsense")
+    s.refused = true
+    let w = ui.Scene.open<Msg>(512, 980.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let body = ui.key("window").child("root").child("p_plugin40").child("body")
+    let line = body.child("card0").child("l4")
+    assert w.rect_of(line.child("t3").child("action")) != .None
+    assert w.rect_of(line.child("t5").child("action")) != .None
+    assert w.rect_of(body.child("card1").child("bad1")) != .None
+    w.input_with(mut s, .Activate { id: line.child("t3").child("action") }, draw, on_test)
+    assert s.plugins[0].items[5].value == 0
+}
+
+test "turning a plugin off closes its page and sidebar entry" {
+    let s = sample()
+    s.page = .Plugin
+    s.plugin = 40u32
+    leave_missing(mut s)
+    assert s.page == Page.Plugin
+    s.plugins[0].state = 0
+    leave_missing(mut s)
+    assert s.page == Page.Settings
+    let w = ui.Scene.open<Msg>(512, 980.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.rect_of(ui.key("window").child("root").child("side").child("p40")) == .None
+}
+
+test "an app is sent to an output from its list" {
+    let s = sample()
+    s.page = .Sound
+    s.devices[1].tag = 22
+    let w = ui.Scene.open<Msg>(1024, 980.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let out = ui.key("window").child("root").child("p_sound").child("body").child("apps").child("a3").child("line").child("out")
+    assert w.rect_of(out.child("drop")) == .None
+    w.input_with(mut s, .Activate { id: out.child("trigger").child("action") }, draw, on_test)
+    assert s.open == A_OUT && s.open_id == 3u32
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.rect_of(out.child("drop")) != .None
+    apply(mut s, APP, 3u32, A_OUT, 22)
+    assert s.apps[0].out == 22
+    assert !s.apps[0].mute
+}
+
+test "muting a microphone leaves the outputs alone" {
+    let s = sample()
+    apply(mut s, MIC, 6u32, A_MUTE, 1)
+    assert s.mics[0].mute
+    assert !s.devices[0].mute
+    apply(mut s, MIC, 10u32, A_DEFAULT, 1)
+    assert s.mics[1].on && !s.mics[0].on
+    assert s.devices[0].on
+}
+
+test "outputs with the same name are told apart by their hardware" {
+    let all: Vec<Sound> = [Sound { id: 1u32, name: "Speakers (Realtek)" }, Sound { id: 2u32, name: "Speakers (Steam)" }, Sound { id: 3u32, name: "Desk (NVIDIA)" }]
+    assert output_name(all, all[0]) == "Realtek"
+    assert output_name(all, all[1]) == "Steam"
+    assert output_name(all, all[2]) == "Desk"
+}
+
+test "a dragged display lands beside another one and lines up" {
+    let s = sample()
+    s.displays[1].x = 3840
+    // Desk (0,0) dropped roughly right of TV (3840,0) ends exactly beside it, tops level.
+    let (x, y) = settle(s.displays, 0u64, 7500, 150)
+    assert x == 7680 && y == 0
+    // Dropped on top of it, it goes to the nearest free side.
+    let (a, b) = settle(s.displays, 0u64, 4000, -1900)
+    assert a == 3840 && b == -2160
+    // A corner is not enough: the two must share part of a side.
+    let (c, d) = settle(s.displays, 0u64, 7680, 9000)
+    assert d == 2160 && c > 3840 && c < 7680
+}
+
+test "dragging a display on the stage moves it, and a click only picks it" {
+    let s = sample()
+    s.displays[1].x = 3840
+    assert !hauled(mut s, 7u32, 30.0, 4.0, 0.02, true)
+    assert s.haul == 7u32 && s.displays[0].x == 0
+    assert !hauled(mut s, 7u32, 1.0, 1.0, 0.02, false)
+    assert s.haul == 0u32 && s.pick == 7u32 && s.displays[0].x == 0
+    assert hauled(mut s, 7u32, 150.0, 2.0, 0.02, false)
+    assert s.displays[0].x == 7680 && s.put_x == 7680 && s.put_y == 0
+}
+
+test "a plugin's dropdown opens and keeps its choices" {
+    let s = sample()
+    s.page = .Plugin
+    s.plugin = 40u32
+    s.open = PL_ITEM + 8
+    s.open_id = 40u32
+    let w = ui.Scene.open<Msg>(1024, 980.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.rect_of(ui.key("window").child("root").child("p_plugin40").child("body").child("card1").child("l3").child("s8").child("drop")) != .None
+    apply(mut s, PLUGIN, 40u32, PL_ITEM + 8, 1)
+    assert s.plugins[0].items[12].value == 1
+}
+
+test "boost and equaliser are off until chosen, and presets set every band" {
+    let s = sample()
+    assert !s.apps[0].fx && s.apps[0].boost == 0 && s.apps[0].eq == preset(0)
+    s.page = .Sound
+    let row = ui.key("window").child("root").child("p_sound").child("body").child("effects").child("e3")
+    let w = ui.Scene.open<Msg>(1024, 980.0, 1200.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.rect_of(row.child("top")) != .None
+    assert w.rect_of(row.child("boost")) == .None
+    w.input_with(mut s, .Activate { id: row.child("top").child("fx").child("action") }, draw, on_test)
+    assert s.apps[0].fx
+    apply(mut s, APP, 3u32, A_PRESET, 1)
+    apply(mut s, APP, 3u32, A_EQ + 4, 100)
+    assert s.apps[0].fx && s.apps[0].eq == [78, 66, 50, 50, 100]
+    let on = ui.Scene.open<Msg>(1024, 980.0, 1200.0)
+    let _ = on.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert on.rect_of(row.child("top")) != .None
+    assert on.rect_of(row.child("presets")) != .None
+    assert on.rect_of(row.child("boost")) != .None
+    assert decibels(100) == "+12 dB" && decibels(50) == "0 dB" && decibels(0) == "-12 dB"
+}
+
+test "each kind of output has its own picture" {
+    assert glyph(output_icon(1)) == glyph(.Speakers) && glyph(output_icon(10)) == glyph(.Speakers) && glyph(output_icon(-1)) == glyph(.Speakers)
+    assert glyph(output_icon(3)) == glyph(.Headphones) && glyph(output_icon(5)) == glyph(.Headset)
+    assert glyph(output_icon(9)) == glyph(.Monitor) && glyph(output_icon(8)) == glyph(.Digital)
+}
+
+test "text follows the chosen language, and names stay as they are" {
+    let s = sample()
+    assert tr(s.prefs.lang, "Displays") == "Displays"
+    apply(mut s, PREF, 0u32, P_LANG, 2)
+    assert s.prefs.lang_pick == 2 && tr(s.prefs.lang, "Displays") == "顯示器"
+    apply(mut s, PREF, 0u32, P_LANG, 3)
+    assert tr(s.prefs.lang, "Displays") == "显示器"
+    assert tr(2, "LG TV SSCR2") == "LG TV SSCR2"
+    assert fill(fill(tr(1, "{} at {} Hz"), "A"), "60") == "A，60 Hz"
+}

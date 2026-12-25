@@ -1,0 +1,550 @@
+/// The window: a sidebar and one page of settings. Everything here is a pure function of `State`.
+namespace ashlardisplay
+
+fn flag(b: bool) -> i32 { if b { 1 } else { 0 } }
+fn dset(id: u32, field: i32, value: i32) -> Msg { Msg.Set { kind: DISPLAY, id, field, value } }
+fn size_name(size: i32) -> str { "${size / 65536} × ${size % 65536}" }
+fn offset(x: i32) -> str { if x > 50 { "+${x * 2 - 100}" } else { "${x * 2 - 100}" } }
+
+fn on_count(s: State) -> i32 {
+    let n: i32 = 0i32
+    for d in s.displays { if d.on { n += 1i32 } }
+    n
+}
+/// The display being adjusted: the picked one, else the main one.
+fn picked(s: State) -> u64 {
+    let at: u64 = 0u64
+    for i in 0..s.displays.len() { if s.displays[i].primary { at = i } }
+    for i in 0..s.displays.len() { if s.displays[i].id == s.pick { at = i } }
+    at
+}
+
+/// The display a sound output belongs to, by name: Windows calls an HDMI output after its screen.
+/// 0 when none fits, or when two screens share the name.
+fn owner_of(s: State, x: Sound) -> u32 {
+    let (name, _) = split_name(x.name)
+    let found: u32 = 0u32
+    let hits: i32 = 0i32
+    for d in s.displays { if d.name == name { hits += 1i32; if d.on { found = d.id } } }
+    if hits == 1i32 { found } else { 0u32 }
+}
+
+struct Spot { x: f32, y: f32, w: f32, h: f32 }
+/// Where each screen goes in a `w` by `h` area, to scale. Screens that are off wait on the right.
+fn arrange(all: Vec<Display>, w: f32, h: f32) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    let x0: f32 = 0.0
+    let y0: f32 = 0.0
+    let x1: f32 = 1.0
+    let y1: f32 = 1.0
+    let first = true
+    for d in all {
+        if !d.on { continue }
+        let (l, t) = (d.x.to_f32(), d.y.to_f32())
+        let (r, b) = (l + d.w.to_f32(), t + d.h.to_f32())
+        if first || l < x0 { x0 = l }
+        if first || t < y0 { y0 = t }
+        if first || r > x1 { x1 = r }
+        if first || b > y1 { y1 = b }
+        first = false
+    }
+    for d in all {
+        if d.on { out.push(Spot { x: d.x.to_f32() - x0, y: d.y.to_f32() - y0, w: d.w.to_f32(), h: d.h.to_f32() }) }
+        else { out.push(Spot { x: x1 - x0 + 300.0, y: 0.0, w: 3200.0, h: 1800.0 }); x1 = x1 + 3500.0; if y1 - y0 < 1800.0 { y1 = y0 + 1800.0 } }
+    }
+    let kx = w / (x1 - x0)
+    let ky = h / (y1 - y0)
+    let k = if kx < ky { kx } else { ky }
+    let left = (w - (x1 - x0) * k) / 2.0
+    let top = (h - (y1 - y0) * k) / 2.0
+    for p in mut out { p.x = left + p.x * k; p.y = top + p.y * k; p.w = p.w * k; p.h = p.h * k }
+    out
+}
+
+/// The screens as they stand on the desk. Clicking one selects it, dragging one moves it.
+fn stage(s: State, mut v: ui.View<Msg>, now: u64) {
+    let l = s.prefs.lang
+    let w = page_w(mut v)
+    let spots = arrange(s.displays, w - 48.0, 146.0)
+    let st = v.style(ui.Style { bg: .Some(c_card()), radius: 12.0 })
+    v.stack("stage", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 184.0 }, style: st }) { mut v =>
+        // The dragged one is drawn last, over the others.
+        for n in 0..s.displays.len() * 2u64 {
+            let i = n % s.displays.len()
+            let held = s.haul != 0u32 && s.displays[i].id == s.haul
+            if held != (n >= s.displays.len()) { continue }
+            let d = s.displays[i]
+            let p = spots[i]
+            let x = if held { p.x + s.haul_x } else { v.spring("x${d.id}", p.x, ui.motion.REFLOW) }
+            let y = if held { p.y + s.haul_y } else { v.spring("y${d.id}", p.y, ui.motion.REFLOW) }
+            let wide = v.spring("w${d.id}", p.w, ui.motion.REFLOW)
+            let tall = v.spring("h${d.id}", p.h, ui.motion.REFLOW)
+            let t = ease(mut v, "on${d.id}", i == now, ui.motion.SNAP)
+            v.row("at${d.id}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x + 26.0, top: y + 21.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                let look = v.style(ui.Style {
+                    radius: 7.0, border_w: 1.0 + t, border: .Some(mix(solid(0x666d72u32), c_accent(), t))
+                    bg: .Some(mix(if d.on { solid(0x484d51u32) } else { solid(0x363a3du32) }, solid(0x2f5596u32), t))
+                })
+                v.stack("screen", ui.Box { w: .Fixed { pt: wide - 4.0 }, h: .Fixed { pt: tall - 4.0 }, style: look }) { mut v =>
+                    press(mut v, fill(tr(l, "Adjust {}"), d.name), 7.0, white(0.03), Msg.Pick { id: d.id })
+                    let (id, k) = (d.id, p.w / d.w.to_f32())
+                    if d.on && on_count(s) > 1 {
+                        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                            if ev.kind is .Cancel { return .Some(Msg.Haul { id, dx: 0.0, dy: 0.0, k, live: false }) }
+                            .Some(Msg.Haul { id, dx: ev.x - ev.start_x, dy: ev.y - ev.start_y, k, live: !(ev.kind is .End) })
+                        })
+                    }
+                    v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 2.0 }) { mut v =>
+                        v.decorative()
+                        let tone = if d.on { c_text() } else { c_dim() }
+                        // A narrow screen gets its name on two lines, each centred.
+                        let (brand, model) = if p.w < 100.0 { first_word(d.name) } else { (d.name.clone(), "") }
+                        say(mut v, "name", brand, 12.0, F_SEMI, tone)
+                        if model != "" { say(mut v, "model", model, 12.0, F_SEMI, tone) }
+                        say(mut v, "state", if !d.on { tr(l, "Off") } else if d.primary { tr(l, "Main") } else { "${d.hz} Hz" }, 12.0, F_TEXT, c_soft())
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The shape of a size, whichever way the screen is turned.
+fn shape(size: i32) -> str {
+    let (a, b) = (size / 65536, size % 65536)
+    let (l, k) = if a > b { (a, b) } else { (b, a) }
+    match l * 100 / k { 177 => "16:9", 178 => "16:9", 160 => "16:10", 156 => "25:16", 150 => "3:2", 133 => "4:3", 189 => "17:9", 125 => "5:4", 166 => "5:3", _ => "" }
+}
+fn rate_use(hz: i32, best: i32) -> str {
+    if hz == best { return "Smoothest" }
+    match hz { 23 => "Film", 24 => "Film", 25 => "European TV", 50 => "European TV", 29 => "Video", 30 => "Video", 59 => "Standard", 60 => "Standard", _ => "" }
+}
+fn labels(values: Vec<i32>, unit: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in values { out.push("${x}${unit}") }
+    out
+}
+
+fn display_controls(s: State, mut v: ui.View<Msg>, d: Display) {
+    let l = s.prefs.lang
+    let full = page_w(mut v)
+    v.row("who", ui.Box { w: .Fixed { pt: full }, align: .Center, gap: 10.0, pad: ui.Insets { left: 2.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("names", ui.Box { gap: 1.0 }) { mut v =>
+            say(mut v, "name", d.name, 18.0, F_SEMI, c_text())
+            note(mut v, "mode", if d.on { fill(fill(tr(l, "{} at {} Hz"), "${d.w} × ${d.h}"), "${d.hz}") } else { tr(l, "Connected, but turned off") })
+        }
+        if !d.on { push(mut v, "on", tr(l, "Turn on"), .Main, .Hug, dset(d.id, D_ON, 1)) }
+        if d.on && !d.primary { push(mut v, "main", tr(l, "Make main"), .Plain, .Hug, dset(d.id, D_PRIMARY, 1)) }
+        if d.on && on_count(s) > 1 { push(mut v, "off", tr(l, "Turn off"), .Plain, .Hug, dset(d.id, D_ON, 0)) }
+    }
+    if !d.on { return }
+    let third = (page_w(mut v) - 20.0) / 3.0
+    v.row("mode", ui.Box { gap: 10.0 }) { mut v =>
+        let names: Vec<str> = []
+        let hints: Vec<str> = []
+        for x in d.sizes { names.push(size_name(x)); hints.push(shape(x)) }
+        select(mut v, "res", tr(l, "Resolution"), size_name(d.size), third, names, hints, d.sizes, d.size, s.open == D_RES, d.id, D_RES)
+        let best: i32 = 0i32
+        for x in d.rates { if x > best { best = x } }
+        let fast: Vec<i32> = []
+        for i in 0..d.rates.len() { fast.push(d.rates[d.rates.len() - 1u64 - i]) }
+        let uses: Vec<str> = []
+        for x in fast { uses.push(tr(l, rate_use(x, best))) }
+        select(mut v, "hz", tr(l, "Refresh rate"), "${d.hz} Hz", third, labels(fast, " Hz"), uses, fast, d.hz, s.open == D_HZ, d.id, D_HZ)
+        let none: Vec<str> = []
+        for _ in d.scales { none.push("") }
+        select(mut v, "scale", tr(l, "Scale"), "${d.scale}%", third, labels(d.scales, "%"), none, d.scales, d.scale, s.open == D_SCALE, d.id, D_SCALE)
+    }
+    group(mut v, "light") { mut v =>
+        switch_row(mut v, s.live, "level", .Sun, .Moon, d.level > 0, dset(d.id, D_LIT, flag(d.level == 0)), tr(l, "Brightness"), "${d.level}%", d.level, DISPLAY, d.id, D_LEVEL)
+        if d.contrast >= 0 { rule(mut v, "r1"); slide_row(mut v, s.live, "contrast", .Contrast, tr(l, "Contrast"), "${d.contrast}%", d.contrast, c_fill(), DISPLAY, d.id, D_CONTRAST) }
+        for i in 0..s.devices.len() {
+            if owner_of(s, s.devices[i]) != d.id { continue }
+            let x = s.devices[i]
+            v.col_ix(i, ui.Box {}) { mut v =>
+                rule(mut v, "r1")
+                switch_row(mut v, s.live, "vol", .Speaker, .Muted, !x.mute, mute_msg(x, DEVICE), if x.mute { tr(l, "Volume (muted)") } else { tr(l, "Volume") }, "${x.vol}%", x.vol, DEVICE, x.id, A_VOL)
+                rule(mut v, "r2")
+                let (_, maker) = split_name(x.name)
+                line(mut v, "out", .Speaker, tr(l, "Sound output"), if x.on { fill(tr(l, "Playing here, through {}"), maker) } else { fill(tr(l, "Not in use, {}"), maker) }) { mut v =>
+                    playing(s, mut v, x)
+                    if !x.on { push(mut v, "play", tr(l, "Play sound here"), .Plain, .Hug, Msg.Set { kind: DEVICE, id: x.id, field: A_DEFAULT, value: 1 }) }
+                }
+            }
+        }
+        if d.hdr_ok { rule(mut v, "r2"); line(mut v, "hdr", .Hdr, "HDR", "") { mut v => toggle(mut v, "on", "HDR", d.hdr, dset(d.id, D_HDR, flag(!d.hdr))) } }
+    }
+    section(mut v, "s_picture", tr(l, "Picture"))
+    group(mut v, "picture") { mut v =>
+        line(mut v, "rot", .Rotate, tr(l, "Rotation"), "") { mut v => segments(mut v, "set", ["0°", "90°", "180°", "270°"], [0i32, 1i32, 2i32, 3i32], 54.0, d.rot, DISPLAY, d.id, D_ROT) }
+        rule(mut v, "r0")
+        slide_row(mut v, s.live, "warm", .Heat, tr(l, "Warmth"), "${d.warm}%", d.warm, c_warn(), DISPLAY, d.id, D_WARM)
+        rule(mut v, "r1")
+        slide_row(mut v, s.live, "gamma", .Wave, "Gamma", offset(d.gamma), d.gamma, c_fill(), DISPLAY, d.id, D_GAMMA)
+        rule(mut v, "r2")
+        slide_row(mut v, s.live, "soft", .Contrast, tr(l, "Image contrast"), offset(d.soft), d.soft, c_fill(), DISPLAY, d.id, D_SOFT)
+    }
+}
+
+fn displays_page(s: State, mut v: ui.View<Msg>) {
+    let l = s.prefs.lang
+    heading(mut v, tr(l, "Displays"))
+    if s.revert > 0 {
+        group(mut v, "confirm") { mut v =>
+            line(mut v, "line", .Refresh, tr(l, "Keep this display layout?"), fill(tr(l, "Going back in {} s."), "${s.revert}")) { mut v =>
+                push(mut v, "back", tr(l, "Go back"), .Plain, .Hug, dset(0u32, D_KEEP, 0))
+                push(mut v, "keep", tr(l, "Keep"), .Main, .Hug, dset(0u32, D_KEEP, 1))
+            }
+        }
+    }
+    if s.displays.len() == 0 { note(mut v, "none", tr(l, "Looking for displays...")); return }
+    let now = picked(s)
+    stage(s, mut v, now)
+    if on_count(s) > 1 { note(mut v, "drag", tr(l, "Drag a display to move it.")) }
+    let fresh = v.style(ui.Style { fade_enter: true, enter_dy: 6.0, transition: .Curve(ui.motion.SETTLE.enter) })
+    v.col("d${s.displays[now].id}", ui.Box { gap: 10.0, style: fresh }) { mut v => display_controls(s, mut v, s.displays[now]) }
+    if s.displays.len() > 1 || s.mirror {
+        section(mut v, "s_all", tr(l, "All displays"))
+        group(mut v, "together") { mut v =>
+            pref(mut v, "sync", .Sync, tr(l, "Same brightness everywhere"), tr(l, "Moving one brightness slider moves them all."), s.prefs.sync, 3)
+            rule(mut v, "r")
+            line(mut v, "mirror", .Copy, tr(l, "Mirror displays"), tr(l, "Shows the same picture on every screen.")) { mut v => toggle(mut v, "on", tr(l, "Mirror displays"), s.mirror, dset(0u32, D_MIRROR, flag(!s.mirror))) }
+        }
+    }
+    note(mut v, "hint", tr(l, "At 0% a screen is fully black. Ctrl+Alt+Page Up brings the picture back."))
+}
+
+fn mute_msg(x: Sound, kind: i32) -> Msg { Msg.Set { kind, id: x.id, field: A_MUTE, value: flag(!x.mute) } }
+
+/// An output's short name, or its hardware when another output has the same name.
+fn output_name(all: Vec<Sound>, x: Sound) -> str {
+    let (name, maker) = split_name(x.name)
+    let same: i32 = 0i32
+    for d in all { let (other, _) = split_name(d.name); if other == name { same += 1i32 } }
+    if same > 1i32 && maker != "" { maker } else { name }
+}
+
+/// "Playing on LG TV", or just "Playing" when that output is unknown.
+fn playing_on(s: State, x: Sound) -> str {
+    for d in s.devices { if x.at != 0 && d.tag == x.at { return fill(tr(s.prefs.lang, "Playing on {}"), output_name(s.devices, d)) } }
+    tr(s.prefs.lang, "Playing")
+}
+/// The bars and the word for an output that is playing now; nothing when it is silent.
+fn playing(s: State, mut v: ui.View<Msg>, x: Sound) {
+    if x.level <= 0 { return }
+    v.row("playing", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+        dance(mut v, "live", x.level, 16.0)
+        say(mut v, "word", tr(s.prefs.lang, "Playing"), 13.0, F_TEXT, c_accent_text())
+    }
+}
+
+/// One line of a sound list. A device can be clicked to use it; an app can be sent to an output.
+fn sound_row(s: State, mut v: ui.View<Msg>, x: Sound, kind: i32) {
+    let l = s.prefs.lang
+    let (raw, maker) = split_name(x.name)
+    let name = if raw == "System sounds" { tr(l, "System sounds") } else { raw }
+    let wide = page_w(mut v)
+    let slide = if wide < 640.0 { 120.0 } else if kind == APP { 130.0 } else { 200.0 }
+    let pick_w = if wide < 640.0 { 200.0 } else { 264.0 }
+    let left = wide - 8.0 - ROW_PAD - 28.0 - slide - 48.0 - 24.0 - (if kind == APP && x.out >= 0 { pick_w + 8.0 } else { 0.0 })
+    let live = x.level > 0
+    // An app's long name may take two lines; a device is a button and needs a fixed height.
+    let tall: ui.Sizing = if kind == APP { .Hug } else { .Fixed { pt: 44.0 } }
+    v.row("line", ui.Box { min_h: 56.0, gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, top: 6.0, right: ROW_PAD, bottom: 6.0 } }) { mut v =>
+        v.stack("who", ui.Box { w: .Fixed { pt: left }, h: tall }) { mut v =>
+            if kind != APP { press(mut v, fill(tr(l, "Use {}"), name), 8.0, c_well(), Msg.Set { kind, id: x.id, field: A_DEFAULT, value: 1 }) }
+            v.row("face", ui.Box { w: .Fill, h: if kind == APP { .Hug } else { .Fill }, align: .Center, gap: 14.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.decorative()
+                if live { dance(mut v, "live", x.level, 20.0) }
+                else { icon(mut v, "icon", if kind == DEVICE { output_icon(x.form) } else if kind == MIC { .Mic } else { .Apps }, 16.0, c_soft()) }
+                v.col("names", ui.Box { gap: 1.0 }) { mut v =>
+                    say(mut v, "name", name, 14.0, if live { F_SEMI } else { F_TEXT }, c_text())
+                    if kind == APP && live { say(mut v, "where", playing_on(s, x), 12.0, F_TEXT, c_accent_text()) }
+                    if kind == DEVICE && live { say(mut v, "where", tr(l, "Playing"), 12.0, F_TEXT, c_accent_text()) }
+                    else if maker != "" { say(mut v, "maker", maker, 12.0, F_TEXT, c_dim()) }
+                }
+            }
+        }
+        if kind == APP && x.out >= 0 {
+            let names: Vec<str> = [tr(l, "Default output")]
+            let values: Vec<i32> = [0i32]
+            let now = tr(l, "Default output")
+            let forms: Vec<i32> = [1i32]
+            for d in s.devices { if d.on { forms[0] = d.form } }
+            for d in s.devices {
+                forms.push(d.form)
+                let short = output_name(s.devices, d)
+                if d.tag == x.out { now = short.clone() }
+                names.push(short.clone())
+                values.push(d.tag)
+            }
+            picker(mut v, "out", fill(tr(l, "{} plays through"), name), now, pick_w, names, forms, values, x.out, s.open == A_OUT && s.open_id == x.id, APP, x.id, A_OUT)
+        }
+        flip_button(mut v, "mute", if x.mute { fill(tr(l, "Unmute {}"), name) } else { fill(tr(l, "Mute {}"), name) }, if kind == MIC { .Mic } else { .Speaker }, if kind == MIC { .NoMic } else { .Muted }, !x.mute, mute_msg(x, kind))
+        bar(mut v, s.live, "vol", fill(tr(l, "{} volume"), name), x.vol, slide, if x.mute { c_dim() } else { c_fill() }, kind, x.id, A_VOL)
+        value_text(mut v, "${x.vol}%")
+    }
+}
+
+/// Boost and equaliser of one app; its sliders show only while it is on.
+fn effect_rows(s: State, mut v: ui.View<Msg>, x: Sound) {
+    let l = s.prefs.lang
+    let (name, _) = split_name(x.name)
+    let about = if x.bad { tr(l, "Windows would not hand over this app's sound.") } else if x.fx { tr(l, "On. Plays a moment later than usual.") } else { "" }
+    line(mut v, "top", .Speaker, name, about) { mut v =>
+        toggle(mut v, "fx", fill(tr(l, "Boost and equaliser for {}"), name), x.fx, Msg.Set { kind: APP, id: x.id, field: A_FX, value: flag(!x.fx) })
+    }
+    if !x.fx { return }
+    slide_row(mut v, s.live, "boost", .Speaker, tr(l, "Boost"), "${100 + x.boost * 2}%", x.boost, c_accent(), APP, x.id, A_BOOST)
+    v.row("presets", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: ROW_PAD + 30.0, top: 6.0, right: ROW_PAD, bottom: 6.0 } }) { mut v =>
+        let names = ["Flat", "Bass", "Voice", "Bright"]
+        for i in 0..names.len() {
+            let n = i.to_i32()
+            push(mut v, "p${n}", tr(l, names[i]), if x.eq == preset(n) { .Main } else { .Plain }, .Hug, Msg.Set { kind: APP, id: x.id, field: A_PRESET, value: n })
+        }
+    }
+    let bands = ["60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz"]
+    for i in 0..bands.len() { slide_row(mut v, s.live, "eq${i}", .Sync, bands[i], decibels(x.eq[i]), x.eq[i], c_accent(), APP, x.id, A_EQ + i.to_i32()) }
+}
+
+fn sound_page(s: State, mut v: ui.View<Msg>) {
+    let l = s.prefs.lang
+    heading(mut v, tr(l, "Sound"))
+    let others: u64 = 0u64
+    for i in 0..s.devices.len() {
+        let owner = owner_of(s, s.devices[i])
+        if !s.devices[i].on { if owner == 0u32 { others += 1u64 }; continue }
+        let x = s.devices[i]
+        let (name, maker) = split_name(x.name)
+        if owner != 0u32 {
+            group(mut v, "now") { mut v => line(mut v, "top", output_icon(x.form), name, tr(l, "In use. Its volume is with the display.")) { mut v => playing(s, mut v, x); push(mut v, "show", tr(l, "Show display"), .Plain, .Hug, Msg.Pick { id: owner }) } }
+            continue
+        }
+        group(mut v, "now") { mut v =>
+            line(mut v, "top", output_icon(x.form), name, if maker == "" { tr(l, "In use") } else { fill(tr(l, "In use, {}"), maker) }) { mut v => playing(s, mut v, x) }
+            rule(mut v, "r")
+            switch_row(mut v, s.live, "vol", .Speaker, .Muted, !x.mute, mute_msg(x, DEVICE), if x.mute { tr(l, "Volume (muted)") } else { tr(l, "Volume") }, "${x.vol}%", x.vol, DEVICE, x.id, A_VOL)
+        }
+    }
+    section(mut v, "s_apps", tr(l, "Apps"))
+    group(mut v, "apps") { mut v =>
+        if s.apps.len() == 0 { line(mut v, "none", .Apps, tr(l, "No app is using sound right now"), "") { mut _v => } }
+        for i in 0..s.apps.len() { v.col("a${s.apps[i].id}", ui.Box {}) { mut v => if i > 0u64 { rule(mut v, "r") }; sound_row(s, mut v, s.apps[i], APP) } }
+    }
+    // System sounds have no program behind them to process; they cannot be sent elsewhere either.
+    let able: Vec<u64> = []
+    for i in 0..s.apps.len() { if s.apps[i].out >= 0 { able.push(i) } }
+    if able.len() > 0u64 {
+        section(mut v, "s_fx", tr(l, "Boost and equaliser"))
+        group(mut v, "effects") { mut v =>
+            for n in 0..able.len() { v.col("e${s.apps[able[n]].id}", ui.Box {}) { mut v => if n > 0u64 { rule(mut v, "r") }; effect_rows(s, mut v, s.apps[able[n]]) } }
+        }
+        note(mut v, "hint3", tr(l, "Turn it on for the apps you choose. AshlarDisplay has to stay open, and video may look slightly ahead of the sound."))
+    }
+    if s.mics.len() > 0u64 {
+        section(mut v, "s_mics", tr(l, "Microphones"))
+        group(mut v, "mics") { mut v =>
+            for i in 0..s.mics.len() {
+                if !s.mics[i].on { continue }
+                let x = s.mics[i]
+                let (name, maker) = split_name(x.name)
+                line(mut v, "top", .Mic, name, if maker == "" { tr(l, "In use") } else { fill(tr(l, "In use, {}"), maker) }) { mut _v => }
+                rule(mut v, "r0")
+                switch_row(mut v, s.live, "vol", .Mic, .NoMic, !x.mute, mute_msg(x, MIC), if x.mute { tr(l, "Input (muted)") } else { tr(l, "Input level") }, "${x.vol}%", x.vol, MIC, x.id, A_VOL)
+            }
+            for i in 0..s.mics.len() {
+                if s.mics[i].on { continue }
+                v.col_ix(i, ui.Box {}) { mut v => rule(mut v, "r"); sound_row(s, mut v, s.mics[i], MIC) }
+            }
+        }
+    }
+    if others > 0u64 {
+        section(mut v, "s_devices", tr(l, "Other outputs"))
+        group(mut v, "devices") { mut v =>
+            let first = true
+            for i in 0..s.devices.len() {
+                if s.devices[i].on || owner_of(s, s.devices[i]) != 0u32 { continue }
+                if !first { v.col_at("rule", i, ui.Box {}) { mut v => rule(mut v, "r") } }
+                first = false
+                v.col_ix(i, ui.Box {}) { mut v => sound_row(s, mut v, s.devices[i], DEVICE) }
+            }
+        }
+        note(mut v, "hint", tr(l, "Click an output to switch to it. Screens with sound have it on the Displays page."))
+    }
+    if s.apps.len() > 0u64 { note(mut v, "hint2", tr(l, "Windows remembers an app's output. Some apps switch only after they restart.")) }
+    // Room for a list opened near the end of the page.
+    if s.open == A_OUT { v.spacer("room", .Fill, .Fixed { pt: 290.0 }) }
+}
+
+fn plugin_icon(n: i32) -> Ico {
+    match n { 1 => .Tv, 2 => .Speaker, 3 => .Muted, 4 => .Monitor, 5 => .Link, 6 => .Power, 7 => .Bulb, 8 => .Sync, 9 => .Paint, _ => .Plug }
+}
+fn plugin_state(n: i32) -> str {
+    match n { 0 => "Off", 1 => "On", 2 => "This plugin could not start.", 3 => "Made for another version of AshlarDisplay.", 4 => "Turning off...", _ => "Turns off fully after AshlarDisplay restarts." }
+}
+fn tone_of(n: i32) -> ui.Color { match n { 1 => c_good(), 2 => c_warn(), 3 => c_bad(), _ => c_soft() } }
+/// Item flags: 1 main, 2 danger, 4 faded, 8 also in the tray, 16 beside the name in the tray.
+fn has(flags: i32, bit: i32) -> bool { flags / bit % 2 == 1 }
+fn under(mut v: ui.View<Msg>, key: str, text: str) {
+    v.row(key, ui.Box { pad: ui.Insets { left: ROW_PAD + 34.0, top: 0.0, right: ROW_PAD, bottom: 12.0 } }) { mut v => say(mut v, "text", text, 12.5, F_TEXT, c_bad()) }
+}
+
+/// One control at the end of a plugin's line.
+fn plugin_end(s: State, mut v: ui.View<Msg>, id: u32, x: Item, options: Vec<Item>) {
+    let l = s.prefs.lang
+    let field = PL_ITEM + x.id
+    if x.kind == IT_PILL { pill(mut v, "pill", x.label, tone_of(x.value)) }
+    if x.kind == IT_BUTTON { push(mut v, "b${x.id}_${x.value}", x.label, if has(x.flags, 1) { .Main } else if has(x.flags, 2) { .Danger } else { .Plain }, .Hug, Msg.Set { kind: PLUGIN, id, field, value: x.value }) }
+    if x.kind == IT_SWITCH { toggle(mut v, "t${x.id}", x.label, x.value == 1, Msg.Set { kind: PLUGIN, id, field, value: flag(x.value != 1) }) }
+    if x.kind == IT_COLOR { swatch(mut v, "c${x.value}", x.label, x.value, has(x.flags, 1), Msg.Set { kind: PLUGIN, id, field, value: x.value }) }
+    if x.kind == IT_SELECT {
+        let names: Vec<str> = []
+        let values: Vec<i32> = []
+        let now = x.label.clone()
+        for o in options { names.push(o.label.clone()); values.push(o.value); if o.value == x.value { now = o.label.clone() } }
+        picker(mut v, "s${x.id}", x.label, now, 264.0, names, [], values, x.value, s.open == field && s.open_id == id, PLUGIN, id, field)
+    }
+    if x.kind == IT_FIELD {
+        let mine = s.typed_item == x.id && s.typed_id == id
+        let st = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(14.0, F_TEXT), radius: 8.0, bg: .Some(c_well()), color: .Some(c_text()) })
+        let item = x.id
+        v.field("f${x.id}", tr(l, "Text"), if mine { s.typed.clone() } else { x.label.clone() }, ui.FieldSpec { w: .Fixed { pt: 150.0 }, style: st }) { move text => Msg.Type { id, item, text: move text } }
+        push(mut v, "save${x.id}", tr(l, "Save"), .Plain, .Hug, Msg.Save { id, item })
+    }
+}
+
+/// The card made of items `from` up to `end`.
+fn plugin_card(s: State, mut v: ui.View<Msg>, p: Plugin, n: i32, from: u64, end: u64) {
+    if from == end { return }
+    group(mut v, "card${n}") { mut v =>
+        for i in from..end {
+            let x = p.items[i]
+            if x.kind == IT_NOTE { under(mut v, "note${i - from}", x.label) }
+            if x.kind == IT_SLIDER {
+                if i > from { rule(mut v, "r${i - from}") }
+                let (faded, sign, field) = (has(x.flags, 4), plugin_icon(x.icon), PL_ITEM + x.id)
+                if x.partner == 0 { slide_row(mut v, s.live, "s${x.id}", sign, x.label, "${x.value}%", x.value, if faded { c_dim() } else { c_fill() }, PLUGIN, p.id, field) }
+                else { switch_row(mut v, s.live, "s${x.id}", sign, plugin_icon(x.icon), !faded, Msg.Set { kind: PLUGIN, id: p.id, field: PL_ITEM + x.partner, value: flag(!faded) }, x.label, "${x.value}%", x.value, PLUGIN, p.id, field) }
+            }
+            if x.kind == IT_LINE {
+                if i > from { rule(mut v, "r${i - from}") }
+                let stop = i + 1u64
+                while stop < end && p.items[stop].kind >= IT_PILL { stop += 1u64 }
+                line(mut v, "l${i - from}", plugin_icon(x.icon), x.label, x.about) { mut v =>
+                    for k in i + 1u64..stop {
+                        let options: Vec<Item> = []
+                        let o = k + 1u64
+                        while o < stop && p.items[o].kind == IT_OPTION { options.push(p.items[o].clone()); o += 1u64 }
+                        plugin_end(s, mut v, p.id, p.items[k], options)
+                    }
+                }
+                for k in i + 1u64..stop { if p.items[k].kind == IT_FIELD && s.refused && s.typed_item == p.items[k].id && s.typed_id == p.id { under(mut v, "bad${k - from}", p.items[k].about) } }
+            }
+        }
+    }
+}
+
+fn plugin_page(s: State, mut v: ui.View<Msg>) {
+    for p in s.plugins {
+        if p.id != s.plugin { continue }
+        heading(mut v, tr(s.prefs.lang, p.name))
+        let n: i32 = 0i32
+        let at: u64 = 0u64
+        while at < p.items.len() {
+            let from = at
+            if p.items[at].kind == IT_GROUP {
+                if p.items[at].label != "" { section(mut v, "title${n}", p.items[at].label) }
+                from += 1u64
+                at += 1u64
+            }
+            while at < p.items.len() && p.items[at].kind != IT_GROUP { at += 1u64 }
+            plugin_card(s, mut v, p, n, from, at)
+            n += 1i32
+        }
+        if s.open >= PL_ITEM { v.spacer("room", .Fill, .Fixed { pt: 200.0 }) }
+    }
+}
+
+fn pref(mut v: ui.View<Msg>, key: str, what: Ico, label: str, about: str, on: bool, field: i32) {
+    line(mut v, key, what, label, about) { mut v => toggle(mut v, "on", label, on, Msg.Set { kind: PREF, id: 0u32, field, value: flag(!on) }) }
+}
+
+fn settings_page(s: State, mut v: ui.View<Msg>) {
+    let l = s.prefs.lang
+    heading(mut v, tr(l, "Settings"))
+    section(mut v, "s_run", tr(l, "General"))
+    group(mut v, "prefs") { mut v =>
+        pref(mut v, "auto", .Power, tr(l, "Start with Windows"), tr(l, "Opens when you sign in."), s.prefs.autostart, 2)
+        rule(mut v, "r1")
+        pref(mut v, "keys", .Keys, tr(l, "Global shortcuts"), tr(l, "Ctrl+Alt+Page Up and Page Down change brightness. Ctrl+Alt+M mutes sound."), s.prefs.hotkeys, 1)
+        rule(mut v, "r2")
+        line(mut v, "lang", .Text, tr(l, "Language"), "") { mut v =>
+            picker(mut v, "set", tr(l, "Language"), [tr(l, "Follow Windows"), "English", "繁體中文", "简体中文"][s.prefs.lang_pick.to_u64()], 200.0, [tr(l, "Follow Windows"), "English", "繁體中文", "简体中文"], [], [0i32, 1i32, 2i32, 3i32], s.prefs.lang_pick, s.open == P_LANG && s.open_id == 0u32, PREF, 0u32, P_LANG)
+        }
+        rule(mut v, "r3")
+        line(mut v, "tray", .Tray, tr(l, "Keep running in the tray"), tr(l, "Hides this window. Double-click the tray icon to bring it back.")) { mut v => push(mut v, "hide", tr(l, "Hide now"), .Plain, .Hug, Msg.Hide) }
+    }
+    section(mut v, "s_plugins", tr(l, "Plugins"))
+    group(mut v, "plugins") { mut v =>
+        for i in 0..s.plugins.len() {
+            let p = s.plugins[i]
+            v.col("p${p.id}", ui.Box {}) { mut v =>
+                line(mut v, "line", plugin_icon(p.icon), tr(l, p.name), tr(l, plugin_state(p.state))) { mut v =>
+                    if p.state < 4 { toggle(mut v, "on", tr(l, p.name), p.state != 0, Msg.Set { kind: PLUGIN, id: p.id, field: PL_ENABLE, value: flag(p.state == 0) }) }
+                }
+                rule(mut v, "r")
+            }
+        }
+        line(mut v, "folder", .Plug, tr(l, "Plugin folder"), tr(l, "A plugin can do anything this app can. Add only ones you trust.")) { mut v =>
+            push(mut v, "scan", tr(l, "Look again"), .Plain, .Hug, Msg.Set { kind: PLUGIN, id: 0u32, field: PL_SCAN, value: 1 })
+            push(mut v, "open", tr(l, "Open folder"), .Plain, .Hug, Msg.Set { kind: PLUGIN, id: 0u32, field: PL_FOLDER, value: 1 })
+        }
+    }
+}
+
+fn nav(mut v: ui.View<Msg>, key: str, label: str, what: Ico, on: bool, move msg: Msg) {
+    let t = ease(mut v, "nav_${key}", on, ui.motion.SNAP)
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(mix(ui.Color.clear(), c_well(), t)) })
+    v.stack(key, ui.Box { h: .Fixed { pt: 38.0 }, style: st }) { mut v =>
+        press(mut v, label, 8.0, c_card(), move msg)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            v.decorative()
+            icon(mut v, "icon", what, 16.0, mix(c_soft(), c_text(), t))
+            say(mut v, "label", label, 14.0, F_TEXT, mix(c_soft(), c_text(), t))
+        }
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let l = s.prefs.lang
+    let root = v.style(ui.Style { bg: .Some(if s.prefs.mica { ui.Color.clear() } else { c_solid() }) })
+    let page = v.style(ui.Style { pad: ui.Insets { left: 20.0, top: 14.0, right: 36.0, bottom: 28.0 } })
+    v.stack("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("root", ui.Box { h: .Fill, style: root }) { mut v =>
+            v.col("side", ui.Box { w: .Fixed { pt: SIDE_W }, h: .Fill, gap: 4.0, pad: ui.Insets.all(12.0) }) { mut v =>
+                nav(mut v, "displays", tr(l, "Displays"), .Monitor, s.page == Page.Displays, Msg.Go { page: .Displays })
+                nav(mut v, "sound", tr(l, "Sound"), .Speaker, s.page == Page.Sound, Msg.Go { page: .Sound })
+                for p in s.plugins { if p.state == PLUG_ON { nav(mut v, "p${p.id}", tr(l, p.name), plugin_icon(p.icon), s.page == Page.Plugin && s.plugin == p.id, Msg.GoPlugin { id: p.id }) } }
+                v.spacer("gap", .Fill, .Fill)
+                nav(mut v, "settings", tr(l, "Settings"), .Gear, s.page == Page.Settings, Msg.Go { page: .Settings })
+            }
+            let come = v.style(ui.Style { fade_enter: true, enter_dy: 12.0, transition: .Curve(ui.motion.SETTLE.enter) })
+            let name = match s.page { .Displays => "p_displays", .Sound => "p_sound", .Plugin => "p_plugin${s.plugin}", .Settings => "p_settings" }
+            v.scroll(name, ui.Box { h: .Fill, style: come }) { mut v =>
+                v.col("body", ui.Box { gap: 10.0, style: page }) { mut v =>
+                    match s.page {
+                        .Displays => displays_page(s, mut v)
+                        .Sound => sound_page(s, mut v)
+                        .Plugin => plugin_page(s, mut v)
+                        .Settings => settings_page(s, mut v)
+                    }
+                }
+            }
+        }
+        // A click anywhere else, or Esc, closes an open list.
+        if s.open != 0 {
+            v.key(.Escape, ui.Mods {}, Msg.Open { id: s.open_id, field: s.open })
+            press(mut v, tr(l, "Close the list"), 0.0, ui.Color.clear(), Msg.Open { id: s.open_id, field: s.open })
+        }
+    }
+}
