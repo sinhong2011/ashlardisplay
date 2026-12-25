@@ -8,4 +8,5 @@
 *.obj
 /ashlardisplay
 dist/
+dist-arm64/
 .update/
