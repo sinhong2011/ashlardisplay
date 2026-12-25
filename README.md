@@ -51,7 +51,7 @@ Shortcuts can be turned on in Settings: `Ctrl`+`Alt`+`Page Up` or `Page Down` ch
 | **LG TV** | Power, volume, sound output, input, apps, remote buttons and screen off. Can turn the TV on and off with the PC | An LG webOS TV on your home network |
 | **RAM lights** | On and off, brightness and colour | [OpenRGB](https://openrgb.org/) with its SDK server running |
 
-Turn plugins on or off in Settings, or delete a plugin's DLL to leave it out entirely.
+Install them from Settings with one click, and turn them on or off there. To remove one, turn it off and delete its DLL from the `plugins` folder.
 
 ### Languages
 
@@ -63,21 +63,21 @@ English, 繁體中文 and 简体中文. The app follows Windows unless you choos
 
 You need 64-bit Windows 11. Windows 10 has not been tested.
 
-1. Download `AshlarDisplay-<version>-windows-x64.zip` from [Releases](../../releases/latest).
-2. Unzip it anywhere and open `ashlardisplay.exe`. There is no installer. Keep the `plugins` folder beside it.
+1. Download `ashlardisplay.exe` from [Releases](../../releases/latest).
+2. Put it in a folder of its own and open it. There is no installer. Plugins you add go into a `plugins` folder beside it.
 3. The program is not code-signed, so Windows SmartScreen may warn the first time. To check the download, compare its hash with `SHA256SUMS.txt` from the same release:
 
    ```powershell
-   Get-FileHash AshlarDisplay-*-windows-x64.zip
+   Get-FileHash ashlardisplay.exe
    ```
 
-**To update,** quit from the tray, then replace the folder.
+**To update,** open Settings and choose *Check now*. The app downloads the new version, checks it, restarts, and goes back to the old one if the new one does not start.
 
 **To remove,** turn off *Start with Windows* in Settings, quit, then delete the folder and `%LOCALAPPDATA%\AshlarDisplay`.
 
 ## Privacy
 
-The app has no account, telemetry or update check. Only the plugins use the network: LG TV talks to the TV on your home network, and RAM lights talks to OpenRGB on this PC. Settings stay in `%LOCALAPPDATA%\AshlarDisplay\settings.ini`, with the TV's pairing key encrypted for your Windows user.
+The app has no account and no telemetry. It contacts GitHub only when you check for updates, install one or install a plugin, or once a day if you turn on *Check every day*, which is off at first. The plugins use the network too: LG TV talks to the TV on your home network, and RAM lights talks to OpenRGB on this PC. Settings stay in `%LOCALAPPDATA%\AshlarDisplay\settings.ini`, with the TV's pairing key encrypted for your Windows user.
 
 ## Things to know
 
@@ -106,7 +106,7 @@ plugins\lgtv\build.cmd
 plugins\ram\build.cmd
 ```
 
-`tools\package.ps1` builds everything and packs the release zip. [CONTRIBUTING.md](CONTRIBUTING.md) covers branches, automatic builds and releases.
+`tools\package.ps1` builds everything and puts the files of a release into `dist\`. [CONTRIBUTING.md](CONTRIBUTING.md) covers branches, automatic builds and releases.
 
 ### Where things are
 
@@ -120,6 +120,7 @@ plugins\ram\build.cmd
 | `native/display.c` | Modes, HDR, SDR brightness, DDC/CI brightness and contrast |
 | `native/audio.c` | Outputs, microphones, app volumes and app outputs (Core Audio) |
 | `native/picture.c` | The icons of the apps in the mixer |
+| `native/update.c` | Updates and plugin downloads from GitHub Releases |
 | `native/plugin.c` | Finds, loads and unloads plugins |
 | `native/ash_plugin.h` | The interface a plugin implements |
 | `plugins/lgtv/` | The LG TV plugin: webOS discovery, pairing, control and Wake-on-LAN |

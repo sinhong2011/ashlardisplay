@@ -46,5 +46,5 @@ jobs:
           (cd dist && sha256sum --check SHA256SUMS.txt)
           extra=()
           case "$GITHUB_REF_NAME" in *-rc.*) extra=(--prerelease --latest=false) ;; esac
-          gh release create "$GITHUB_REF_NAME" dist/*.zip dist/SHA256SUMS.txt \
+          gh release create "$GITHUB_REF_NAME" dist/ashlardisplay.exe dist/*.dll dist/LICENSES.txt dist/SHA256SUMS.txt \
             --verify-tag --title "AshlarDisplay ${GITHUB_REF_NAME#v}" --notes-file dist/notes.md "${extra[@]}"

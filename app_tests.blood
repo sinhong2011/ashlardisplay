@@ -411,3 +411,42 @@ test "an app shows its own icon, and a sign when it has none" {
     let r = w.rect_of(ui.key("window").child("root").child("p_sound").child("body").child("apps").child("a3").child("line").child("who").child("face").child("icon")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     assert r.w == 20.0 && r.h == 20.0
 }
+
+test "an update is offered, asked for and shown while it loads" {
+    let s = sample()
+    s.page = .Settings
+    s.prefs.version = "0.2.0"
+    let side = ui.key("window").child("root").child("side")
+    let row = ui.key("window").child("root").child("p_settings").child("body").child("updates").child("update")
+    let w = ui.Scene.open<Msg>(1024, 980.0, 1400.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.rect_of(side.child("newer")) == .None
+    w.input_with(mut s, .Activate { id: row.child("check") }, draw, on_test)
+    assert s.prefs.update == UP_CHECK
+    s.prefs.update = UP_FOUND
+    s.prefs.newer = "0.3.0"
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.rect_of(side.child("newer")) != .None
+    assert w.rect_of(row.child("news")) != .None
+    assert w.rect_of(row.child("get")) != .None
+    w.input_with(mut s, .Activate { id: row.child("get") }, draw, on_test)
+    assert s.prefs.update == UP_LOAD
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.rect_of(row.child("get")) == .None
+}
+
+test "a plugin that is not installed can be installed, and tried again" {
+    let s = sample()
+    s.page = .Settings
+    s.offers.push(Offer { id: 1u32, name: "LG TV" })
+    s.offers.push(Offer { id: 2u32, name: "RAM lights", state: UP_OFFLINE })
+    let all = ui.key("window").child("root").child("p_settings").child("body").child("plugins")
+    let w = ui.Scene.open<Msg>(1024, 980.0, 1400.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.rect_of(all.child("o1").child("line").child("get")) != .None
+    w.input_with(mut s, .Activate { id: all.child("o2").child("line").child("get") }, draw, on_test)
+    assert s.offers[1].state == UP_LOAD && s.offers[0].state == 0
+}

@@ -22,6 +22,7 @@ const DEVICE: i32 = 1
 const APP: i32 = 2
 const PLUGIN: i32 = 3
 const PREF: i32 = 4
+const SHOP: i32 = 5
 const MIC: i32 = 6
 
 const D_HZ: i32 = 2
@@ -55,6 +56,17 @@ const A_FORM: i32 = 14
 const A_LEVEL: i32 = 15
 const A_ON: i32 = 16
 const P_LANG: i32 = 6
+const P_UPDATE_AUTO: i32 = 8
+const P_UPDATE: i32 = 9
+const P_UPDATE_PCT: i32 = 10
+// How a download goes, and what to ask of the updater.
+const UP_CHECK: i32 = 1
+const UP_FOUND: i32 = 3
+const UP_LOAD: i32 = 4
+const UP_OFFLINE: i32 = 6
+const DO_CHECK: i32 = 1
+const DO_INSTALL: i32 = 2
+const DO_PAGE: i32 = 3
 const PIC_PX: u64 = 48
 // Plugin fields: an item is set at PL_ITEM plus its id.
 const PL_ENABLE: i32 = 3
@@ -110,7 +122,10 @@ struct Item { kind: i32, id: i32 = 0, icon: i32 = 0, value: i32 = 0, flags: i32 
 /// State: 0 off, 1 on, 2 would not start, 3 made for another version, 4 changing, 5 off after a restart.
 struct Plugin { id: u32, name: str, state: i32 = 0, icon: i32 = 0, items: Vec<Item> = [] }
 
-struct Prefs { hotkeys: bool = false, autostart: bool = false, sync: bool = false, mica: bool = false, lang_pick: i32 = 0, lang: i32 = 0 }
+/// A published plugin that is not installed, and how its download goes.
+struct Offer { id: u32, name: str, state: i32 = 0 }
+
+struct Prefs { hotkeys: bool = false, autostart: bool = false, sync: bool = false, mica: bool = false, lang_pick: i32 = 0, lang: i32 = 0, update: i32 = 0, update_pct: i32 = 0, update_auto: bool = false, version: str = "", newer: str = "" }
 
 fn read_text(kind: i32, id: u32, field: i32) -> str needs { Native } {
     let out: Vec<u8> = []
@@ -225,6 +240,16 @@ fn read_plugins() -> Vec<Plugin> needs { Native } {
     all
 }
 
+fn read_offers() -> Vec<Offer> needs { Native } {
+    let all: Vec<Offer> = []
+    for i in 0..Native.count(SHOP) {
+        let id = Native.id(SHOP, i)
+        if Native.get(SHOP, id, 1) == 1 { continue }
+        all.push(Offer { id, name: read_text(SHOP, id, 0), state: Native.get(SHOP, id, 0) })
+    }
+    all
+}
+
 fn read_prefs() -> Prefs needs { Native } {
     Prefs {
         hotkeys: Native.get(PREF, 0u32, 1) == 1
@@ -233,5 +258,10 @@ fn read_prefs() -> Prefs needs { Native } {
         mica: Native.get(PREF, 0u32, 4) == 1
         lang_pick: Native.get(PREF, 0u32, P_LANG)
         lang: Native.get(PREF, 0u32, P_LANG + 1)
+        update: Native.get(PREF, 0u32, P_UPDATE)
+        update_pct: Native.get(PREF, 0u32, P_UPDATE_PCT)
+        update_auto: Native.get(PREF, 0u32, P_UPDATE_AUTO) == 1
+        version: read_text(PREF, 0u32, 0)
+        newer: read_text(PREF, 0u32, P_UPDATE)
     }
 }
