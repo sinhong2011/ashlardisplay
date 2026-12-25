@@ -59,11 +59,20 @@ jobs:
         with:
           name: AshlarDisplay
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: AshlarDisplay-arm64
+          path: dist-arm64
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          (cd dist && sha256sum --check SHA256SUMS.txt)
+          (cd dist-arm64 && sha256sum --check SHA256SUMS.txt)
+          test -f dist-arm64/AshlarDisplay-"${GITHUB_REF_NAME#v}"-win-arm64.exe
+          cp dist-arm64/AshlarDisplay-*-win-arm64.exe dist-arm64/*.arm64.dll dist/
+          (cd dist && find . -maxdepth 1 -type f ! -name SHA256SUMS.txt ! -name notes.md -printf '%P\n' | sort | xargs sha256sum > SHA256SUMS.txt)
           (cd dist && sha256sum --check SHA256SUMS.txt)
           bash tools/release-page.sh "$GITHUB_REF_NAME" dist/notes.md > page.md
           extra=()
@@ -168,6 +177,6 @@ jobs:
         uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
         with:
           identifier: sinhong2011.AshlarDisplay
-          installers-regex: '^AshlarDisplay-.*-win-x64\.exe$'
+          installers-regex: '^AshlarDisplay-.*-win-(x64|arm64)\.exe$'
           release-tag: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           token: ${{ secrets.PACKAGING_TOKEN }}

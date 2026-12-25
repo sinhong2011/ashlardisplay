@@ -8,6 +8,7 @@
 #include <windows.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include "ash_plugin.h"
 
 enum { K_DISPLAY = 0, K_DEVICE = 1, K_APP = 2, K_PLUGIN = 3, K_PREF = 4, K_SHOP = 5, K_MIC = 6, K_SCENE = 7 };

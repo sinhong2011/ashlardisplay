@@ -85,7 +85,7 @@ English, 繁體中文 and 简体中文. The app follows Windows unless you choos
 
 ## Install
 
-You need 64-bit Windows 11. Windows 10 has not been tested.
+You need 64-bit Windows 11, including Windows on ARM. Windows 10 has not been tested.
 
 **winget**
 
@@ -102,12 +102,12 @@ scoop install ashlardisplay
 
 **Or download the file**
 
-1. Download `ashlardisplay.exe` from [Releases](https://github.com/sinhong2011/ashlardisplay/releases/latest).
-2. Put it in a folder of its own and open it. There is no installer. Plugins you add go into a `plugins` folder beside it.
+1. From [Releases](https://github.com/sinhong2011/ashlardisplay/releases/latest), download `AshlarDisplay-<version>-win-x64.exe` on 64-bit Intel or AMD, or `AshlarDisplay-<version>-win-arm64.exe` on Windows on ARM. `ashlardisplay.exe` is the same x64 program.
+2. Put it in a folder of its own and open it. There is no installer. Plugins you add go into a `plugins` folder beside it. On ARM, Settings installs the ARM64 plugins from that release.
 3. The program is not code-signed, so Windows SmartScreen may warn the first time. To check the download, compare its hash with `SHA256SUMS.txt` from the same release:
 
    ```powershell
-   Get-FileHash ashlardisplay.exe
+   Get-FileHash .\AshlarDisplay-*-win-*.exe
    ```
 
 Scoop keeps installed plugins when it updates the app. After a winget upgrade, install a missing plugin again from Settings.
@@ -138,7 +138,7 @@ The app has no account and no telemetry. It contacts GitHub only when you check 
 
 ## Build it yourself
 
-You need [Blood](https://blood-lang.org/) 0.0.22, Clang, and the Visual Studio C++ tools with a Windows SDK. Use a Developer prompt, or set their paths in the `INCLUDE` and `LIB` user environment variables.
+You need [Blood](https://blood-lang.org/) 0.0.22, Clang, and the Visual Studio C++ tools with a Windows SDK. Use a Developer prompt, or set their paths in the `INCLUDE` and `LIB` user environment variables. An ARM64 build also needs the Visual Studio ARM64 C++ tools.
 
 ```powershell
 git clone https://github.com/sinhong2011/ashlardisplay.git
@@ -152,7 +152,7 @@ plugins\ram\build.cmd
 
 The default clone is `develop`. Released versions are on `main` and in [Releases](https://github.com/sinhong2011/ashlardisplay/releases).
 
-`tools\package.ps1` builds everything and puts the files of a release into `dist\`. Close AshlarDisplay first: a running copy locks `ashlardisplay.exe`.
+`tools\package.ps1` builds everything and puts the files of a release into `dist\`. `tools\package.ps1 -Arch arm64` does the same for ARM64 into `dist-arm64\`. Close AshlarDisplay first: a running copy locks `ashlardisplay.exe`.
 
 ### Where things are
 

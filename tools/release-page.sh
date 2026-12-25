@@ -7,6 +7,7 @@ NOTES=${2:?usage: release-page.sh <tag> <notes.md>}
 REPO=${GH_REPO:-sinhong2011/ashlardisplay}
 VER=${TAG#v}
 EXE=AshlarDisplay-$VER-win-x64.exe
+ARM=AshlarDisplay-$VER-win-arm64.exe
 BASE=https://github.com/$REPO/releases/download/$TAG
 
 sed 's/^### /## /' "$NOTES"
@@ -20,8 +21,8 @@ cat <<EOF
 
 ---
 
-**Install:** \`winget install sinhong2011.AshlarDisplay\`, or \`scoop bucket add sinhong2011 https://github.com/sinhong2011/scoop-bucket\` then \`scoop install ashlardisplay\`. You can also download [$EXE]($BASE/$EXE), put it in a folder of its own and open it. There is no installer.
+**Install:** \`winget install sinhong2011.AshlarDisplay\`, or \`scoop bucket add sinhong2011 https://github.com/sinhong2011/scoop-bucket\` then \`scoop install ashlardisplay\`. You can also download [$EXE]($BASE/$EXE) on 64-bit Intel or AMD, or [$ARM]($BASE/$ARM) on Windows on ARM, put it in a folder of its own and open it. There is no installer.
 **Update:** \`winget upgrade sinhong2011.AshlarDisplay\`, \`scoop update ashlardisplay\`, or Settings › Updates › Check now. Installed plugins update with the app.
 **Plugins:** Settings › Plugins › Install. LG TV and RAM lights come from this release; there is no need to download them by hand.
-Requires 64-bit Windows 11. The program is not code-signed, so SmartScreen may warn the first time. Checksums are in [SHA256SUMS.txt]($BASE/SHA256SUMS.txt).
+Requires 64-bit Windows 11, including Windows on ARM. The program is not code-signed, so SmartScreen may warn the first time. Checksums are in [SHA256SUMS.txt]($BASE/SHA256SUMS.txt).
 EOF

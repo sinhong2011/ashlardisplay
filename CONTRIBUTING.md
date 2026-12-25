@@ -16,7 +16,7 @@ Merge with `--no-ff`, so each change stays visible as one unit.
 
 ## Checks
 
-Every pull request, and every push to `main` or `develop`, runs `blood check`, the tests, a check of the Scoop and winget manifests, and a build of the app on GitHub (`.github/workflows/ci.yml`). The finished files are attached to the run for 14 days.
+Every pull request, and every push to `main` or `develop`, runs `blood check`, the tests, a check of the Scoop and winget manifests, and a build of the x64 app on GitHub (`.github/workflows/ci.yml`). A second job cross-compiles the ARM64 app and plugins. The finished files are attached to the run for 14 days.
 
 The compiler version is pinned in `tools/setup-ci.ps1`. When you move to a newer Blood, change the version and checksum there and update `package.lock` in the same commit.
 
@@ -31,13 +31,13 @@ Versions follow [Semantic Versioning](https://semver.org/). `package.blood` hold
 5. Push the tag.
 6. A stable tag then stamps the Scoop and winget manifests from the published checksums. If the repository secret `PACKAGING_TOKEN` is set, it pushes `bucket/ashlardisplay.json` to [sinhong2011/scoop-bucket](https://github.com/sinhong2011/scoop-bucket) and opens the next [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) pull request. The token is a classic personal access token with the `public_repo` and `workflow` scopes. Without it, run `powershell -ExecutionPolicy Bypass -File tools\update-packages.ps1 0.2.0` and publish those files by hand. The first winget version has to be submitted by hand.
 
-The tag starts `.github/workflows/release.yml`. It stops if the tag is not on `main`, or does not match `package.blood` and `CHANGELOG.md`. Otherwise it checks, tests, builds and publishes `AshlarDisplay-<version>-win-x64.exe`, `ashlardisplay.exe`, the plugins, the change logs, the licences and `SHA256SUMS.txt`. The updater in 0.4.0 looks for `ashlardisplay.exe`; later versions accept either name. A re-run replaces the files of a release that is already public. A `v*` tag cannot move, so if the packages job fails after the release is public, run the Release workflow by hand and give it that tag.
+The tag starts `.github/workflows/release.yml`. It stops if the tag is not on `main`, or does not match `package.blood` and `CHANGELOG.md`. Otherwise it checks, tests, builds and publishes `AshlarDisplay-<version>-win-x64.exe`, `AshlarDisplay-<version>-win-arm64.exe`, `ashlardisplay.exe`, the plugins, the change logs, the licences and `SHA256SUMS.txt`. ARM64 plugins are named `LG.TV.arm64.dll` and `RAM.lights.arm64.dll`. The updater in 0.4.0 looks for `ashlardisplay.exe`; later x64 versions accept either name, and the ARM64 program takes the ARM64 file. A re-run replaces the files of a release that is already public. A `v*` tag cannot move, so if the packages job fails after the release is public, run the Release workflow by hand and give it that tag.
 
 A hotfix goes the same way from `hotfix/0.2.1`, started from `main`.
 
 The program is not code-signed, so Windows SmartScreen may warn the first time a download is opened.
 
-To make the same files yourself, close AshlarDisplay and run `powershell -ExecutionPolicy Bypass -File tools\package.ps1`. They land in `dist\`.
+To make the same files yourself, close AshlarDisplay and run `powershell -ExecutionPolicy Bypass -File tools\package.ps1`. They land in `dist\`. `tools\package.ps1 -Arch arm64` writes the ARM64 files to `dist-arm64\`.
 
 ## Release notes
 
