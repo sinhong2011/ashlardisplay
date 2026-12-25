@@ -38,6 +38,15 @@ function Assert-Pe([string]$path, [uint16]$want) {
 $triple = if ($Arch -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
 $machine = if ($Arch -eq 'arm64') { [uint16]0xAA64 } else { [uint16]0x8664 }
 $built = if ($Arch -eq 'arm64') { 'ashlardisplay-arm64.exe' } else { 'ashlardisplay.exe' }
+if ($Arch -eq 'arm64' -and -not ($env:BLOOD_CC -and (Test-Path $env:BLOOD_CC) -and $env:ASHLAR_REAL_CLANG)) {
+    $clang = Get-Command clang.exe -ErrorAction SilentlyContinue
+    if (-not $clang) { throw 'clang.exe was not found.' }
+    $wrap = Join-Path $env:TEMP 'ashlar-blood-cc.exe'
+    & $clang.Source --target=x86_64-pc-windows-msvc "$PSScriptRoot\blood-cc.c" -fuse-ld=lld -o $wrap
+    if ($LASTEXITCODE -ne 0) { throw 'Could not build the ARM64 clang wrapper.' }
+    $env:ASHLAR_REAL_CLANG = $clang.Source
+    $env:BLOOD_CC = $wrap
+}
 if ($Arch -eq 'arm64' -and $env:LIB -notmatch '(?i)[\\/]arm64([\\/]|$)') {
     $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
     if (-not $vs) { throw 'Visual Studio C++ ARM64 tools were not found.' }
@@ -47,15 +56,6 @@ if ($Arch -eq 'arm64' -and $env:LIB -notmatch '(?i)[\\/]arm64([\\/]|$)') {
         if (-not $line) { throw "$name was not set by Visual Studio." }
         Set-Item -Path "Env:$name" -Value $line.Substring($name.Length + 1)
     }
-}
-if ($Arch -eq 'arm64') {
-    $clang = Get-Command clang.exe -ErrorAction SilentlyContinue
-    if (-not $clang) { throw 'clang.exe was not found.' }
-    $wrap = Join-Path $env:TEMP 'ashlar-blood-cc.exe'
-    & $clang.Source "$PSScriptRoot\blood-cc.c" -fuse-ld=lld -o $wrap
-    if ($LASTEXITCODE -ne 0) { throw 'Could not build the ARM64 clang wrapper.' }
-    $env:ASHLAR_REAL_CLANG = $clang.Source
-    $env:BLOOD_CC = $wrap
 }
 Run 'The LG TV plugin' { cmd /c "plugins\lgtv\build.cmd $triple" }
 Run 'The RAM lights plugin' { cmd /c "plugins\ram\build.cmd $triple" }
