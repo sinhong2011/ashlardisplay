@@ -125,11 +125,13 @@ int32_t ash_get(int32_t kind, uint32_t id, int32_t f) {
         const AshItem *t = &items[i]; return k == 0 ? t->kind : k == 1 ? t->id : k == 2 ? t->icon : k == 3 ? t->value : k == 4 ? t->flags : t->partner;
     }
     case K_SHOP: return shop_get(id, f);
-    case K_PREF: if (f >= P_UPDATE_AUTO) return update_get(f);
+    case K_PREF: if (f == P_TRAY) return cfg_int(L"close_hides", 1);
+        if (f >= P_UPDATE_AUTO) return update_get(f);
         return f == P_HOTKEYS ? cfg_int(L"hotkeys", 0) : f == P_SYNC ? cfg_int(L"sync", 0) : f == P_BACKDROP ? backdrop_get() : f == P_VISIBLE ? main_visible() : f == P_LANG ? lang_pick() : f == P_LANG_NOW ? lang_now() : autostart_get();
     }
     return -1;
 }
+int32_t ash_notes(uint8_t *out, size_t cap) { return update_notes(out, cap); }
 int32_t ash_picture(uint32_t app, uint8_t *out, size_t cap) { return pic_get(app, out, cap); }
 void ash_set(int32_t kind, uint32_t id, int32_t f, int32_t v) {
     switch (kind) {
@@ -145,6 +147,7 @@ void ash_set(int32_t kind, uint32_t id, int32_t f, int32_t v) {
         else if (f == P_LANG) lang_set(v);
         else if (f == P_SYNC) cfg_set_int(L"sync", v != 0);
         else if (f == P_AUTOSTART) autostart_set(v != 0);
+        else if (f == P_TRAY) cfg_set_int(L"close_hides", v != 0);
         else if (f >= P_UPDATE_AUTO) update_set(f, v);
         break;
     }

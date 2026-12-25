@@ -68,6 +68,22 @@ void tray_show_main(void) {
 }
 void tray_hide_main(void) { HWND h = main_window(); if (h && nid.hWnd) ShowWindowAsync(h, SW_HIDE); }
 
+// The window's close button hides it while the tray icon is there to bring it back. Only the button and
+// Alt+F4 arrive as SC_CLOSE; quitting from the tray, an update and Windows itself close the window for real.
+static WNDPROC main_proc;
+static LRESULT CALLBACK closing(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_SYSCOMMAND && (wp & 0xfff0) == SC_CLOSE && nid.hWnd && cfg_int(L"close_hides", 1)) {
+        ShowWindow(h, SW_HIDE);
+        if (!cfg_int(L"close_told", 0)) {           // once, so nobody wonders where it went
+            NOTIFYICONDATAW n = { .cbSize = sizeof n, .hWnd = nid.hWnd, .uID = nid.uID, .uFlags = NIF_INFO, .dwInfoFlags = NIIF_NONE };
+            wcscpy_s(n.szInfoTitle, 64, tr(L"AshlarDisplay is still running")); wcscpy_s(n.szInfo, 256, tr(L"Double-click the tray icon to open it. Quit from its menu."));
+            Shell_NotifyIconW(NIM_MODIFY, &n); cfg_set_int(L"close_told", 1);
+        }
+        return 0;
+    }
+    return CallWindowProcW(main_proc, h, msg, wp, lp);
+}
+
 // Mica behind the whole window. The UI paints translucent layers over it, and an opaque background
 // when Windows does not offer the material.
 static volatile LONG backdrop_ok;
@@ -114,7 +130,9 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER:
         if (wp == 2) {                              // the window's own icon, once it exists
             HWND w = main_window(); if (!w) return 0;
-            KillTimer(h, 2); backdrop_apply(); PostMessageW(w, WM_SETICON, ICON_BIG, (LPARAM)icon_app(64)); PostMessageW(w, WM_SETICON, ICON_SMALL, (LPARAM)icon_app(32)); return 0;
+            KillTimer(h, 2); backdrop_apply();
+            if (!main_proc) { main_proc = (WNDPROC)GetWindowLongPtrW(w, GWLP_WNDPROC); if (main_proc) SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)closing); }
+            PostMessageW(w, WM_SETICON, ICON_BIG, (LPARAM)icon_app(64)); PostMessageW(w, WM_SETICON, ICON_SMALL, (LPARAM)icon_app(32)); return 0;
         }
         if (wp == 3) {                              // ask about a new layout even when the window is hidden
             HWND w = main_window(); KillTimer(h, 3);

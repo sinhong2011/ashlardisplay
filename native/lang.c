@@ -37,6 +37,8 @@ const wchar_t *tr(const wchar_t *en) {              // text without an entry sta
         { L"Apps", L"應用程式", L"应用" },
         { L"System sounds", L"系統音效", L"系统声音" },
         { L"RAM lights", L"記憶體燈光", L"内存灯光" },
+        { L"AshlarDisplay is still running", L"AshlarDisplay 仍在執行", L"AshlarDisplay 仍在运行" },
+        { L"Double-click the tray icon to open it. Quit from its menu.", L"按兩下系統匣圖示即可開啟，要結束請用它的選單。", L"双击托盘图标即可打开，要退出请用它的菜单。" },
         { L"Open AshlarDisplay", L"開啟 AshlarDisplay", L"打开 AshlarDisplay" }
     };
     int l = lang_now(); if (l) for (size_t i = 0; i < _countof(T); i++) if (!wcscmp(en, T[i][0])) return T[i][l];

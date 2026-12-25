@@ -1,23 +1,41 @@
 # Changelog
 
-## 0.2.1
+## 0.3.0 - 2026-12-25
 
-- No black console window beside the app any more.
+### Highlights
 
-## 0.2.0
+- **Closing the window keeps AshlarDisplay running.** The close button now hides it to the tray, so dimming, shortcuts and app sound settings keep working. Turn this off with *Keep running in the tray* in Settings.
 
-- The download is one file, `ashlardisplay.exe`.
-- Plugins install from GitHub with one click in Settings.
-- Updates inside the app: check, install and restart from Settings. Each file is compared with its published checksum, and the old version comes back if the new one does not start.
+- **See what changed, inside the app.** Settings has a *What's new* page in your language. It works offline, and shows what an update brings before you install it.
 
-To move up from 0.1.0, quit it from the tray and put the new `ashlardisplay.exe` in place of the old one. Your settings stay.
+## 0.2.1 - 2026-12-25
 
-## 0.1.0
+### Fixes
+
+- **No more black window.** A console window used to open beside AshlarDisplay when you double-clicked it or it started with Windows.
+
+## 0.2.0 - 2026-12-25
+
+### Highlights
+
+- **Update from inside the app.** Check, install and restart from Settings. Every file is compared with its published checksum, and the old version comes back if the new one does not start.
+
+- **Install plugins with one click.** LG TV and RAM lights are now separate downloads from GitHub. Add only the ones you use, from Settings.
+
+- **One file to download.** To move up from 0.1.0, quit it from the tray and put the new `ashlardisplay.exe` in place of the old one. Your settings stay.
+
+## 0.1.0 - 2026-12-25
 
 The first version.
 
-- Displays: brightness down to black, modes, refresh rate, rotation, HDR, arrangement, warmth and contrast.
-- Sound: outputs, microphones, and each app's volume, output, boost and equaliser, with the app's own icon.
-- A tray panel for everyday controls.
-- Plugins: LG TV remote and RAM lights.
-- English, Traditional Chinese and Simplified Chinese.
+### Highlights
+
+- **Control every screen.** Brightness down to black, resolution, refresh rate, rotation, HDR, arrangement, warmth and contrast.
+
+- **Set the sound of each app.** Volume, output, boost and equaliser for every app, plus outputs and microphones.
+
+- **Everyday controls in the tray.** Click the tray icon for a small panel.
+
+- **Plugins for LG TV and RAM lights.** A remote for the TV, and one colour for your memory sticks.
+
+- **Three languages.** English, Traditional Chinese and Simplified Chinese.
