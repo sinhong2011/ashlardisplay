@@ -18,6 +18,7 @@ enum Msg {
     SceneNew { icon: i32, name: str }
     SceneEdit { id: u32 }
     SceneSure
+    Location { lat: i32, lon: i32 }
     Hide
     /// A slider under the pointer; `live` until it is let go.
     Drag { kind: i32, id: u32, field: i32, value: i32, live: bool }
@@ -87,7 +88,19 @@ fn set_sound(mut all: Vec<Sound>, id: u32, field: i32, value: i32) {
 /// Shows a change at once; the next tick replaces it with what the hardware reports.
 fn apply(mut s: State, kind: i32, id: u32, field: i32, value: i32) {
     if kind == DISPLAY {
-        if field == D_LEVEL && s.prefs.sync { for d in mut s.displays { if d.on { d.level = value } } }
+        if field == D_LEVEL && s.prefs.sync {
+            let r0 = 100
+            for d in s.displays { if d.id == id { r0 = 50 + d.ratio } }
+            for d in mut s.displays {
+                if d.on {
+                    if d.id == id { d.level = value }
+                    else {
+                        let tv = (value * (50 + d.ratio) + r0 / 2) / r0
+                        d.level = if tv < 0 { 0 } else if tv > 100 { 100 } else { tv }
+                    }
+                }
+            }
+        }
         if id == 0u32 && field == D_KEEP { s.revert = 0 }
         for d in mut s.displays {
             if d.id == id {
@@ -99,6 +112,10 @@ fn apply(mut s: State, kind: i32, id: u32, field: i32, value: i32) {
                 if field == D_WARM { d.warm = value }
                 if field == D_GAMMA { d.gamma = value }
                 if field == D_SOFT { d.soft = value }
+                if field == D_INPUT { d.input = value }
+                if field == D_VOL { d.vol = value; if value > 0 { d.mute = false } }
+                if field == D_MUTE { d.mute = value == 1 }
+                if field == D_RATIO { d.ratio = value }
             }
         }
     } else if kind == DEVICE { set_sound(mut s.devices, id, field, value) }
@@ -118,6 +135,16 @@ fn apply(mut s: State, kind: i32, id: u32, field: i32, value: i32) {
         if field == P_UPDATE && value == DO_CHECK { s.prefs.update = UP_CHECK }
         if field == P_UPDATE && value == DO_INSTALL { s.prefs.update = UP_LOAD; s.prefs.update_pct = 0 }
         if field == P_LANG { s.prefs.lang_pick = value; if value > 0 { s.prefs.lang = value - 1 } }
+        if field == P_BRI_STEP { s.prefs.bri_step = value }
+        if field == P_VOL_STEP { s.prefs.vol_step = value }
+        if field == P_HK_BRI_UP { s.prefs.hk_bri_up = value }
+        if field == P_HK_BRI_DN { s.prefs.hk_bri_dn = value }
+        if field == P_HK_VOL_UP { s.prefs.hk_vol_up = value }
+        if field == P_HK_VOL_DN { s.prefs.hk_vol_dn = value }
+        if field == P_HK_MUTE { s.prefs.hk_mute = value }
+        if field == P_LAT { s.prefs.lat = value }
+        if field == P_LON { s.prefs.lon = value }
+        if field == P_CITY { let (lat, lon) = city_coords(value); s.prefs.lat = lat; s.prefs.lon = lon }
     }
 }
 
@@ -229,9 +256,19 @@ fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .Go { page } => { s.page = page; s.open = 0; read_newer_news(mut s) }
         .Set { kind, id, field, value } => {
-            apply(mut s, kind, id, field, value)
-            Native.set(kind, id, field, value)
-            if s.open == field && s.open_id == id { s.open = 0 }
+            if kind == PREF && field == P_CITY {
+                let (lat, lon) = city_coords(value)
+                s.prefs.lat = lat
+                s.prefs.lon = lon
+                Native.set(PREF, 0u32, P_LAT, lat)
+                Native.set(PREF, 0u32, P_LON, lon)
+                s.prefs.sunrise = Native.get(PREF, 0u32, P_SUNRISE)
+                s.prefs.sunset = Native.get(PREF, 0u32, P_SUNSET)
+            } else {
+                apply(mut s, kind, id, field, value)
+                Native.set(kind, id, field, value)
+            }
+            if (s.open == field || s.open == field + 1000) && s.open_id == id { s.open = 0 }
         }
         .Drag { kind, id, field, value, live } => {
             s.live = live
@@ -256,6 +293,14 @@ fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .SceneNew { icon, name } => keep_scene(mut s, 0u32, icon, name)
         .SceneEdit { id } => editing(mut s, id)
         .SceneSure => s.sure = true
+        .Location { lat, lon } => {
+            s.prefs.lat = lat
+            s.prefs.lon = lon
+            Native.set(PREF, 0u32, P_LAT, lat)
+            Native.set(PREF, 0u32, P_LON, lon)
+            s.prefs.sunrise = Native.get(PREF, 0u32, P_SUNRISE)
+            s.prefs.sunset = Native.get(PREF, 0u32, P_SUNSET)
+        }
         .Hide => Native.hide()
         .Pick { id } => { s.pick = id; s.open = 0; s.page = .Displays }
         .Haul { id, dx, dy, k, live } => {

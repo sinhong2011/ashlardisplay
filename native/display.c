@@ -15,6 +15,7 @@
 #define MAX_HZ 12
 #define MAX_RES 24
 #define MAX_SCALE 12
+#define MAX_IN 12
 #define REVERT_MS 15000
 
 typedef struct {
@@ -23,10 +24,12 @@ typedef struct {
     int hz_n, hz_at[MAX_HZ], silent;
     int res_n, res[MAX_RES], rot, off, x, y;        // sizes are packed as width << 16 | height
     int scale, scale_n, scale_at[MAX_SCALE];
+    int input, input_n, input_at[MAX_IN];           // DDC/CI VCP 0x60 input source
+    int vol, vmax, mute, mute_ok, mute_was;         // DDC/CI VCP 0x62 speaker volume and 0x8D mute
     LUID adapter; UINT32 target, source;
     HANDLE phys; int has_phys;                      // 0 is a valid monitor handle
 } Disp;
-typedef struct { uint32_t id; int bright, contrast, hdr, sdr, hz, res, rot, scale, primary, on, x, y, move; } Want;
+typedef struct { uint32_t id; int bright, contrast, hdr, sdr, hz, res, rot, scale, primary, on, x, y, move, input, vol, mute; } Want;
 
 static Worker W;
 static Disp S[MAX_D]; static int N;                 // published snapshot, under W.cs
@@ -49,7 +52,7 @@ static BOOL CALLBACK on_monitor(HMONITOR m, HDC dc, LPRECT r, LPARAM lp) {
     wcsncpy_s(d->gdi, 32, mi.szDevice, _TRUNCATE);
     wcsncpy_s(d->name, 80, mi.szDevice, _TRUNCATE);
     d->primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
-    d->bright = d->contrast = d->sdr = -1;
+    d->bright = d->contrast = d->sdr = d->input = d->vol = d->mute = -1;
     DEVMODEW dm = {0}; dm.dmSize = sizeof dm;
     if (EnumDisplaySettingsW(d->gdi, ENUM_CURRENT_SETTINGS, &dm)) {
         d->w = (int)dm.dmPelsWidth; d->h = (int)dm.dmPelsHeight; d->hz = (int)dm.dmDisplayFrequency;
@@ -170,7 +173,7 @@ static void add_off(Disp *d, int *n) {              // connected screens that ar
         for (UINT32 k = 0; k < pn; k++) seen |= (p[k].flags & DISPLAYCONFIG_PATH_ACTIVE) && p[k].targetInfo.id == p[i].targetInfo.id && !memcmp(&p[k].targetInfo.adapterId, &p[i].targetInfo.adapterId, sizeof(LUID));
         if (seen || find(d, *n, id)) continue;
         Disp *o = &d[(*n)++]; memset(o, 0, sizeof *o);
-        o->id = id; o->off = 1; o->bright = o->contrast = o->sdr = o->scale = -1; o->adapter = p[i].targetInfo.adapterId; o->target = p[i].targetInfo.id;
+        o->id = id; o->off = 1; o->bright = o->contrast = o->sdr = o->scale = o->input = o->vol = o->mute = -1; o->adapter = p[i].targetInfo.adapterId; o->target = p[i].targetInfo.id;
         wcsncpy_s(o->name, 80, t.monitorFriendlyDeviceName[0] ? t.monitorFriendlyDeviceName : L"Display", _TRUNCATE);
     }
     free(p); free(m);
@@ -238,6 +241,72 @@ static int vcp_read(const Disp *d, BYTE code, int *max) {
     *max = (int)m1; return pct(c1, m1);
 }
 
+// Parse DDC/CI capabilities string for VCP 0x60(...) supported input codes, with a fallback to common codes.
+static void add_input_code(Disp *d, int code) {
+    if (code <= 0 || code > 255 || d->input_n >= MAX_IN) return;
+    for (int i = 0; i < d->input_n; i++) if (d->input_at[i] == code) return;
+    d->input_at[d->input_n++] = code;
+}
+static void input_read(Disp *d) {
+    DWORD cur = 0, max = 0;
+    d->input = -1; d->input_n = 0;
+    if (!d->has_phys || !vcp(d, 0x60, &cur, &max)) return;
+    int now = (int)(cur & 0xFF);
+    if (now <= 0) return;
+    d->input = now;
+    DWORD len = 0;
+    if (GetCapabilitiesStringLength(d->phys, &len) && len > 0 && len < 4096) {
+        char *buf = malloc(len + 1);
+        if (buf) {
+            if (CapabilitiesRequestAndCapabilitiesReply(d->phys, buf, len)) {
+                buf[len] = 0;
+                const char *v = strstr(buf, "vcp(");
+                if (!v) v = strstr(buf, "VCP(");
+                if (v) {
+                    const char *p = v + 4;
+                    int depth = 1;
+                    while (*p && depth > 0) {
+                        if (*p == '(') depth++;
+                        else if (*p == ')') depth--;
+                        else if (depth == 1 && (p[0] == '6' && p[1] == '0' && p[2] == '(') && (p == v + 4 || p[-1] == ' ' || p[-1] == '(' || p[-1] == ')')) {
+                            p += 3;
+                            while (*p && *p != ')') {
+                                while (*p == ' ' || *p == '\t') p++;
+                                if (*p == ')' || !*p) break;
+                                char *end = NULL;
+                                long code = strtol(p, &end, 16);
+                                if (end == p) { p++; continue; }
+                                add_input_code(d, (int)code);
+                                p = end;
+                            }
+                            break;
+                        }
+                        p++;
+                    }
+                }
+            }
+            free(buf);
+        }
+    }
+    if (d->input_n == 0) {
+        static const int COMMON[] = { 15, 16, 17, 18, 27 };
+        for (int i = 0; i < (int)_countof(COMMON); i++) add_input_code(d, COMMON[i]);
+    }
+    add_input_code(d, now);
+}
+static void speaker_read(Disp *d) {
+    d->vol = vcp_read(d, 0x62, &d->vmax);
+    d->mute = -1; d->mute_ok = 0;
+    if (d->vol >= 0) {
+        DWORD mc = 0, mm = 0;
+        if (vcp(d, 0x8D, &mc, &mm) && ((mc & 0xFF) == 1 || (mc & 0xFF) == 2)) {
+            d->mute_ok = 1; d->mute = ((mc & 0xFF) == 1);
+        } else {
+            d->mute = (d->vol == 0);
+        }
+    }
+}
+
 // While HDR is on, Windows scales ordinary content by a "white level": 1000 is 80 nits, 6000 is 480.
 // Reading it is documented; setting it is the private request the Settings app makes.
 #define SET_SDR_WHITE_LEVEL ((DISPLAYCONFIG_DEVICE_INFO_TYPE)0xFFFFFFEE)
@@ -280,8 +349,8 @@ static int set_mode(const wchar_t *gdi, int res, int hz, int rot) {
     return ASH_TRIAL || ChangeDisplaySettingsExW(gdi, &dm, NULL, 0, NULL) == DISP_CHANGE_SUCCESSFUL;
 }
 
-// Picture adjustments. 0 warmth, 50 gamma and 50 contrast leave the picture alone.
-typedef struct { uint32_t id; int warm, gamma, soft, live; WORD was[3][256]; } Pic;
+// Picture adjustments and per-display synced brightness ratio (0..100, 50 = 100%, 0 = 50%, 100 = 150%).
+typedef struct { uint32_t id; int warm, gamma, soft, ratio, live; WORD was[3][256]; } Pic;
 static Pic P[MAX_D]; static int PN;                 // under W.cs
 static Pic *pic_of(uint32_t id) {
     for (int i = 0; i < PN; i++) if (P[i].id == id) return &P[i];
@@ -290,8 +359,11 @@ static Pic *pic_of(uint32_t id) {
     swprintf_s(k, 32, L"warm_%u", id); p->warm = cfg_int(k, 0);
     swprintf_s(k, 32, L"gamma_%u", id); p->gamma = cfg_int(k, 50);
     swprintf_s(k, 32, L"soft_%u", id); p->soft = cfg_int(k, 50);
+    swprintf_s(k, 32, L"ratio_%u", id); p->ratio = cfg_int(k, 50);
+    if (p->ratio < 0) p->ratio = 0; else if (p->ratio > 100) p->ratio = 100;
     return p;
 }
+static int ratio_pct(uint32_t id) { const Pic *p = pic_of(id); return p ? 50 + p->ratio : 100; }
 static void pic_ramp(const Pic *p, WORD out[3][256]) {
     double tint[3] = { 1, 1 - 0.22 * p->warm / 100, 1 - 0.48 * p->warm / 100 };
     double g = pow(2.0, (50 - p->gamma) / 60.0), c = 0.6 + 0.8 * p->soft / 100;
@@ -340,6 +412,9 @@ static void publish(const Disp *d, int n) {
         if (Q[i].bright >= 0) p->bright = Q[i].bright;
         if (Q[i].contrast >= 0) p->contrast = Q[i].contrast;
         if (Q[i].sdr >= 0) p->sdr = Q[i].sdr;
+        if (Q[i].input > 0) p->input = Q[i].input;
+        if (Q[i].vol >= 0) p->vol = Q[i].vol;
+        if (Q[i].mute >= 0) p->mute = Q[i].mute;
     }
     LeaveCriticalSection(&W.cs);
 }
@@ -354,7 +429,7 @@ static void changed_layout(const Layout *before) {
 static HANDLE thread;
 static DWORD WINAPI run(void *arg) {
     (void)arg;
-    static Disp d[MAX_D], was[MAX_D]; int n = 0; ULONGLONG last = 0;
+    static Disp d[MAX_D], was[MAX_D]; int n = 0, boot = 1; ULONGLONG last = 0;
     while (!g_stop) {
         ULONGLONG now = GetTickCount64();
         EnterCriticalSection(&W.cs);
@@ -367,18 +442,31 @@ static DWORD WINAPI run(void *arg) {
             EnumDisplayMonitors(NULL, NULL, on_monitor, (LPARAM)&s);
             n = s.n;
             add_paths(d, n); add_off(d, &n);
+            int added = 0;
             for (int i = 0; i < n; i++) {
                 if (!d[i].id) d[i].id = ash_hash(d[i].gdi);
                 Disp *o = find(was, wn, d[i].id);   // hold the last values until the monitor answers
-                if (o) { d[i].bright = o->bright; d[i].contrast = o->contrast; d[i].bmax = o->bmax; d[i].cmax = o->cmax; d[i].silent = o->silent; }
+                if (o) {
+                    d[i].bright = o->bright; d[i].contrast = o->contrast; d[i].bmax = o->bmax; d[i].cmax = o->cmax; d[i].silent = o->silent;
+                    d[i].input = o->input; d[i].input_n = o->input_n; memcpy(d[i].input_at, o->input_at, sizeof o->input_at);
+                    d[i].vol = o->vol; d[i].vmax = o->vmax; d[i].mute = o->mute; d[i].mute_ok = o->mute_ok; d[i].mute_was = o->mute_was;
+                } else if (!boot && !d[i].off) {
+                    added = 1;
+                }
             }
+            boot = 0;
             for (int i = 0; i < n; i++) pic_apply(&d[i], 0); // a mode change resets the ramp
             publish(d, n);                          // names and modes first; DDC reads are slow
+            if (added) scene_event(SCN_EV_CONNECT);
             for (int i = 0; i < n; i++) {
                 if (d[i].silent && !changed) continue; // a screen without DDC/CI takes seconds to time out
                 d[i].bright = vcp_read(&d[i], 0x10, &d[i].bmax);
                 d[i].contrast = d[i].bmax ? vcp_read(&d[i], 0x12, &d[i].cmax) : -1;
                 d[i].silent = !d[i].bmax;
+                if (!d[i].silent) {
+                    input_read(&d[i]);
+                    speaker_read(&d[i]);
+                }
                 publish(d, n);
             }
             last = GetTickCount64();
@@ -391,6 +479,19 @@ static DWORD WINAPI run(void *arg) {
             Disp *p = find(d, n, q[i].id); if (!p) continue;
             if (q[i].bright >= 0 && p->bmax && SetVCPFeature(p->phys, 0x10, (DWORD)(q[i].bright * p->bmax + 50) / 100)) p->bright = q[i].bright;
             if (q[i].contrast >= 0 && p->cmax && SetVCPFeature(p->phys, 0x12, (DWORD)(q[i].contrast * p->cmax + 50) / 100)) p->contrast = q[i].contrast;
+            if (q[i].input > 0 && p->has_phys && SetVCPFeature(p->phys, 0x60, (DWORD)q[i].input)) p->input = q[i].input;
+            if (q[i].vol >= 0 && p->vmax && SetVCPFeature(p->phys, 0x62, (DWORD)(q[i].vol * p->vmax + 50) / 100)) {
+                p->vol = q[i].vol;
+                if (p->vol > 0 && p->mute == 1) { if (p->mute_ok) SetVCPFeature(p->phys, 0x8D, 2); p->mute = 0; }
+            }
+            if (q[i].mute >= 0 && p->vmax) {
+                if (p->mute_ok) { if (SetVCPFeature(p->phys, 0x8D, q[i].mute ? 1 : 2)) p->mute = q[i].mute; }
+                else {
+                    int target = q[i].mute ? 0 : (p->mute_was > 0 ? p->mute_was : 50);
+                    if (q[i].mute && p->vol > 0) p->mute_was = p->vol;
+                    if (SetVCPFeature(p->phys, 0x62, (DWORD)(target * p->vmax + 50) / 100)) { p->vol = target; p->mute = q[i].mute; }
+                }
+            }
             if (q[i].sdr >= 0 && p->hdr && sdr_write(p, q[i].sdr)) p->sdr = q[i].sdr;
             if (q[i].hdr >= 0 && p->hdr_ok) {
                 DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE c = {0};
@@ -459,11 +560,14 @@ int display_get(uint32_t id, int f) {
         case D_HDR_OK: v = d->hdr_ok; break; case D_HDR: v = d->hdr; break; case D_HZ_N: v = d->hz_n; break;
         case D_RES: v = d->w << 16 | d->h; break; case D_RES_N: v = d->res_n; break; case D_ROT: v = d->rot; break; case D_ON: v = !d->off; break; case D_X: v = d->x; break; case D_Y: v = d->y; break;
         case D_SCALE: v = d->scale; break; case D_SCALE_N: v = d->scale_n; break;
-        case D_WARM: case D_GAMMA: case D_SOFT: { const Pic *p = pic_of(id); v = !p ? -1 : f == D_WARM ? p->warm : f == D_GAMMA ? p->gamma : p->soft; break; }
+        case D_INPUT: v = d->input; break; case D_INPUT_N: v = d->input_n; break;
+        case D_VOL: v = d->vol; break; case D_MUTE: v = d->mute; break;
+        case D_WARM: case D_GAMMA: case D_SOFT: case D_RATIO: { const Pic *p = pic_of(id); v = !p ? -1 : f == D_WARM ? p->warm : f == D_GAMMA ? p->gamma : f == D_SOFT ? p->soft : p->ratio; break; }
         default:
             if (f >= D_HZ_AT && f < D_HZ_AT + d->hz_n) v = d->hz_at[f - D_HZ_AT];
             else if (f >= D_RES_AT && f < D_RES_AT + d->res_n) v = d->res[f - D_RES_AT];
             else if (f >= D_SCALE_AT && f < D_SCALE_AT + d->scale_n) v = d->scale_at[f - D_SCALE_AT];
+            else if (f >= D_INPUT_AT && f < D_INPUT_AT + d->input_n) v = d->input_at[f - D_INPUT_AT];
     }
     LeaveCriticalSection(&W.cs);
     return v;
@@ -473,11 +577,14 @@ static void want(uint32_t id, int f, int v) { // W.cs held
     Disp *d = find(S, N, id); if (!d) return;
     Want *q = NULL;
     for (int i = 0; i < QN; i++) if (Q[i].id == id) q = &Q[i];
-    if (!q) { if (QN >= MAX_D) return; q = &Q[QN++]; *q = (Want){ id, -1, -1, -1, -1, 0, 0, -1, 0, 0, -1 }; }
+    if (!q) { if (QN >= MAX_D) return; q = &Q[QN++]; *q = (Want){ id, -1, -1, -1, -1, 0, 0, -1, 0, 0, -1, 0, 0, 0, -1, -1, -1 }; }
     int p = v < 0 ? 0 : v > 100 ? 100 : v;
     if (f == D_BRIGHT && d->bright >= 0) d->bright = q->bright = p;
     else if (f == D_CONTRAST && d->contrast >= 0) d->contrast = q->contrast = p;
     else if (f == D_SDR && d->sdr >= 0) d->sdr = q->sdr = p;
+    else if (f == D_INPUT && d->input >= 0 && v > 0) d->input = q->input = v;
+    else if (f == D_VOL && d->vol >= 0) { d->vol = q->vol = p; if (p > 0 && d->mute == 1) d->mute = 0; }
+    else if (f == D_MUTE && d->vol >= 0) d->mute = q->mute = v != 0;
     else if (f == D_LEVEL) {
         Level *l = level_of(id); int b = base_of(d);
         if (!l) { if (LN >= MAX_D) return; l = &L[LN++]; l->id = id; }
@@ -496,10 +603,10 @@ static void want(uint32_t id, int f, int v) { // W.cs held
     else if (f == D_ON) q->on = v != 0;
     else if (f == D_X) q->x = v;
     else if (f == D_Y) { q->y = v; q->move = 1; }
-    else if (f == D_WARM || f == D_GAMMA || f == D_SOFT) {
+    else if (f == D_WARM || f == D_GAMMA || f == D_SOFT || f == D_RATIO) {
         Pic *c = pic_of(id); wchar_t k[32]; if (!c) return;
-        if (f == D_WARM) c->warm = p; else if (f == D_GAMMA) c->gamma = p; else c->soft = p;
-        swprintf_s(k, 32, f == D_WARM ? L"warm_%u" : f == D_GAMMA ? L"gamma_%u" : L"soft_%u", id); cfg_set_int(k, p);
+        if (f == D_WARM) c->warm = p; else if (f == D_GAMMA) c->gamma = p; else if (f == D_SOFT) c->soft = p; else c->ratio = p;
+        swprintf_s(k, 32, f == D_WARM ? L"warm_%u" : f == D_GAMMA ? L"gamma_%u" : f == D_SOFT ? L"soft_%u" : L"ratio_%u", id); cfg_set_int(k, p);
     }
 }
 static void light(uint32_t id, int on) {            // W.cs held
@@ -512,14 +619,29 @@ void display_set(uint32_t id, int f, int v) {
     EnterCriticalSection(&W.cs);
     int all = cfg_int(L"sync", 0);
     if (f == D_LIT) { if (!all) light(id, v); else for (int i = 0; i < N; i++) light(S[i].id, v); }
-    else if (f == D_LEVEL && all) { for (int i = 0; i < N; i++) if (!S[i].off) want(S[i].id, f, v); }
+    else if (f == D_LEVEL && all) {
+        int r0 = ratio_pct(id);
+        for (int i = 0; i < N; i++) if (!S[i].off) {
+            int tv = S[i].id == id ? v : (v * ratio_pct(S[i].id) + r0 / 2) / r0;
+            want(S[i].id, f, tv);
+        }
+    }
     else want(id, f, v);
     LeaveCriticalSection(&W.cs); SetEvent(W.wake);
 }
 void display_set_one(uint32_t id, int f, int v) { EnterCriticalSection(&W.cs); want(id, f, v); LeaveCriticalSection(&W.cs); SetEvent(W.wake); } // whatever "same brightness everywhere" says
 void display_brightness(int value, int relative) {
     EnterCriticalSection(&W.cs);
-    for (int i = 0; i < N; i++) if (!S[i].off) want(S[i].id, D_LEVEL, relative ? level_read(&S[i]) + value : value);
+    int all = cfg_int(L"sync", 0);
+    for (int i = 0; i < N; i++) if (!S[i].off) {
+        int delta = value;
+        if (relative && all) {
+            int r = ratio_pct(S[i].id);
+            delta = value >= 0 ? (value * r + 50) / 100 : -((-value * r + 50) / 100);
+            if (!delta && value) delta = value > 0 ? 1 : -1;
+        }
+        want(S[i].id, D_LEVEL, relative ? level_read(&S[i]) + delta : value);
+    }
     LeaveCriticalSection(&W.cs); SetEvent(W.wake);
 }
 int display_text(uint32_t id, uint8_t *out, size_t cap) {

@@ -21,10 +21,12 @@ $scoop = Get-Content $scoopPath -Raw | ConvertFrom-Json
 $found = [string]$scoop.version
 if ($found -notmatch '^\d+\.\d+\.\d+$') { throw "The Scoop manifest version $found is not like 1.2.3." }
 if ($Version -and $found -ne $Version) { throw "The Scoop manifest is $found, not $Version." }
-$url = "https://github.com/sinhong2011/ashlardisplay/releases/download/v$found/ashlardisplay.exe"
+$url = "https://github.com/sinhong2011/ashlardisplay/releases/download/v$found/AshlarDisplay-$found-win-x64.exe"
+$legacyUrl = "https://github.com/sinhong2011/ashlardisplay/releases/download/v$found/ashlardisplay.exe"
 $hash = [string]$scoop.architecture.'64bit'.hash
 if ($hash -notmatch '^[0-9a-f]{64}$') { throw 'The Scoop manifest hash is not a lowercase SHA-256.' }
-if ([string]$scoop.architecture.'64bit'.url -ne $url) { throw "The Scoop manifest URL is not $url." }
+$scoopUrl = [string]$scoop.architecture.'64bit'.url
+if ($scoopUrl -ne "$url#/ashlardisplay.exe" -and $scoopUrl -ne $legacyUrl) { throw "The Scoop manifest URL is not $url#/ashlardisplay.exe." }
 if ([string]$scoop.bin -ne 'ashlardisplay.exe') { throw 'The Scoop manifest does not install ashlardisplay.exe.' }
 if ([string]$scoop.persist -ne 'plugins') { throw 'The Scoop manifest does not persist plugins.' }
 if ([string]$scoop.checkver -ne 'github') { throw 'The Scoop manifest does not check GitHub for updates.' }
@@ -43,7 +45,7 @@ foreach ($path in $versionFile, $installerFile, $localeFile) {
 }
 $installerUrl = (Select-String -Path $installerFile -Pattern '^\s*InstallerUrl:\s*(.+)$').Matches[0].Groups[1].Value.Trim()
 $installerHash = (Select-String -Path $installerFile -Pattern '^\s*InstallerSha256:\s*(.+)$').Matches[0].Groups[1].Value.Trim()
-if ($installerUrl -ne $url) { throw "The winget installer URL is not $url." }
+if ($installerUrl -ne $url -and $installerUrl -ne $legacyUrl) { throw "The winget installer URL is not $url." }
 if ($installerHash -ne $hash.ToUpperInvariant()) { throw 'The winget installer hash does not match the Scoop manifest.' }
 if ((Field $installerFile 'InstallerType') -ne 'portable') { throw 'The winget installer is not portable.' }
 if ((Field $installerFile 'MinimumOSVersion') -ne '10.0.22000.0') { throw 'The winget installer MinimumOSVersion is not 10.0.22000.0.' }

@@ -19,7 +19,7 @@ if ($SelfTest) {
     Copy-Item (Join-Path $repo 'packaging\winget\*') (Join-Path $tmp 'packaging\winget')
     $hash = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
     $sums = Join-Path $tmp 'SHA256SUMS.txt'
-    [IO.File]::WriteAllText($sums, "$hash  ashlardisplay.exe`n")
+    [IO.File]::WriteAllText($sums, "$hash  AshlarDisplay-1.2.3-win-x64.exe`n")
     try {
         & $PSCommandPath -Version '1.2.3' -Sums $sums -Date '2026-01-02' -Directory $tmp
         & (Join-Path $PSScriptRoot 'check-packages.ps1') -Version '1.2.3' -Directory $tmp
@@ -35,10 +35,12 @@ $root = if ($Directory) { $Directory } else { $repo }
 Set-Location $root
 
 $tag = "v$Version"
+$exeName = "AshlarDisplay-$Version-win-x64.exe"
+$exePat = [regex]::Escape($exeName)
 if ($Sums) {
     if (-not (Test-Path $Sums)) { throw "$Sums is missing." }
-    $line = Get-Content $Sums | Where-Object { $_ -match 'ashlardisplay\.exe$' } | Select-Object -First 1
-    if ($line -notmatch '^([0-9a-f]{64})\s+ashlardisplay\.exe$') { throw "$Sums has no hash for ashlardisplay.exe." }
+    $line = Get-Content $Sums | Where-Object { $_ -match "$exePat$" } | Select-Object -First 1
+    if ($line -notmatch "^([0-9a-f]{64})\s+$exePat$") { throw "$Sums has no hash for $exeName." }
     $hash = $Matches[1]
     if (-not $Date) { $Date = [DateTime]::UtcNow.ToString('yyyy-MM-dd') }
 } else {
@@ -47,8 +49,8 @@ if ($Sums) {
     New-Item -ItemType Directory $tmp | Out-Null
     gh release download $tag --repo sinhong2011/ashlardisplay --pattern SHA256SUMS.txt --dir $tmp
     if ($LASTEXITCODE -ne 0) { throw "Could not download SHA256SUMS.txt from $tag." }
-    $line = Get-Content (Join-Path $tmp 'SHA256SUMS.txt') | Where-Object { $_ -match 'ashlardisplay\.exe$' } | Select-Object -First 1
-    if ($line -notmatch '^([0-9a-f]{64})\s+ashlardisplay\.exe$') { throw "SHA256SUMS.txt of $tag has no hash for ashlardisplay.exe." }
+    $line = Get-Content (Join-Path $tmp 'SHA256SUMS.txt') | Where-Object { $_ -match "$exePat$" } | Select-Object -First 1
+    if ($line -notmatch "^([0-9a-f]{64})\s+$exePat$") { throw "SHA256SUMS.txt of $tag has no hash for $exeName." }
     $hash = $Matches[1]
     $published = gh release view $tag --repo sinhong2011/ashlardisplay --json publishedAt --jq .publishedAt
     if ($LASTEXITCODE -ne 0 -or -not $published) { throw "Could not read the publish date of $tag." }
@@ -56,7 +58,8 @@ if ($Sums) {
     Remove-Item $tmp -Recurse -Force
 }
 if ($Date -notmatch '^\d{4}-\d{2}-\d{2}$') { throw "The date $Date is not yyyy-MM-dd." }
-$url = "https://github.com/sinhong2011/ashlardisplay/releases/download/$tag/ashlardisplay.exe"
+$url = "https://github.com/sinhong2011/ashlardisplay/releases/download/$tag/$exeName"
+$scoopUrl = "$url#/ashlardisplay.exe"
 $utf8 = New-Object Text.UTF8Encoding $false
 $scoopPath = Join-Path $root 'packaging/scoop/ashlardisplay.json'
 $winget = Join-Path $root 'packaging/winget'
@@ -70,7 +73,7 @@ $scoop = @"
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "$url",
+            "url": "$scoopUrl",
             "hash": "$hash"
         }
     },
@@ -86,7 +89,7 @@ $scoop = @"
     "autoupdate": {
         "architecture": {
             "64bit": {
-                "url": "https://github.com/sinhong2011/ashlardisplay/releases/download/v`$version/ashlardisplay.exe"
+                "url": "https://github.com/sinhong2011/ashlardisplay/releases/download/v`$version/AshlarDisplay-`$version-win-x64.exe#/ashlardisplay.exe"
             }
         }
     }

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.0 - 2026-12-25
+
+### Highlights
+
+- **Auto-schedule scenes.** Switch scenes automatically at a set time, at sunrise or sunset (with optional offset), when a display connects, or when the PC wakes up.
+
+- **Custom global shortcuts.** Pick your own key combinations and step sizes for brightness, volume and mute, and assign shortcuts to switch scenes directly.
+
+- **Switch monitor input sources.** Change between DisplayPort, HDMI, USB-C and other inputs right from the Displays page on monitors that support DDC/CI.
+
+- **Per-display ratios for synced brightness.** When screens differ in maximum brightness, give each display its own brightness ratio (50%–150%) while syncing them together.
+
+- **Hardware monitor speaker volume.** Adjust and mute a monitor's built-in speakers directly over DDC/CI.
+
+- **RAM lights original mode & tray polish.** Restore memory sticks back to their built-in lighting effect via OpenRGB, switch scenes from a compact sub-panel list in the tray, and switch monitor input sources right from the tray.
+
 ## 0.4.0 - 2026-12-25
 
 ### Highlights

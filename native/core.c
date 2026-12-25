@@ -46,16 +46,16 @@ static const wchar_t *cfg_path(void) {
 void cfg_set_text(const wchar_t *k, const wchar_t *v);
 // Numbers are kept in memory: the window asks for them twice a second, and a dragged slider changes
 // one on every step. They reach the file a moment after the last change, and on exit.
-static struct { wchar_t k[32]; int v, known, dirty; } nums[64]; static int num_n;
+static struct { wchar_t k[32]; int v, known, dirty; } nums[128]; static int num_n;
 static SRWLOCK num_lock = SRWLOCK_INIT; static PTP_TIMER num_timer;
 static int num_at(const wchar_t *k) {               // num_lock held
     int i = 0; while (i < num_n && wcscmp(nums[i].k, k)) i++;
     if (i < num_n) return i;
-    if (num_n == 64 || wcslen(k) > 31) return -1;
+    if (num_n == 128 || wcslen(k) > 31) return -1;
     wcscpy_s(nums[num_n].k, 32, k); return num_n++;
 }
 void cfg_flush(void) {
-    for (int i = 0; i < 64; i++) {
+    for (int i = 0; i < 128; i++) {
         wchar_t b[16], k[32]; int go = 0;
         AcquireSRWLockExclusive(&num_lock);
         if (i < num_n && nums[i].dirty) { go = 1; nums[i].dirty = 0; wcscpy_s(k, 32, nums[i].k); _snwprintf_s(b, 16, _TRUNCATE, L"%d", nums[i].v); }
@@ -128,8 +128,27 @@ int32_t ash_get(int32_t kind, uint32_t id, int32_t f) {
     }
     case K_SHOP: return shop_get(id, f);
     case K_SCENE: return scene_get(id, f);
-    case K_PREF: if (f == P_TRAY) return cfg_int(L"close_hides", 1);
-        if (f >= P_UPDATE_AUTO) return update_get(f);
+    case K_PREF:
+        if (f == P_TRAY) return cfg_int(L"close_hides", 1);
+        if (f == P_UPDATE_AUTO || f == P_UPDATE || f == P_UPDATE_PCT || f == P_NOTES) return update_get(f);
+        if (f == P_BRI_STEP) return cfg_int(L"bri_step", 10);
+        if (f == P_VOL_STEP) return cfg_int(L"vol_step", 5);
+        if (f == P_HK_BRI_UP) return cfg_int(L"hk_bri_up", ((MOD_CONTROL | MOD_ALT) << 16) | VK_PRIOR);
+        if (f == P_HK_BRI_DN) return cfg_int(L"hk_bri_dn", ((MOD_CONTROL | MOD_ALT) << 16) | VK_NEXT);
+        if (f == P_HK_VOL_UP) return cfg_int(L"hk_vol_up", ((MOD_CONTROL | MOD_ALT) << 16) | VK_UP);
+        if (f == P_HK_VOL_DN) return cfg_int(L"hk_vol_dn", ((MOD_CONTROL | MOD_ALT) << 16) | VK_DOWN);
+        if (f == P_HK_MUTE) return cfg_int(L"hk_mute", ((MOD_CONTROL | MOD_ALT) << 16) | 'M');
+        if (f == P_LAT) {
+            int lat = cfg_int(L"lat", 99999);
+            if (lat == 99999) { TIME_ZONE_INFORMATION tz; GetTimeZoneInformation(&tz); lat = tz.Bias == -480 ? 2503 : 3500; }
+            return lat;
+        }
+        if (f == P_LON) {
+            int lon = cfg_int(L"lon", 99999);
+            if (lon == 99999) { TIME_ZONE_INFORMATION tz; GetTimeZoneInformation(&tz); lon = tz.Bias == -480 ? 12156 : (int)(-tz.Bias * 25); }
+            return lon;
+        }
+        if (f == P_SUNRISE || f == P_SUNSET) { int sr = -1, ss = -1; scene_sun_times(&sr, &ss); return f == P_SUNRISE ? sr : ss; }
         return f == P_HOTKEYS ? cfg_int(L"hotkeys", 0) : f == P_SYNC ? cfg_int(L"sync", 0) : f == P_BACKDROP ? backdrop_get() : f == P_VISIBLE ? main_visible() : f == P_LANG ? lang_pick() : f == P_LANG_NOW ? lang_now() : autostart_get();
     }
     return -1;
@@ -152,7 +171,16 @@ void ash_set(int32_t kind, uint32_t id, int32_t f, int32_t v) {
         else if (f == P_SYNC) cfg_set_int(L"sync", v != 0);
         else if (f == P_AUTOSTART) autostart_set(v != 0);
         else if (f == P_TRAY) cfg_set_int(L"close_hides", v != 0);
-        else if (f >= P_UPDATE_AUTO) update_set(f, v);
+        else if (f == P_BRI_STEP) cfg_set_int(L"bri_step", v < 1 ? 1 : v > 50 ? 50 : v);
+        else if (f == P_VOL_STEP) cfg_set_int(L"vol_step", v < 1 ? 1 : v > 50 ? 50 : v);
+        else if (f == P_HK_BRI_UP) { cfg_set_int(L"hk_bri_up", v); tray_prefs_changed(); }
+        else if (f == P_HK_BRI_DN) { cfg_set_int(L"hk_bri_dn", v); tray_prefs_changed(); }
+        else if (f == P_HK_VOL_UP) { cfg_set_int(L"hk_vol_up", v); tray_prefs_changed(); }
+        else if (f == P_HK_VOL_DN) { cfg_set_int(L"hk_vol_dn", v); tray_prefs_changed(); }
+        else if (f == P_HK_MUTE) { cfg_set_int(L"hk_mute", v); tray_prefs_changed(); }
+        else if (f == P_LAT) cfg_set_int(L"lat", v < -9000 ? -9000 : v > 9000 ? 9000 : v);
+        else if (f == P_LON) cfg_set_int(L"lon", v < -18000 ? -18000 : v > 18000 ? 18000 : v);
+        else if (f == P_UPDATE_AUTO || f == P_UPDATE || f == P_UPDATE_PCT || f == P_NOTES) update_set(f, v);
         break;
     }
 }

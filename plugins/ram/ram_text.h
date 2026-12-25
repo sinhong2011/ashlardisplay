@@ -17,4 +17,6 @@ static const char *const RAM_TEXT[][3] = {
         { "Cyan", "青", "青\u200b" },
         { "Blue", "藍", "蓝" },
         { "Purple", "紫", "紫\u200b" },
+        { "Reset", "重設", "重置" },
+        { "Reset RAM lights to their default effect.", "將記憶體燈光重設為原本的預設燈效。", "将内存灯光重置为原有的默认灯效。" },
 };

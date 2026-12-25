@@ -100,13 +100,27 @@ static void set_icon(int add) {
     HICON old = nid.hIcon; nid.hIcon = icon_tray(GetSystemMetricsForDpi(SM_CXSMICON, dpi));
     Shell_NotifyIconW(add ? NIM_ADD : NIM_MODIFY, &nid); if (old) DestroyIcon(old);
 }
+static void reg_hk(HWND h, int id, int packed, int norepeat) {
+    int vk = packed & 0xFFFF, mods = (packed >> 16) & 0xF;
+    if (vk <= 0) return;
+    RegisterHotKey(h, id, (UINT)(mods | (norepeat ? MOD_NOREPEAT : 0)), (UINT)vk);
+}
 static void hotkeys(HWND h) {
-    for (int i = 1; i <= 3; i++) UnregisterHotKey(h, i);
+    for (int i = 1; i <= 18; i++) UnregisterHotKey(h, i);
     int on = cfg_int(L"hotkeys", 0);
+    int bri_up = cfg_int(L"hk_bri_up", ((MOD_CONTROL | MOD_ALT) << 16) | VK_PRIOR);
+    int bri_dn = cfg_int(L"hk_bri_dn", ((MOD_CONTROL | MOD_ALT) << 16) | VK_NEXT);
     if (!on && !dimmed()) return;                   // a dimmed screen always has a way back
-    RegisterHotKey(h, 1, MOD_CONTROL | MOD_ALT, VK_PRIOR);
-    RegisterHotKey(h, 2, MOD_CONTROL | MOD_ALT, VK_NEXT);
-    if (on) RegisterHotKey(h, 3, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'M');
+    reg_hk(h, 1, bri_up > 0 ? bri_up : (((MOD_CONTROL | MOD_ALT) << 16) | VK_PRIOR), 0);
+    if (on || dimmed()) reg_hk(h, 2, bri_dn, 0);
+    if (!on) return;
+    reg_hk(h, 3, cfg_int(L"hk_mute", ((MOD_CONTROL | MOD_ALT) << 16) | 'M'), 1);
+    reg_hk(h, 4, cfg_int(L"hk_vol_up", ((MOD_CONTROL | MOD_ALT) << 16) | VK_UP), 0);
+    reg_hk(h, 5, cfg_int(L"hk_vol_dn", ((MOD_CONTROL | MOD_ALT) << 16) | VK_DOWN), 0);
+    for (uint32_t id = 1; id <= 8; id++) {
+        int hk = scene_hotkey_get(id);
+        if (hk > 0) reg_hk(h, 10 + (int)id, hk, 1);
+    }
 }
 void tray_quit(void) { HWND w = main_window(); if (w) PostMessageW(w, WM_CLOSE, 0, 0); }
 static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -118,7 +132,18 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         else if (lp == WM_LBUTTONUP || lp == WM_RBUTTONUP) { if (was_open) panel_close(); else panel_open(h, nid.uID); was_open = 0; }
         else if (lp == WM_LBUTTONDBLCLK) { panel_close(); tray_show_main(); was_open = 1; }
         return 0;
-    case WM_HOTKEY: if (wp == 3) audio_toggle_mute(); else display_brightness(wp == 1 ? 10 : -10, 1); return 0;
+    case WM_HOTKEY: {
+        int bstep = cfg_int(L"bri_step", 10), vstep = cfg_int(L"vol_step", 5);
+        if (bstep < 1) bstep = 1; else if (bstep > 50) bstep = 50;
+        if (vstep < 1) vstep = 1; else if (vstep > 50) vstep = 50;
+        if (wp == 1) display_brightness(bstep, 1);
+        else if (wp == 2) display_brightness(-bstep, 1);
+        else if (wp == 3) audio_toggle_mute();
+        else if (wp == 4) audio_volume(vstep);
+        else if (wp == 5) audio_volume(-vstep);
+        else if (wp >= 11 && wp <= 18) scene_set((uint32_t)(wp - 10), SCN_APPLY, 1);
+        return 0;
+    }
     case WM_PREFS: hotkeys(h); backdrop_apply(); return 0;
     case WM_DIM: {
         static int was; int now = dimmed();
@@ -142,7 +167,8 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         dim_apply(); return 0;           // stay above windows that became topmost later
     case WM_DISPLAYCHANGE: dim_apply(); display_refresh(); SetTimer(h, 3, 900, NULL); return 0;
     case WM_POWERBROADCAST:
-        if (wp == PBT_APMSUSPEND) plugin_event(ASH_EV_SUSPEND); else if (wp == PBT_APMRESUMEAUTOMATIC) plugin_event(ASH_EV_RESUME);
+        if (wp == PBT_APMSUSPEND) plugin_event(ASH_EV_SUSPEND);
+        else if (wp == PBT_APMRESUMEAUTOMATIC) { plugin_event(ASH_EV_RESUME); scene_event(SCN_EV_WAKE); }
         return TRUE;
     case WM_QUERYENDSESSION: return TRUE;
     case WM_ENDSESSION: if (wp) fx_stop(); if (wp && !(lp & ENDSESSION_LOGOFF)) plugin_event(ASH_EV_SHUTDOWN); return 0;

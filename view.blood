@@ -6,6 +6,123 @@ fn dset(id: u32, field: i32, value: i32) -> Msg { Msg.Set { kind: DISPLAY, id, f
 fn size_name(size: i32) -> str { "${size / 65536} × ${size % 65536}" }
 fn offset(x: i32) -> str { if x > 50 { "+${x * 2 - 100}" } else { "${x * 2 - 100}" } }
 
+/// Standard MCCS VCP 0x60 input source names.
+fn input_name(code: i32) -> str {
+    match code {
+        1 => "VGA 1"
+        2 => "VGA 2"
+        3 => "DVI 1"
+        4 => "DVI 2"
+        15 => "DisplayPort 1"
+        16 => "DisplayPort 2"
+        17 => "HDMI 1"
+        18 => "HDMI 2"
+        19 => "HDMI 3"
+        20 => "HDMI 4"
+        27 => "USB-C"
+        _ => "Input ${code}"
+    }
+}
+
+/// Modifier and key names for custom global shortcuts (packed as mods * 65536 + vk).
+fn mod_name(m: i32) -> str {
+    match m { 3 => "Ctrl+Alt", 6 => "Ctrl+Shift", 5 => "Alt+Shift", 7 => "Ctrl+Alt+Shift", 9 => "Win+Alt", _ => "Ctrl+Alt" }
+}
+fn vk_name(vk: i32) -> str {
+    match vk {
+        0 => "Off"
+        33 => "Page Up"
+        34 => "Page Down"
+        35 => "End"
+        36 => "Home"
+        37 => "Left"
+        38 => "Up"
+        39 => "Right"
+        40 => "Down"
+        112 => "F1"
+        113 => "F2"
+        114 => "F3"
+        115 => "F4"
+        116 => "F5"
+        117 => "F6"
+        118 => "F7"
+        119 => "F8"
+        120 => "F9"
+        121 => "F10"
+        122 => "F11"
+        123 => "F12"
+        48 => "0"
+        49 => "1"
+        50 => "2"
+        51 => "3"
+        52 => "4"
+        53 => "5"
+        54 => "6"
+        55 => "7"
+        56 => "8"
+        57 => "9"
+        65 => "A"
+        66 => "B"
+        67 => "C"
+        68 => "D"
+        69 => "E"
+        70 => "F"
+        71 => "G"
+        72 => "H"
+        73 => "I"
+        74 => "J"
+        75 => "K"
+        76 => "L"
+        77 => "M"
+        78 => "N"
+        79 => "O"
+        80 => "P"
+        81 => "Q"
+        82 => "R"
+        83 => "S"
+        84 => "T"
+        85 => "U"
+        86 => "V"
+        87 => "W"
+        88 => "X"
+        89 => "Y"
+        90 => "Z"
+        187 => "+"
+        189 => "-"
+        _ => "Key ${vk}"
+    }
+}
+fn hotkey_text(packed: i32) -> str {
+    if packed <= 0 { return "" }
+    let vk = packed % 65536
+    if vk <= 0 { return "" }
+    let m = packed / 65536
+    "${mod_name(m)}+${vk_name(vk)}"
+}
+fn hotkey_pickers(s: State, mut v: ui.View<Msg>, key: str, label: str, packed: i32, kind: i32, id: u32, field: i32) {
+    let l = s.prefs.lang
+    let cur_vk = if packed > 0 { packed % 65536 } else { 0 }
+    let cur_mod = if packed > 0 && packed / 65536 > 0 { packed / 65536 } else { 3 }
+    v.row(key, ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+        if cur_vk > 0 {
+            let m_vals = [3i32, 6i32, 5i32, 7i32, 9i32]
+            let m_names: Vec<str> = []
+            let m_packed: Vec<i32> = []
+            for m in m_vals { m_names.push(mod_name(m)); m_packed.push(m * 65536 + cur_vk) }
+            picker_open(mut v, "mod", label, mod_name(cur_mod), 132.0, m_names, [], m_packed, cur_mod * 65536 + cur_vk, s.open == field + 1000 && s.open_id == id, kind, id, field, field + 1000)
+        }
+        let vks = [0i32, 33i32, 34i32, 38i32, 40i32, 37i32, 39i32, 36i32, 35i32, 187i32, 189i32, 112i32, 113i32, 114i32, 115i32, 116i32, 117i32, 118i32, 119i32, 120i32, 121i32, 122i32, 123i32, 49i32, 50i32, 51i32, 52i32, 53i32, 54i32, 55i32, 56i32, 57i32, 48i32, 65i32, 66i32, 67i32, 68i32, 69i32, 70i32, 71i32, 72i32, 73i32, 74i32, 75i32, 76i32, 77i32, 78i32, 79i32, 80i32, 81i32, 82i32, 83i32, 84i32, 85i32, 86i32, 87i32, 88i32, 89i32, 90i32]
+        let k_names: Vec<str> = []
+        let k_packed: Vec<i32> = []
+        for k in vks {
+            k_names.push(if k == 0 { tr(l, "Off") } else { vk_name(k) })
+            k_packed.push(if k == 0 { 0 } else { cur_mod * 65536 + k })
+        }
+        let now_k = if cur_vk == 0 { tr(l, "Off") } else { vk_name(cur_vk) }
+        picker_open(mut v, "key", label, now_k, 116.0, k_names, [], k_packed, if cur_vk == 0 { 0 } else { cur_mod * 65536 + cur_vk }, s.open == field && s.open_id == id, kind, id, field, field)
+    }
+}
+
 fn on_count(s: State) -> i32 {
     let n: i32 = 0i32
     for d in s.displays { if d.on { n += 1i32 } }
@@ -158,6 +275,18 @@ fn display_controls(s: State, mut v: ui.View<Msg>, d: Display) {
     group(mut v, "light") { mut v =>
         switch_row(mut v, s.live, "level", .Sun, .Moon, d.level > 0, dset(d.id, D_LIT, flag(d.level == 0)), tr(l, "Brightness"), "${d.level}%", d.level, DISPLAY, d.id, D_LEVEL)
         if d.contrast >= 0 { rule(mut v, "r1"); slide_row(mut v, s.live, "contrast", .Contrast, tr(l, "Contrast"), "${d.contrast}%", d.contrast, c_fill(), DISPLAY, d.id, D_CONTRAST) }
+        if d.vol >= 0 {
+            rule(mut v, "r_mvol")
+            switch_row(mut v, s.live, "mvol", .Speaker, .Muted, !d.mute, dset(d.id, D_MUTE, flag(!d.mute)), if d.mute { tr(l, "Monitor speaker (muted)") } else { tr(l, "Monitor speaker") }, "${d.vol}%", d.vol, DISPLAY, d.id, D_VOL)
+        }
+        if d.inputs.len() > 0u64 && d.input >= 0 {
+            rule(mut v, "r_in")
+            let in_names: Vec<str> = []
+            for code in d.inputs { in_names.push(input_name(code)) }
+            line(mut v, "input", .Link, tr(l, "Input source"), "") { mut v =>
+                picker(mut v, "pick", tr(l, "Input source"), input_name(d.input), 180.0, in_names, [], d.inputs, d.input, s.open == D_INPUT && s.open_id == d.id, DISPLAY, d.id, D_INPUT)
+            }
+        }
         for i in 0..s.devices.len() {
             if owner_of(s, s.devices[i]) != d.id { continue }
             let x = s.devices[i]
@@ -207,11 +336,21 @@ fn displays_page(s: State, mut v: ui.View<Msg>) {
         section(mut v, "s_all", tr(l, "All displays"))
         group(mut v, "together") { mut v =>
             pref(mut v, "sync", .Sync, tr(l, "Same brightness everywhere"), tr(l, "Moving one brightness slider moves them all."), s.prefs.sync, 3)
+            if s.prefs.sync {
+                for d in s.displays {
+                    if !d.on { continue }
+                    v.col("ratio${d.id}", ui.Box {}) { mut v =>
+                        rule(mut v, "r")
+                        slide_row(mut v, s.live, "bar", .Sun, d.name, "${50 + d.ratio}%", d.ratio, c_accent(), DISPLAY, d.id, D_RATIO)
+                    }
+                }
+            }
             rule(mut v, "r")
             line(mut v, "mirror", .Copy, tr(l, "Mirror displays"), tr(l, "Shows the same picture on every screen.")) { mut v => toggle(mut v, "on", tr(l, "Mirror displays"), s.mirror, dset(0u32, D_MIRROR, flag(!s.mirror))) }
         }
     }
-    note(mut v, "hint", tr(l, "At 0% a screen is fully black. Ctrl+Alt+Page Up brings the picture back."))
+    let up_key = hotkey_text(s.prefs.hk_bri_up)
+    note(mut v, "hint", fill(tr(l, "At 0% a screen is fully black. {} brings the picture back."), if up_key == "" { "Ctrl+Alt+Page Up" } else { up_key }))
 }
 
 fn mute_msg(x: Sound, kind: i32) -> Msg { Msg.Set { kind, id: x.id, field: A_MUTE, value: flag(!x.mute) } }
@@ -514,7 +653,27 @@ fn settings_page(s: State, mut v: ui.View<Msg>) {
     group(mut v, "prefs") { mut v =>
         pref(mut v, "auto", .Power, tr(l, "Start with Windows"), tr(l, "Opens when you sign in."), s.prefs.autostart, 2)
         rule(mut v, "r1")
-        pref(mut v, "keys", .Keys, tr(l, "Global shortcuts"), tr(l, "Ctrl+Alt+Page Up and Page Down change brightness. Ctrl+Alt+M mutes sound."), s.prefs.hotkeys, 1)
+        pref(mut v, "keys", .Keys, tr(l, "Global shortcuts"), tr(l, "Adjust brightness, volume, mute, or switch scenes from anywhere."), s.prefs.hotkeys, 1)
+        if s.prefs.hotkeys {
+            rule(mut v, "r_bstep")
+            line(mut v, "bstep", .Sun, tr(l, "Brightness step"), "") { mut v =>
+                segments(mut v, "set", ["5%", "10%", "15%", "20%"], [5i32, 10i32, 15i32, 20i32], 54.0, s.prefs.bri_step, PREF, 0u32, P_BRI_STEP)
+            }
+            rule(mut v, "r_vstep")
+            line(mut v, "vstep", .Speaker, tr(l, "Volume step"), "") { mut v =>
+                segments(mut v, "set", ["2%", "5%", "10%", "15%"], [2i32, 5i32, 10i32, 15i32], 54.0, s.prefs.vol_step, PREF, 0u32, P_VOL_STEP)
+            }
+            rule(mut v, "r_hbu")
+            line(mut v, "hk_bri_up", .Sun, tr(l, "Brightness up"), "") { mut v => hotkey_pickers(s, mut v, "pick", tr(l, "Brightness up"), s.prefs.hk_bri_up, PREF, 0u32, P_HK_BRI_UP) }
+            rule(mut v, "r_hbd")
+            line(mut v, "hk_bri_dn", .Moon, tr(l, "Brightness down"), "") { mut v => hotkey_pickers(s, mut v, "pick", tr(l, "Brightness down"), s.prefs.hk_bri_dn, PREF, 0u32, P_HK_BRI_DN) }
+            rule(mut v, "r_hvu")
+            line(mut v, "hk_vol_up", .Speaker, tr(l, "Volume up"), "") { mut v => hotkey_pickers(s, mut v, "pick", tr(l, "Volume up"), s.prefs.hk_vol_up, PREF, 0u32, P_HK_VOL_UP) }
+            rule(mut v, "r_hvd")
+            line(mut v, "hk_vol_dn", .Speaker, tr(l, "Volume down"), "") { mut v => hotkey_pickers(s, mut v, "pick", tr(l, "Volume down"), s.prefs.hk_vol_dn, PREF, 0u32, P_HK_VOL_DN) }
+            rule(mut v, "r_hm")
+            line(mut v, "hk_mute", .Muted, tr(l, "Mute sound"), "") { mut v => hotkey_pickers(s, mut v, "pick", tr(l, "Mute sound"), s.prefs.hk_mute, PREF, 0u32, P_HK_MUTE) }
+        }
         rule(mut v, "r2")
         line(mut v, "lang", .Text, tr(l, "Language"), "") { mut v =>
             picker(mut v, "set", tr(l, "Language"), [tr(l, "Follow Windows"), "English", "繁體中文", "简体中文"][s.prefs.lang_pick.to_u64()], 200.0, [tr(l, "Follow Windows"), "English", "繁體中文", "简体中文"], [], [0i32, 1i32, 2i32, 3i32], s.prefs.lang_pick, s.open == P_LANG && s.open_id == 0u32, PREF, 0u32, P_LANG)
@@ -555,6 +714,7 @@ fn settings_page(s: State, mut v: ui.View<Msg>) {
         rule(mut v, "r1")
         pref(mut v, "daily", .Sync, tr(l, "Check every day"), tr(l, "Asks GitHub for a newer version. Nothing is installed until you choose it."), s.prefs.update_auto, P_UPDATE_AUTO)
     }
+    if s.open != 0 { v.spacer("room", .Fill, .Fixed { pt: 220.0 }) }
 }
 
 fn nav(mut v: ui.View<Msg>, key: str, label: str, what: Ico, on: bool, move msg: Msg) {
