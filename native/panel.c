@@ -340,6 +340,21 @@ static void plugin_card(uint32_t id) {
     }
     card_off();
 }
+// Scenes, two on a line; the one that matches what is set now is blue.
+static void scenes_card(void) {
+    static const wchar_t *const SIGN[] = { L"\xE821", L"\xE8B2", L"\xE7FC", L"\xE708", L"\xE706", L"\xE8D6", L"\xE734" };
+    int n = scene_count(), busy = 0, missed = 0; if (n < 1) return;
+    for (int i = 0; i < n; i++) { uint32_t id = scene_id(i); busy |= scene_get(id, SCN_BUSY) == 1; missed |= scene_get(id, SCN_MISSED) > 0; }
+    card_on(); if (busy || missed) text(F_SMALL, C_SOFT, EDGE + 110, Y, ROOM - 110, 36, 2, busy ? L"Setting everything up..." : L"Not everything could be set"); head(L"\xE81E", L"Scenes", -1, 0, 0, 0, NULL); Y += 2;
+    for (int i = 0; i < n; i++) {
+        uint32_t id = scene_id(i); int w = (ROOM - 8) / 2, x = EDGE + i % 2 * (w + 8), k = scene_get(id, SCN_ICON); wchar_t s[32]; scene_name(id, s, 32);
+        float t = ease(key_of(K_SCENE, id, SCN_ACTIVE), scene_get(id, SCN_BUSY) == 1 || scene_get(id, SCN_ACTIVE) == 1 ? 1.0f : 0.0f); DWORD bg = blend(0xff3a3d44, 0xff2c4f94, t);
+        box(x, Y, w, 34, 8, hot == hn ? blend(bg, 0xffffffff, 0.12f) : bg);
+        text(F_SIGN, C_TEXT, x + 8, Y, 24, 34, 1, SIGN[k >= 0 && k < 7 ? k : 6]); text(F_BODY, C_TEXT, x + 38, Y, w - 46, 34, 0, s);
+        hit(x, Y, w, 34, (Hit){ .what = H_BUTTON, .kind = K_SCENE, .id = id, .f = SCN_APPLY, .v = 1 }); if (i % 2 || i + 1 == n) Y += 40;
+    }
+    card_off();
+}
 // ---- a list of choices, shown in place of the panel
 static int of_sound(void) { return pick.kind == K_APP || pick.kind == K_DEVICE; }
 static int choice_n(void) { return of_sound() ? audio_count(K_DEVICE) + (pick.kind == K_APP) : pick.f == D_RES ? display_get(pick.id, D_RES_N) : pick.f == D_HZ ? display_get(pick.id, D_HZ_N) : pick.f == D_SCALE ? display_get(pick.id, D_SCALE_N) : 4; }
@@ -386,6 +401,7 @@ static void layout(void) {
         push(EDGE, (ROOM - 8) / 2, L"Go back", 0, (Hit){ .what = H_BUTTON, .kind = K_DISPLAY, .f = D_KEEP, .v = 0 });
         push(EDGE + (ROOM + 8) / 2, (ROOM - 8) / 2, L"Keep", 1, (Hit){ .what = H_BUTTON, .kind = K_DISPLAY, .f = D_KEEP, .v = 1 }); Y += 36; card_off();
     }
+    scenes_card();
     for (int i = 0, n = display_count(); i < n; i++) live += display_get(display_id(i), D_ON) == 1;
     for (int i = 0, n = display_count(); i < n && i < 6; i++) {
         uint32_t id = display_id(i); if (!id) continue;
@@ -493,6 +509,7 @@ static void paint(HWND h) {
 static int at(int x, int y) { POINT p = { x, y }; for (int i = 0; i < hn; i++) if (PtInRect(&hits[i].r, p)) return i; return -1; }
 static void apply(Hit a, int v) {
     if (a.kind == K_DISPLAY) display_set(a.id, a.f, v); else if (a.kind == K_DEVICE || a.kind == K_APP || a.kind == K_MIC) audio_set(a.kind, a.id, a.f, v);
+    else if (a.kind == K_SCENE) scene_set(a.id, a.f, v);
     else if (a.kind == K_PLUGIN) plugin_set(a.id, a.f - PL_ITEM_AT, v);
 }
 static void slide(int x) {

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0 - 2026-12-25
+
+### Highlights
+
+- **Bring back a whole setup with one click.** Set your screens, sound, TV and lights the way you like them and keep that as a scene, such as *Work* or *Movie*. Use it again from the new *Scenes* page or the tray.
+
+- **Choose what a scene changes.** Displays, sound and plugins can each be left out, so a scene can change the lights and nothing else.
+
 ## 0.3.0 - 2026-12-25
 
 ### Highlights

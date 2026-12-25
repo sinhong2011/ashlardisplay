@@ -579,18 +579,20 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             v.col("side", ui.Box { w: .Fixed { pt: SIDE_W }, h: .Fill, gap: 4.0, pad: ui.Insets.all(12.0) }) { mut v =>
                 nav(mut v, "displays", tr(l, "Displays"), .Monitor, s.page == Page.Displays, Msg.Go { page: .Displays })
                 nav(mut v, "sound", tr(l, "Sound"), .Speaker, s.page == Page.Sound, Msg.Go { page: .Sound })
+                nav(mut v, "scenes", tr(l, "Scenes"), .Scenes, s.page == Page.Scenes, Msg.Go { page: .Scenes })
                 for p in s.plugins { if p.state == PLUG_ON { nav(mut v, "p${p.id}", tr(l, p.name), plugin_icon(p.icon), s.page == Page.Plugin && s.plugin == p.id, Msg.GoPlugin { id: p.id }) } }
                 v.spacer("gap", .Fill, .Fill)
                 if s.prefs.update == UP_FOUND { v.row("newer", ui.Box { pad: ui.Insets.xy(14.0, 6.0) }) { mut v => pill(mut v, "pill", tr(l, "Update available"), c_accent()) } }
                 nav(mut v, "settings", tr(l, "Settings"), .Gear, s.page == Page.Settings || s.page == Page.News, Msg.Go { page: .Settings })
             }
             let come = v.style(ui.Style { fade_enter: true, enter_dy: 12.0, transition: .Curve(ui.motion.SETTLE.enter) })
-            let name = match s.page { .Displays => "p_displays", .Sound => "p_sound", .Plugin => "p_plugin${s.plugin}", .Settings => "p_settings", .News => "p_news" }
+            let name = match s.page { .Displays => "p_displays", .Sound => "p_sound", .Scenes => "p_scenes", .Plugin => "p_plugin${s.plugin}", .Settings => "p_settings", .News => "p_news" }
             v.scroll(name, ui.Box { h: .Fill, style: come }) { mut v =>
                 v.col("body", ui.Box { gap: 10.0, style: page }) { mut v =>
                     match s.page {
                         .Displays => displays_page(s, mut v)
                         .Sound => sound_page(s, mut v)
+                        .Scenes => scenes_page(s, mut v)
                         .Plugin => plugin_page(s, mut v)
                         .Settings => settings_page(s, mut v)
                         .News => news_page(s, mut v)

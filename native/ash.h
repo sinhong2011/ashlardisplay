@@ -10,7 +10,7 @@
 #include <stdint.h>
 #include "ash_plugin.h"
 
-enum { K_DISPLAY = 0, K_DEVICE = 1, K_APP = 2, K_PLUGIN = 3, K_PREF = 4, K_SHOP = 5, K_MIC = 6 };
+enum { K_DISPLAY = 0, K_DEVICE = 1, K_APP = 2, K_PLUGIN = 3, K_PREF = 4, K_SHOP = 5, K_MIC = 6, K_SCENE = 7 };
 
 // Display fields.
 enum { D_W, D_H, D_HZ, D_PRIMARY, D_BRIGHT, D_CONTRAST, D_HDR_OK, D_HDR, D_REVERT, D_KEEP, D_HZ_N, D_SDR, D_LEVEL,
@@ -31,6 +31,8 @@ enum { P_HOTKEYS = 1, P_AUTOSTART, P_SYNC, P_BACKDROP, P_VISIBLE, P_LANG, P_LANG
 // P_UPDATE reads what the updater is doing, and is set to what it should do.
 enum { UP_IDLE, UP_CHECK, UP_NEWEST, UP_FOUND, UP_LOAD, UP_INSTALL, UP_OFFLINE, UP_BAD, UP_FOLDER, UP_REFUSED };
 enum { S_STATE, S_HERE }; // a published plugin: how its download goes, as UP_*, and whether it is installed. Setting S_STATE installs it.
+// A scene. SCN_HAS and SCN_SKIP are made of 1 displays, 2 sound, 4 plugins. SCN_ACTIVE: what is set now matches it. Setting SCN_APPLY, SCN_STORE (take the current setup) or SCN_DELETE does that.
+enum { SCN_ICON = 1, SCN_ACTIVE, SCN_BUSY, SCN_MISSED, SCN_HAS, SCN_SKIP, SCN_APPLY, SCN_STORE, SCN_DELETE };
 enum { UP_DO_CHECK = 1, UP_DO_INSTALL, UP_DO_PAGE };
 
 typedef struct { CRITICAL_SECTION cs; HANDLE wake; } Worker;
@@ -49,7 +51,7 @@ void cfg_set_text_in(const wchar_t *section, const wchar_t *key, const wchar_t *
 
 void display_start(void); void display_stop(void); void display_refresh(void); void display_brightness(int value, int relative);
 int display_count(void); uint32_t display_id(int ix);
-int display_get(uint32_t id, int f); void display_set(uint32_t id, int f, int v);
+int display_get(uint32_t id, int f); void display_set(uint32_t id, int f, int v); void display_set_one(uint32_t id, int f, int v);
 int display_text(uint32_t id, uint8_t *out, size_t cap);
 
 enum { PIC_PX = 48, PIC_BYTES = PIC_PX * PIC_PX * 4 };
@@ -68,6 +70,8 @@ int plugin_set_text(uint32_t id, int item, const uint8_t *s, size_t n); void plu
 
 void update_begin(void); void update_start(void); void update_stop(void); int update_get(int f); void update_set(int f, int v); void update_text(int f, wchar_t *out, size_t cap); int update_notes(uint8_t *out, size_t cap);
 int shop_count(void); int shop_get(uint32_t id, int f); void shop_fetch(uint32_t id); void shop_name(uint32_t id, wchar_t *out, size_t cap); int plugin_here(const wchar_t *file);
+void scene_start(void); void scene_stop(void); int scene_count(void); uint32_t scene_id(int ix); int scene_get(uint32_t id, int f); void scene_set(uint32_t id, int f, int v);
+void scene_name(uint32_t id, wchar_t *out, size_t cap); uint32_t scene_keep(uint32_t id, int icon, const uint8_t *text, size_t n);
 void tray_init(void); void tray_start(void); void tray_stop(void); void tray_hide_main(void); void tray_prefs_changed(void);
 void tray_show_main(void); void tray_quit(void);
 HICON icon_tray(int px); HICON icon_app(int px);

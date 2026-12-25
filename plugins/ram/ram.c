@@ -182,10 +182,10 @@ static int items(AshItem *out, int cap) {
     else snprintf(t, sizeof t, "%s", tr(st == NO_RAM ? "OpenRGB lists no RAM. It may need its PawnIO driver and administrator rights." : "Start OpenRGB and turn on its SDK server. This page connects by itself."));
     ADD(tr("RAM lights"), t, .kind = ASH_LINE, .icon = ASH_ICON_LIGHT);
     if (st != READY) { ADD(tr(st == NO_RAM ? "No RAM found" : "OpenRGB is not running"), "", .kind = ASH_PILL, .value = st == NO_RAM ? ASH_WARN : ASH_QUIET); return l.n; }
-    ADD(tr("RAM lights"), "", .kind = ASH_SWITCH, .id = I_ON, .value = o, .flags = ASH_TRAY_HEAD);
-    ADD(tr("Brightness"), "", .kind = ASH_SLIDER, .id = I_BRIGHT, .icon = ASH_ICON_LIGHT, .value = b, .flags = o ? 0 : ASH_FADED);
+    ADD(tr("RAM lights"), "", .kind = ASH_SWITCH, .id = I_ON, .value = o, .flags = ASH_TRAY_HEAD | ASH_SCENE);
+    ADD(tr("Brightness"), "", .kind = ASH_SLIDER, .id = I_BRIGHT, .icon = ASH_ICON_LIGHT, .value = b, .flags = ASH_SCENE | (o ? 0 : ASH_FADED));
     ADD(tr("Colour"), "", .kind = ASH_LINE, .icon = ASH_ICON_COLOR);
-    for (size_t i = 0; i < _countof(C); i++) ADD(tr(C[i].name), "", .kind = ASH_COLOR, .id = I_COLOR, .value = C[i].rgb, .flags = ASH_TRAY | (o && c == C[i].rgb ? ASH_MAIN : 0));
+    for (size_t i = 0; i < _countof(C); i++) ADD(tr(C[i].name), "", .kind = ASH_COLOR, .id = I_COLOR, .value = C[i].rgb, .flags = ASH_TRAY | ASH_SCENE | (o && c == C[i].rgb ? ASH_MAIN : 0));
     return l.n;
 }
 static void set(int32_t id, int32_t v) {
