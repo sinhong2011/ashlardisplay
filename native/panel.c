@@ -6,6 +6,7 @@
 #include <math.h>
 #include <shellapi.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <windowsx.h>
 
 // GDI+'s C entry points; its own headers are C++ only.
@@ -20,6 +21,7 @@ GP(int, GdipCreatePath, int, Gp **) GP(int, GdipAddPathArc, Gp *, R, R, R, R, R,
 GP(int, GdipFillPath, Gp *, Gp *, Gp *) GP(int, GdipDrawPath, Gp *, Gp *, Gp *) GP(int, GdipDrawLine, Gp *, Gp *, R, R, R, R)
 GP(int, GdipCreatePen1, DWORD, R, int, Gp **) GP(int, GdipDeletePen, Gp *) GP(int, GdipSetPenLineCap197819, Gp *, int, int, int)
 GP(int, GdipCreateBitmapFromScan0, int, int, int, int, BYTE *, Gp **) GP(int, GdipGetImageGraphicsContext, Gp *, Gp **)
+GP(int, GdipDrawImageRect, Gp *, Gp *, R, R, R, R) GP(int, GdipSetInterpolationMode, Gp *, int) GP(int, GdipSetPixelOffsetMode, Gp *, int)
 GP(int, GdipCreateHICONFromBitmap, Gp *, HICON *) GP(int, GdipDisposeImage, Gp *)
 
 static Gp *round_path(R x, R y, R w, R h, R r) {
@@ -237,19 +239,30 @@ static void slider(const wchar_t *sign, int v, int muted, DWORD tint, int kind, 
     text(F_SIGN, mute < 0 ? C_SOFT : muted ? 0xffa4a9b3 : 0xffffffff, EDGE - 2, y, 24, 24, 1, sign);
     Y += 34;
 }
-// One app on one line: mute, name, volume, and a button with the picture of the output it plays on.
+// An app's own icon, `s` points wide; 0 when it has none (yet).
+static int app_icon(uint32_t id, int x, int y, int s) {
+    static struct { uint32_t id; Gp *b; } F[48]; static int n; int i = 0; while (i < n && F[i].id != id) i++;
+    if (i == n) {
+        static uint8_t t[PIC_BYTES]; uint8_t *px; if (n == 48 || pic_get(id, t, sizeof t) != 1 || !(px = malloc(PIC_BYTES))) return 0;
+        for (int k = 0; k < PIC_BYTES; k += 4) { px[k] = t[k + 2]; px[k + 1] = t[k + 1]; px[k + 2] = t[k]; px[k + 3] = t[k + 3]; }
+        if (GdipCreateBitmapFromScan0(PIC_PX, PIC_PX, PIC_PX * 4, 0x26200A, px, &F[n].b)) { free(px); return 0; } // it draws from px, so px stays
+        F[n++].id = id;
+    }
+    if (!dry) { GdipSetInterpolationMode(G, 7); GdipSetPixelOffsetMode(G, 2); GdipDrawImageRect(G, F[i].b, x * K, y * K, s * K, s * K); GdipSetPixelOffsetMode(G, 0); }
+    return 1;
+}
+// One app on one line: its icon, which mutes it, name, volume, and a button with the picture of the output it plays on.
 // `to` names that output; `own` says the app was sent there and does not just follow the main one. No button without `out`.
 static void app_row(uint32_t id, const wchar_t *name, const wchar_t *out, const wchar_t *to, int own) {
-    int v = audio_get(K_APP, id, A_VOL), muted = audio_get(K_APP, id, A_MUTE) == 1, x = EDGE + 142, w = 110, y = Y + 6, held; wchar_t num[8];
+    int v = audio_get(K_APP, id, A_VOL), muted = audio_get(K_APP, id, A_MUTE) == 1, x = EDGE + 162, w = 90, y = Y + 6, held; wchar_t num[8];
     if (hot == hn || muted) box(EDGE - 4, y - 2, 28, 28, 14, hot == hn ? C_HOVER : 0xff3a3d44);
-    int level = audio_get(K_APP, id, A_LEVEL);       // bars in place of the speaker while it plays; the speaker is back under the pointer
-    if (level > 0 && !muted && hot != hn) bars(EDGE + 4, y + 12, level);
-    else text(F_SIGN, muted ? 0xff8a8f9a : C_TEXT, EDGE - 2, y, 24, 24, 1, muted ? L"\xE74F" : L"\xE767");
+    int level = audio_get(K_APP, id, A_LEVEL);       // the icon turns into a speaker under the pointer, and stays one while muted
+    if (muted || hot == hn || !app_icon(id, EDGE, y + 2, 20)) text(F_SIGN, muted ? 0xff8a8f9a : C_TEXT, EDGE - 2, y, 24, 24, 1, muted ? L"\xE74F" : L"\xE767");
     hint(EDGE - 4, y - 2, 28, 28, muted ? L"Unmute %s" : L"Mute %s", name);
     hit(EDGE - 4, y - 2, 28, 28, (Hit){ .what = H_BUTTON, .kind = K_APP, .id = id, .f = A_MUTE, .v = !muted });
     if ((held = drag == hn)) v = drag_v;
     v = v < 0 ? 0 : v > 100 ? 100 : v; swprintf_s(num, 8, L"%d%%", v);
-    text(level > 0 ? F_BOLD : F_BODY, muted ? C_SOFT : C_TEXT, EDGE + 32, y, held ? 60 : 104, 24, 0, name); if (held) text(F_SMALL, C_TEXT, EDGE + 92, y, 42, 24, 2, num); // the number shows while it changes
+    text(level > 0 ? F_BOLD : F_BODY, muted ? C_SOFT : C_TEXT, EDGE + 32, y, held ? 80 : level > 0 ? 104 : 124, 24, 0, name); if (held) text(F_SMALL, C_TEXT, EDGE + 112, y, 42, 24, 2, num); else bars(EDGE + 142, y + 12, level); // the number shows while it changes
     R part = ease(key_of(K_APP, id, A_VOL), v / 100.0f); if (held) { part = v / 100.0f; ease_set(key_of(K_APP, id, A_VOL), part); }
     R go = (w - 16) * part;
     box(x, y + 4, w, 16, 8, C_WELL); box(x, y + 4, go + 16, 16, 8, muted ? 0xff747985 : C_FILL); box(x + go + 2, y + 6, 12, 12, 6, muted ? 0xffc4c7ce : 0xffffffff);
