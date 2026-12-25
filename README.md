@@ -150,7 +150,7 @@ plugins\lgtv\build.cmd
 plugins\ram\build.cmd
 ```
 
-The default clone is `main`, which holds released versions. Day-to-day work happens on `develop`.
+The default clone is `develop`. Released versions are on `main` and in [Releases](https://github.com/sinhong2011/ashlardisplay/releases).
 
 `tools\package.ps1` builds everything and puts the files of a release into `dist\`. Close AshlarDisplay first: a running copy locks `ashlardisplay.exe`.
 

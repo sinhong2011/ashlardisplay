@@ -150,7 +150,7 @@ plugins\lgtv\build.cmd
 plugins\ram\build.cmd
 ```
 
-默认克隆的是 `main`，其中只有已发行的版本。日常开发在 `develop`。
+默认克隆的是 `develop`。已发行的版本在 `main` 与 [Releases](https://github.com/sinhong2011/ashlardisplay/releases)。
 
 `tools\package.ps1` 会构建全部文件，并把发行文件放到 `dist\`。请先关闭 AshlarDisplay：正在运行的程序会锁住 `ashlardisplay.exe`。
 

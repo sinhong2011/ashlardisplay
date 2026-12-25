@@ -5,7 +5,7 @@
 | Branch | Holds | Starts from | Merges into |
 |---|---|---|---|
 | `main` | Released versions only | | |
-| `develop` | The next version | | |
+| `develop` | The next version; GitHub's default branch | | |
 | `feature/<name>` | One change | `develop` | `develop` |
 | `release/<version>` | Final fixes before a release | `develop` | `main` and `develop` |
 | `hotfix/<version>` | An urgent fix to a released version | `main` | `main` and `develop` |

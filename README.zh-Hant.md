@@ -150,7 +150,7 @@ plugins\lgtv\build.cmd
 plugins\ram\build.cmd
 ```
 
-預設複製的是 `main`，其中只有已發行的版本。日常開發在 `develop`。
+預設複製的是 `develop`。已發行的版本在 `main` 與 [Releases](https://github.com/sinhong2011/ashlardisplay/releases)。
 
 `tools\package.ps1` 會建置全部檔案，並把發行檔放到 `dist\`。請先關閉 AshlarDisplay：執行中的程式會鎖住 `ashlardisplay.exe`。
 
