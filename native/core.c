@@ -3,6 +3,9 @@
 #include <shlobj.h>
 #include <stdio.h>
 
+// A window program: Windows opens no console beside it. The entry point stays the ordinary main.
+#pragma comment(linker, "/subsystem:windows /entry:mainCRTStartup")
+
 volatile LONG g_stop = 0;
 
 uint32_t ash_hash(const wchar_t *s) {

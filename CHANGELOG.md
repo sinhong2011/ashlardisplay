@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- No black console window beside the app any more.
+
 ## 0.2.0
 
 - The download is one file, `ashlardisplay.exe`.
