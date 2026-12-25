@@ -209,11 +209,20 @@ fn value_text(mut v: ui.View<Msg>, num: str) {
     let st = v.style(ui.Style { font: ui.Font.sized(13.0, F_TEXT), color: .Some(c_soft()), text_align: .Some(.Right) })
     v.text_box("num", num, .Fixed { pt: 48.0 }, .Hug, st)
 }
+/// An app's own icon, or `what` when there is none. Always 20 points wide.
+fn face(mut v: ui.View<Msg>, image: ui.ImageId, what: Ico) {
+    if image.is_none() { icon(mut v, "icon", what, 16.0, c_soft()) } else { v.image("icon", ui.Size { w: 20.0, h: 20.0 }, image) }
+}
 /// A settings line with a name, a short explanation and whatever `body` puts at its end.
 @inline
 fn line(mut v: ui.View<Msg>, key: str, what: Ico, label: str, about: str, body: |mut ui.View<Msg>| -> ()) {
+    line_with(mut v, key, ui.ImageId.none(), what, label, about) { mut v => body(mut v) }
+}
+/// The same with a picture in front, when there is one.
+@inline
+fn line_with(mut v: ui.View<Msg>, key: str, image: ui.ImageId, what: Ico, label: str, about: str, body: |mut ui.View<Msg>| -> ()) {
     v.row(key, ui.Box { align: .Center, gap: 14.0, min_h: 50.0, pad: ui.Insets.xy(ROW_PAD, if about == "" { 7.0 } else { 11.0 }) }) { mut v =>
-        icon(mut v, "icon", what, 16.0, c_soft())
+        face(mut v, image, what)
         v.col("names", ui.Box { gap: 2.0 }) { mut v =>
             say(mut v, "label", label, 14.0, F_TEXT, c_text())
             if about != "" { note(mut v, "about", about) }

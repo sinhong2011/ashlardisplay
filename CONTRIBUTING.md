@@ -1,0 +1,37 @@
+# Working on AshlarDisplay
+
+## Branches (Git Flow)
+
+| Branch | Holds | Starts from | Merges into |
+|---|---|---|---|
+| `main` | Released versions only | | |
+| `develop` | The next version | | |
+| `feature/<name>` | One change | `develop` | `develop` |
+| `release/<version>` | Final fixes before a release | `develop` | `main` and `develop` |
+| `hotfix/<version>` | An urgent fix to a released version | `main` | `main` and `develop` |
+
+Merge with `--no-ff`, so each change stays visible as one unit.
+
+## Checks
+
+Every pull request, and every push to `main` or `develop`, runs the tests and builds the app on GitHub (`.github/workflows/ci.yml`). The finished zip is attached to the run for 14 days.
+
+The compiler version is pinned in `tools/setup-ci.ps1`. When you move to a newer Blood, change the version and checksum there and update `package.lock` in the same commit.
+
+## Releasing
+
+Versions follow [Semantic Versioning](https://semver.org/). `package.blood` holds the number.
+
+1. Start the release branch: `git switch -c release/0.2.0 develop`
+2. Set the version in `package.blood` and add a `## 0.2.0` section to `CHANGELOG.md`. That section becomes the release notes.
+3. To try it first, tag the branch `v0.2.0-rc.1` and push the tag. It is published as a pre-release.
+4. Merge into `main`, tag that merge `v0.2.0`, then merge `main` back into `develop`.
+5. Push `main`, `develop` and the tag.
+
+The tag starts `.github/workflows/release.yml`. It stops if the tag is not on `main`, or does not match `package.blood` and `CHANGELOG.md`. Otherwise it tests, builds and publishes a zip with its SHA-256 checksum.
+
+A hotfix goes the same way from `hotfix/0.2.1`, started from `main`.
+
+The program is not code-signed, so Windows SmartScreen may warn the first time a download is opened.
+
+To make the same zip yourself, close AshlarDisplay and run `powershell -ExecutionPolicy Bypass -File tools\package.ps1`. It lands in `dist\`.

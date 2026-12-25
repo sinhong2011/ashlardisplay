@@ -168,6 +168,7 @@ static int scan_apps(IMMDevice *dev, const Item *on, const Item *dv, int dn, Ite
             else { IAudioSessionControl2_GetProcessId(c2, &pid); app_name(pid, file, it.name, 128); }
             if (it.name[0] && pid != GetCurrentProcessId()) { // this app plays only what fx.c processed
                 it.id = ash_hash(file);          // one row per program, however many streams it has
+                pic_want(it.id, pid);
                 IAudioMeterInformation *m = NULL;
                 if (st == AudioSessionStateActive && SUCCEEDED(IAudioSessionControl_QueryInterface(c, &IID_IAudioMeterInformation, (void **)&m))) meter_add(m, K_APP, it.id, tag_of(on->id));
                 const Want *w = want_for(q, qn, K_APP, it.id);

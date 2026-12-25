@@ -1,19 +1,114 @@
+<div align="center">
+
+![AshlarDisplay: your screens and sound, in one place](docs/media/hero.png)
+
 # AshlarDisplay
 
-A Windows app for your screens and sound, with plugins such as an LG TV remote and RAM lighting. Written in [Blood](https://blood-lang.org/) with a small C layer for Windows APIs.
+Your screens and sound, in one place. For Windows.
 
-## Build
+[Download](../../releases/latest) · [Film (28 s)](docs/media/ashlardisplay.mp4) · [What's new](CHANGELOG.md) · [Contribute](CONTRIBUTING.md)
+
+</div>
+
+AshlarDisplay puts brightness, display settings, and the volume and output of every app in one small window, with the everyday controls in a tray panel. Plugins add an LG TV remote and RAM lighting.
+
+<p align="center"><a href="docs/media/ashlardisplay.mp4"><img src="docs/media/demo.gif" width="860" alt="Preview: dimming a screen to black, sending an app to headphones, an LG TV and RAM lights"></a></p>
+
+## What it does
+
+### Displays
+
+![Displays page](docs/media/displays.png)
+
+- **Brightness down to black.** Above 30% the slider moves the monitor itself, or Windows' SDR brightness in HDR. Below that it keeps dimming, to black at 0%.
+- **Modes.** Resolution, refresh rate, scale, rotation, HDR, mirroring, and which screens are on. A risky change goes back by itself after 15 seconds unless you keep it.
+- **Arrangement.** Drag the displays into place.
+- **Picture.** Contrast, warmth, gamma and image contrast for each display.
+
+### Sound
+
+![Sound page](docs/media/sound.png)
+
+- **Each app** has its own volume, mute and output device.
+- **Boost and equaliser** for the apps you choose: up to 300%, five bands and ready-made settings. No driver to install.
+- **See what is playing.** Moving bars mark the apps and devices making sound now.
+- **Devices.** Choose the default output and microphone, and set their volume.
+
+### Tray panel
+
+![Tray panel](docs/media/tray.png)
+
+Click the tray icon for brightness, HDR, sound, each app's volume and output, the TV and the lights. Double-click it for the full window.
+
+Shortcuts can be turned on in Settings: `Ctrl`+`Alt`+`Page Up` or `Page Down` changes brightness, and `Ctrl`+`Alt`+`M` mutes sound.
+
+### Plugins
+
+![LG TV and RAM lights plugins](docs/media/plugins.png)
+
+| Plugin | Gives you | Needs |
+|---|---|---|
+| **LG TV** | Power, volume, sound output, input, apps, remote buttons and screen off. Can turn the TV on and off with the PC | An LG webOS TV on your home network |
+| **RAM lights** | On and off, brightness and colour | [OpenRGB](https://openrgb.org/) with its SDK server running |
+
+Turn plugins on or off in Settings, or delete a plugin's DLL to leave it out entirely.
+
+### Languages
+
+![The app in English, Traditional Chinese and Simplified Chinese](docs/media/languages.png)
+
+English, 繁體中文 and 简体中文. The app follows Windows unless you choose one in Settings.
+
+## Install
+
+You need 64-bit Windows 11. Windows 10 has not been tested.
+
+1. Download `AshlarDisplay-<version>-windows-x64.zip` from [Releases](../../releases/latest).
+2. Unzip it anywhere and open `ashlardisplay.exe`. There is no installer. Keep the `plugins` folder beside it.
+3. The program is not code-signed, so Windows SmartScreen may warn the first time. To check the download, compare its hash with `SHA256SUMS.txt` from the same release:
+
+   ```powershell
+   Get-FileHash AshlarDisplay-*-windows-x64.zip
+   ```
+
+**To update,** quit from the tray, then replace the folder.
+
+**To remove,** turn off *Start with Windows* in Settings, quit, then delete the folder and `%LOCALAPPDATA%\AshlarDisplay`.
+
+## Privacy
+
+The app has no account, telemetry or update check. Only the plugins use the network: LG TV talks to the TV on your home network, and RAM lights talks to OpenRGB on this PC. Settings stay in `%LOCALAPPDATA%\AshlarDisplay\settings.ini`, with the TV's pairing key encrypted for your Windows user.
+
+## Things to know
+
+- Some monitors answer a locked control with their previous reply, so `display.c` cross-checks every DDC/CI reading before showing or writing it.
+- Below 30% brightness, a click-through black window does the dimming. It cannot cover exclusive full-screen games or the mouse pointer.
+- A change to resolution, refresh rate, rotation, main display, mirroring or which screens are on goes back after 15 seconds unless you keep it. Quitting also goes back.
+- Warmth, gamma and image contrast use the graphics card's gamma ramp. The original is restored on exit.
+- Setting the default sound device, an app's own output and SDR brightness uses private Windows interfaces, because there are no public ones.
+- LG TV plugin: the TV's certificate is pinned when you pair. The pairing key is encrypted for your Windows user in `%LOCALAPPDATA%\AshlarDisplay\settings.ini`.
+- Current LG firmware blocks the public test certificate that older open-source remotes attach, so pairing is unsigned. Unsigned apps can read OLED light but cannot change it or the picture mode.
+- The window shows Mica. Windows turns the tint off while the window is in the background.
+- Colours are close to solid because Windows blends see-through layers differently on HDR screens. Check looks on the real screen, not in a screenshot.
+- A sound output shows with the display of the same name. If two displays share a name, or none matches, it stays on the Sound page.
+- Boost and equaliser: the app's own sound is turned down to -60 dB, captured, processed and played by AshlarDisplay, so it is heard a little later. If AshlarDisplay is killed, a processed app stays nearly silent until AshlarDisplay starts again.
+- LG TV: remote buttons and the TV's own app list need more permissions than the first version asked for. Pair again on its page to get them.
+
+## Build it yourself
+
+You need [Blood](https://blood-lang.org/) 0.0.22, Clang, and the Visual Studio C++ tools with a Windows SDK. Use a Developer prompt, or set their paths in the `INCLUDE` and `LIB` user environment variables.
 
 ```powershell
+blood pkg fetch
 blood test
 blood build ashlardisplay.main -o ashlardisplay.exe
 plugins\lgtv\build.cmd
 plugins\ram\build.cmd
 ```
 
-Clang needs the MSVC and Windows SDK paths in the `INCLUDE` and `LIB` user environment variables, or a Developer prompt.
+`tools\package.ps1` builds everything and packs the release zip. [CONTRIBUTING.md](CONTRIBUTING.md) covers branches, automatic builds and releases.
 
-## Layout
+### Where things are
 
 | File | Holds |
 |---|---|
@@ -24,6 +119,7 @@ Clang needs the MSVC and Windows SDK paths in the `INCLUDE` and `LIB` user envir
 | `app_tests.blood` | Headless tests |
 | `native/display.c` | Modes, HDR, SDR brightness, DDC/CI brightness and contrast |
 | `native/audio.c` | Outputs, microphones, app volumes and app outputs (Core Audio) |
+| `native/picture.c` | The icons of the apps in the mixer |
 | `native/plugin.c` | Finds, loads and unloads plugins |
 | `native/ash_plugin.h` | The interface a plugin implements |
 | `plugins/lgtv/` | The LG TV plugin: webOS discovery, pairing, control and Wake-on-LAN |
@@ -33,30 +129,16 @@ Clang needs the MSVC and Windows SDK paths in the `INCLUDE` and `LIB` user envir
 
 Each native module has a worker thread and a locked snapshot. The UI reads the snapshot twice a second and never waits on hardware.
 
-## Plugins
+### Write a plugin
 
-A plugin is a DLL in the `plugins` folder beside `ashlardisplay.exe`. It exports `ash_plugin` and describes its controls as a list of items; the app draws them on a page of their own and, when asked, in the tray panel. `native/ash_plugin.h` is the whole interface and `plugins/lgtv/lgtv.c` is an example.
+A plugin is a DLL in the `plugins` folder. It exports `ash_plugin` and describes its controls as a list of items; the app draws them on a page of their own and, when asked, in the tray panel. [`native/ash_plugin.h`](native/ash_plugin.h) is the whole interface, and [`plugins/ram/ram.c`](plugins/ram/ram.c) is a small example.
 
-- Settings, Plugins turns each one on or off without restarting the app. Turn a plugin off before replacing its DLL.
-- Without `LG TV.dll` the app has no TV page, tray card or network code for it; the same goes for `RAM lights.dll`.
-- Languages: English, Traditional Chinese and Simplified Chinese, following Windows unless chosen in Settings. The text is
-  in `lang.blood` (window), `native/lang.c` (tray) and `plugins/lgtv/tv_text.h` (LG TV) and `plugins/ram/ram_text.h` (RAM lights).
-  Chinese is drawn in Microsoft JhengHei UI or Microsoft YaHei UI, letters and digits in Segoe UI (`native/font.c`).
-- LG TV: remote buttons and the TV's own app list need more permissions than the first version asked for. Pair again on its page to get them.
-- Boost and equaliser (Sound page) are off until you turn them on for an app. No driver is used: the app's own sound
-  is turned down to -60 dB, captured, processed and played by AshlarDisplay, so it is heard a little later. If
-  AshlarDisplay is killed, a processed app stays nearly silent until AshlarDisplay starts again.
-- A plugin runs inside the app with the same rights, so add only ones you trust.
+A plugin runs inside the app with the same rights, so add only ones you trust. Turn a plugin off before replacing its DLL.
 
-## Things to know
+### Translate
 
-- Some monitors answer a locked control with their previous reply, so `display.c` cross-checks every DDC/CI reading before showing or writing it.
-- Brightness above 30% moves the hardware: the monitor's own control, or Windows' SDR brightness in HDR. Below 30% a click-through black window dims further, to black at 0%. It cannot cover exclusive full-screen games or the mouse pointer.
-- A change to resolution, refresh rate, rotation, main display, mirroring or which screens are on goes back after 15 seconds unless you keep it. Quitting also goes back.
-- Warmth, gamma and image contrast use the graphics card's gamma ramp. The original is restored on exit.
-- Setting the default sound device, an app's own output and SDR brightness uses private Windows interfaces, because there are no public ones.
-- LG TV plugin: the TV's certificate is pinned when you pair. The pairing key is encrypted for your Windows user in `%LOCALAPPDATA%\AshlarDisplay\settings.ini`.
-- Current LG firmware blocks the public test certificate that older open-source remotes attach, so pairing is unsigned. Unsigned apps can read OLED light but cannot change it or the picture mode.
-- The window shows Mica. Windows turns the tint off while the window is in the background.
-- Colours are close to solid because Windows blends see-through layers differently on HDR screens. Check looks on the real screen, not in a screenshot.
-- A sound output shows with the display of the same name. If two displays share a name, or none matches, it stays on the Sound page.
+The text is in `lang.blood` (window), `native/lang.c` (tray), `plugins/lgtv/tv_text.h` and `plugins/ram/ram_text.h`. Chinese is drawn in Microsoft JhengHei UI or Microsoft YaHei UI, letters and digits in Segoe UI (`native/font.c`).
+
+## License
+
+[MIT](LICENSE). The pictures show the real interface with made-up devices. Product names and app icons belong to their owners.

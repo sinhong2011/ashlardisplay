@@ -12,6 +12,8 @@ extern service Native {
     fn get(kind: i32, id: u32, field: i32) -> i32 = "ash_get"
     fn set(kind: i32, id: u32, field: i32, value: i32) = "ash_set"
     fn text(kind: i32, id: u32, field: i32, mut out: [u8]) -> i32 = "ash_text"
+    /// An app's icon as `PIC_PX` squared RGBA: 1 when copied, 0 when it has none, -1 when not known yet.
+    fn picture(app: u32, mut out: [u8]) -> i32 = "ash_picture"
     fn plugin_text(id: u32, item: i32, text: [u8]) -> i32 = "ash_plugin_text"
 }
 
@@ -53,6 +55,7 @@ const A_FORM: i32 = 14
 const A_LEVEL: i32 = 15
 const A_ON: i32 = 16
 const P_LANG: i32 = 6
+const PIC_PX: u64 = 48
 // Plugin fields: an item is set at PL_ITEM plus its id.
 const PL_ENABLE: i32 = 3
 const PL_SCAN: i32 = 4
@@ -99,6 +102,9 @@ struct Display {
 
 /// An output, microphone or app. `level` is how loud it is now, 0 when silent, and `at` the `tag` of the output an app is heard on. `out` is the `tag` of the output an app was sent to, 0 for the default.
 struct Sound { id: u32, name: str, vol: i32 = 0, mute: bool = false, on: bool = false, tag: i32 = 0, out: i32 = 0, form: i32 = 10, level: i32 = 0, at: i32 = 0, fx: bool = false, bad: bool = false, boost: i32 = 0, eq: Vec<i32> = [50, 50, 50, 50, 50] }
+
+/// An app's icon on the graphics card; `none` for an app without one.
+struct Picture { id: u32, image: ui.ImageId }
 
 struct Item { kind: i32, id: i32 = 0, icon: i32 = 0, value: i32 = 0, flags: i32 = 0, partner: i32 = 0, label: str = "", about: str = "" }
 /// State: 0 off, 1 on, 2 would not start, 3 made for another version, 4 changing, 5 off after a restart.
@@ -177,6 +183,22 @@ fn read_sounds(kind: i32) -> Vec<Sound> needs { Native } {
         })
     }
     all
+}
+
+/// Uploads the icons of apps seen for the first time.
+fn read_pictures(host: u64, apps: Vec<Sound>, mut all: Vec<Picture>) needs { Native, ui.WindowHost } {
+    if host == 0u64 { return }
+    for x in apps {
+        let known = false
+        for p in all { if p.id == x.id { known = true } }
+        if known || all.len() >= 200u64 { continue }
+        let px: Vec<u8> = []
+        for _ in 0..PIC_PX * PIC_PX * 4u64 { px.push(0u8) }
+        let got = Native.picture(x.id, mut px)
+        if got < 0 { continue }
+        let raw: u32 = if got == 1 { ui.WindowHost.image(host, 0u64, px, PIC_PX, PIC_PX).to_u32() } else { 0u32 }
+        all.push(Picture { id: x.id, image: ui.ImageId { raw } })
+    }
 }
 
 fn read_plugins() -> Vec<Plugin> needs { Native } {

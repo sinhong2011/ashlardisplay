@@ -40,6 +40,9 @@ struct State {
     devices: Vec<Sound> = []
     apps: Vec<Sound> = []
     mics: Vec<Sound> = []
+    pictures: Vec<Picture> = []
+    /// The window, for uploading pictures; 0 in tests.
+    host: u64 = 0u64
     plugins: Vec<Plugin> = []
     /// The plugin whose page is open.
     plugin: u32 = 0u32
@@ -164,19 +167,20 @@ fn hauled(mut s: State, id: u32, dx: f32, dy: f32, k: f32, live: bool) -> bool {
 fn opening(mut s: State, id: u32, field: i32) { s.open = if s.open == field && s.open_id == id { 0 } else { field }; s.open_id = id }
 fn typing(mut s: State, id: u32, item: i32, move text: str) { s.typed = move text; s.typed_id = id; s.typed_item = item; s.refused = false }
 
-fn refresh(mut s: State) needs { Native } {
+fn refresh(mut s: State) needs { Native, ui.WindowHost } {
     s.displays = read_displays()
     s.revert = Native.get(DISPLAY, 0u32, 8)
     s.mirror = Native.get(DISPLAY, 0u32, D_MIRROR) == 1
     s.devices = read_sounds(DEVICE)
     s.apps = read_sounds(APP)
     s.mics = read_sounds(MIC)
+    read_pictures(s.host, s.apps, mut s.pictures)
     s.plugins = read_plugins()
     leave_missing(mut s)
     s.prefs = read_prefs()
 }
 
-fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { Native } {
+fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { Native, ui.WindowHost } {
     match move msg {
         .Tick => {
             // Nobody is looking at a hidden window, so it checks less often.
@@ -228,7 +232,7 @@ pub fn main() -> u8 {
         Native.start()
         defer Native.stop()
         let w = ui.Scene.new<Msg>(980.0, 760.0)
-        let s = State {}
+        let s = State { host: sh.host_handle() }
         ui.dispatch_with(mut w, mut s, Msg.Tick, draw, { mut s, move m, move c => handle(mut s, move m, move c) })
         sh.run_with(mut w, mut s, 16u64, draw, { mut s, move m, move c => handle(mut s, move m, move c) })
         0u8

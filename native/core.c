@@ -123,6 +123,7 @@ int32_t ash_get(int32_t kind, uint32_t id, int32_t f) {
     }
     return -1;
 }
+int32_t ash_picture(uint32_t app, uint8_t *out, size_t cap) { return pic_get(app, out, cap); }
 void ash_set(int32_t kind, uint32_t id, int32_t f, int32_t v) {
     switch (kind) {
     case K_DISPLAY: display_set(id, f, v); break;

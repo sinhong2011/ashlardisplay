@@ -89,7 +89,7 @@ test "what is playing is marked, with the output it plays on" {
     let s = sample()
     s.page = .Sound
     s.devices[1].tag = 22
-    let line = ui.key("window").child("root").child("p_sound").child("body").child("apps").child("a3").child("line").child("who").child("face")
+    let line = ui.key("window").child("root").child("p_sound").child("body").child("apps").child("a3").child("line").child("who").child("face").child("names")
     let w = ui.Scene.open<Msg>(1024, 980.0, 760.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
@@ -397,4 +397,17 @@ test "text follows the chosen language, and names stay as they are" {
     assert tr(s.prefs.lang, "Displays") == "显示器"
     assert tr(2, "LG TV SSCR2") == "LG TV SSCR2"
     assert fill(fill(tr(1, "{} at {} Hz"), "A"), "60") == "A，60 Hz"
+}
+
+test "an app shows its own icon, and a sign when it has none" {
+    let s = sample()
+    assert picture_of(s, 3u32).is_none()
+    s.pictures.push(Picture { id: 3u32, image: ui.ImageId { raw: 5u32 } })
+    assert picture_of(s, 3u32).raw == 5u32 && picture_of(s, 4u32).is_none()
+    s.page = .Sound
+    let w = ui.Scene.open<Msg>(1024, 980.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let r = w.rect_of(ui.key("window").child("root").child("p_sound").child("body").child("apps").child("a3").child("line").child("who").child("face").child("icon")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    assert r.w == 20.0 && r.h == 20.0
 }

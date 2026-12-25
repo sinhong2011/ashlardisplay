@@ -224,6 +224,11 @@ fn output_name(all: Vec<Sound>, x: Sound) -> str {
     if same > 1i32 && maker != "" { maker } else { name }
 }
 
+/// The icon an app brought along; `none` until it is known, or when it has none.
+fn picture_of(s: State, id: u32) -> ui.ImageId {
+    for p in s.pictures { if p.id == id { return p.image } }
+    ui.ImageId.none()
+}
 /// "Playing on LG TV", or just "Playing" when that output is unknown.
 fn playing_on(s: State, x: Sound) -> str {
     for d in s.devices { if x.at != 0 && d.tag == x.at { return fill(tr(s.prefs.lang, "Playing on {}"), output_name(s.devices, d)) } }
@@ -255,13 +260,16 @@ fn sound_row(s: State, mut v: ui.View<Msg>, x: Sound, kind: i32) {
             if kind != APP { press(mut v, fill(tr(l, "Use {}"), name), 8.0, c_well(), Msg.Set { kind, id: x.id, field: A_DEFAULT, value: 1 }) }
             v.row("face", ui.Box { w: .Fill, h: if kind == APP { .Hug } else { .Fill }, align: .Center, gap: 14.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
                 v.decorative()
-                if live { dance(mut v, "live", x.level, 20.0) }
-                else { icon(mut v, "icon", if kind == DEVICE { output_icon(x.form) } else if kind == MIC { .Mic } else { .Apps }, 16.0, c_soft()) }
+                face(mut v, if kind == APP { picture_of(s, x.id) } else { ui.ImageId.none() }, if kind == DEVICE { output_icon(x.form) } else if kind == MIC { .Mic } else if x.out < 0 { .Speaker } else { .Apps })
                 v.col("names", ui.Box { gap: 1.0 }) { mut v =>
                     say(mut v, "name", name, 14.0, if live { F_SEMI } else { F_TEXT }, c_text())
-                    if kind == APP && live { say(mut v, "where", playing_on(s, x), 12.0, F_TEXT, c_accent_text()) }
-                    if kind == DEVICE && live { say(mut v, "where", tr(l, "Playing"), 12.0, F_TEXT, c_accent_text()) }
-                    else if maker != "" { say(mut v, "maker", maker, 12.0, F_TEXT, c_dim()) }
+                    if kind != MIC && live {
+                        v.row("live", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                            dance(mut v, "bars", x.level, 13.0)
+                            // The dropdown beside it already names an output that was chosen.
+                            say(mut v, "where", if kind == APP && x.out == 0 { playing_on(s, x) } else { tr(l, "Playing") }, 12.0, F_TEXT, c_accent_text())
+                        }
+                    } else if maker != "" { say(mut v, "maker", maker, 12.0, F_TEXT, c_dim()) }
                 }
             }
         }
@@ -291,7 +299,7 @@ fn effect_rows(s: State, mut v: ui.View<Msg>, x: Sound) {
     let l = s.prefs.lang
     let (name, _) = split_name(x.name)
     let about = if x.bad { tr(l, "Windows would not hand over this app's sound.") } else if x.fx { tr(l, "On. Plays a moment later than usual.") } else { "" }
-    line(mut v, "top", .Speaker, name, about) { mut v =>
+    line_with(mut v, "top", picture_of(s, x.id), .Apps, name, about) { mut v =>
         toggle(mut v, "fx", fill(tr(l, "Boost and equaliser for {}"), name), x.fx, Msg.Set { kind: APP, id: x.id, field: A_FX, value: flag(!x.fx) })
     }
     if !x.fx { return }

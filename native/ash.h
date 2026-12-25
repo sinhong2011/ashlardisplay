@@ -47,6 +47,8 @@ int display_count(void); uint32_t display_id(int ix);
 int display_get(uint32_t id, int f); void display_set(uint32_t id, int f, int v);
 int display_text(uint32_t id, uint8_t *out, size_t cap);
 
+enum { PIC_PX = 48, PIC_BYTES = PIC_PX * PIC_PX * 4 };
+void pic_want(uint32_t id, DWORD pid); int pic_get(uint32_t id, uint8_t *out, size_t cap);
 void audio_start(void); void audio_look(void); void audio_toggle_mute(void);
 uint32_t audio_app(DWORD pid, wchar_t file[128]); int audio_route(DWORD pid, wchar_t key[300]);
 void fx_init(void); void fx_start(void); void fx_stop(void); int fx_get(uint32_t app, int f); void fx_set(uint32_t app, int f, int v);
