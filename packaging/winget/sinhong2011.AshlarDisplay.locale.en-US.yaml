@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 PackageIdentifier: sinhong2011.AshlarDisplay
-PackageVersion: 0.4.0
+PackageVersion: 0.5.0
 PackageLocale: en-US
 Publisher: sinhong2011
 PublisherUrl: https://github.com/sinhong2011
@@ -22,7 +22,7 @@ Tags:
 - sound
 - tray
 - volume
-ReleaseNotesUrl: https://github.com/sinhong2011/ashlardisplay/releases/tag/v0.4.0
+ReleaseNotesUrl: https://github.com/sinhong2011/ashlardisplay/releases/tag/v0.5.0
 InstallationNotes: Plugins install from Settings into a plugins folder beside the program. The program is not code-signed, so Windows SmartScreen may warn the first time.
 ManifestType: defaultLocale
 ManifestVersion: 1.28.0

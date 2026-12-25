@@ -27,11 +27,11 @@ Versions follow [Semantic Versioning](https://semver.org/). `package.blood` hold
 1. Start the release branch: `git switch -c release/0.2.0 develop`
 2. Set the version in `package.blood` and `native/version.h`, and add a `## 0.2.0 - 2027-01-31` section to `CHANGELOG.md` and to both files in `docs/changelog/`. See [Release notes](#release-notes).
 3. To try it first, tag the branch `v0.2.0-rc.1` and push the tag. It is published as a pre-release. The app does not offer pre-releases, and one does not update itself to the final version of the same number.
-4. Open a pull request from the release branch into `main` and merge it. Tag that merge `v0.2.0`, then open a pull request from `main` into `develop`.
+4. Open a pull request from the release branch into `main` and merge it with the subject `Release 0.2.0`. Tag that merge `v0.2.0`, then open a pull request from `main` into `develop`.
 5. Push the tag.
 6. A stable tag then stamps the Scoop and winget manifests from the published checksums. If the repository secret `PACKAGING_TOKEN` is set, it pushes `bucket/ashlardisplay.json` to [sinhong2011/scoop-bucket](https://github.com/sinhong2011/scoop-bucket) and opens the next [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) pull request. The token is a classic personal access token with the `public_repo` and `workflow` scopes. Without it, run `powershell -ExecutionPolicy Bypass -File tools\update-packages.ps1 0.2.0` and publish those files by hand. The first winget version has to be submitted by hand.
 
-The tag starts `.github/workflows/release.yml`. It stops if the tag is not on `main`, or does not match `package.blood` and `CHANGELOG.md`. Otherwise it checks, tests, builds and publishes `AshlarDisplay-<version>-win-x64.exe`, `ashlardisplay.exe`, the plugins, the change logs, the licences and `SHA256SUMS.txt`. The updater in 0.4.0 looks for `ashlardisplay.exe`; later versions accept either name. A re-run replaces the files of a release that is already public.
+The tag starts `.github/workflows/release.yml`. It stops if the tag is not on `main`, or does not match `package.blood` and `CHANGELOG.md`. Otherwise it checks, tests, builds and publishes `AshlarDisplay-<version>-win-x64.exe`, `ashlardisplay.exe`, the plugins, the change logs, the licences and `SHA256SUMS.txt`. The updater in 0.4.0 looks for `ashlardisplay.exe`; later versions accept either name. A re-run replaces the files of a release that is already public. A `v*` tag cannot move, so if the packages job fails after the release is public, run the Release workflow by hand and give it that tag.
 
 A hotfix goes the same way from `hotfix/0.2.1`, started from `main`.
 
