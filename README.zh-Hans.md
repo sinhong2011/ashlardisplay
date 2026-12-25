@@ -85,7 +85,7 @@ English、繁體中文和简体中文。除非你在设置中另选语言，程�
 
 ## 安装
 
-需要 64 位 Windows 11。Windows 10 尚未测试。
+需要 64 位 Windows 11，包括 Windows on ARM。Windows 10 尚未测试。
 
 **winget**
 
@@ -102,12 +102,12 @@ scoop install ashlardisplay
 
 **或直接下载文件**
 
-1. 从 [Releases](https://github.com/sinhong2011/ashlardisplay/releases/latest) 下载 `ashlardisplay.exe`。
-2. 放到专用文件夹后打开。没有安装程序。之后加入的插件会放在旁边的 `plugins` 文件夹。
+1. 从 [Releases](https://github.com/sinhong2011/ashlardisplay/releases/latest) 下载：64 位 Intel 或 AMD 用 `AshlarDisplay-<version>-win-x64.exe`，Windows on ARM 用 `AshlarDisplay-<version>-win-arm64.exe`。`ashlardisplay.exe` 是同一个 x64 程序。
+2. 放到专用文件夹后打开。没有安装程序。之后加入的插件会放在旁边的 `plugins` 文件夹。在 ARM 上，设置会从该发行版安装 ARM64 插件。
 3. 程序尚未签名，因此第一次运行时 Windows SmartScreen 可能会警告。若要核对下载文件，请把它的哈希值与同一发行版的 `SHA256SUMS.txt` 比较：
 
    ```powershell
-   Get-FileHash ashlardisplay.exe
+   Get-FileHash .\AshlarDisplay-*-win-*.exe
    ```
 
 Scoop 更新程序时会保留已安装的插件。winget 升级后，若插件不见了，请再到设置里安装一次。
@@ -138,7 +138,7 @@ Scoop 更新程序时会保留已安装的插件。winget 升级后，若插件�
 
 ## 自行构建
 
-你需要 [Blood](https://blood-lang.org/) 0.0.22、Clang，以及含 Windows SDK 的 Visual Studio C++ 工具。请使用 Developer prompt，或在用户环境变量 `INCLUDE` 与 `LIB` 设置它们的路径。
+你需要 [Blood](https://blood-lang.org/) 0.0.22、Clang，以及含 Windows SDK 的 Visual Studio C++ 工具。请使用 Developer prompt，或在用户环境变量 `INCLUDE` 与 `LIB` 设置它们的路径。ARM64 构建还需要 Visual Studio 的 ARM64 C++ 工具。
 
 ```powershell
 git clone https://github.com/sinhong2011/ashlardisplay.git
@@ -152,7 +152,7 @@ plugins\ram\build.cmd
 
 默认克隆的是 `develop`。已发行的版本在 `main` 与 [Releases](https://github.com/sinhong2011/ashlardisplay/releases)。
 
-`tools\package.ps1` 会构建全部文件，并把发行文件放到 `dist\`。请先关闭 AshlarDisplay：正在运行的程序会锁住 `ashlardisplay.exe`。
+`tools\package.ps1` 会构建全部文件，并把发行文件放到 `dist\`。`tools\package.ps1 -Arch arm64` 会把 ARM64 文件放到 `dist-arm64\`。请先关闭 AshlarDisplay：正在运行的程序会锁住 `ashlardisplay.exe`。
 
 ### 文件位置
 

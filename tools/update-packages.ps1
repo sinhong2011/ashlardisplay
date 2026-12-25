@@ -1,6 +1,7 @@
 # Writes the Scoop and winget manifests for a release.
 #   tools\update-packages.ps1 0.4.0
-# Reads ashlardisplay.exe and its SHA-256 from that GitHub Release, or from -Sums.
+# Reads the x64 program and its SHA-256 from that GitHub Release, or from -Sums.
+# An ARM64 program in the same sums is added to both manifests when it is present.
 #   tools\update-packages.ps1 -SelfTest
 param(
     [Parameter(Position = 0)][string]$Version = '',
@@ -25,6 +26,12 @@ function Get-ReleaseDate($Value) {
     }
     throw "The date $text is not yyyy-MM-dd."
 }
+function Get-SumHash([string]$Path, [string]$Name) {
+    $pat = [regex]::Escape($Name)
+    $line = Get-Content $Path | Where-Object { $_ -match "$pat$" } | Select-Object -First 1
+    if ($line -match "^([0-9a-f]{64})\s+$pat$") { return $Matches[1] }
+    return $null
+}
 
 if ($SelfTest) {
     $tmp = Join-Path ([IO.Path]::GetTempPath()) 'ashlardisplay-packages-self-test'
@@ -33,6 +40,7 @@ if ($SelfTest) {
     Copy-Item (Join-Path $repo 'packaging\scoop\ashlardisplay.json') (Join-Path $tmp 'packaging\scoop\ashlardisplay.json')
     Copy-Item (Join-Path $repo 'packaging\winget\*') (Join-Path $tmp 'packaging\winget')
     $hash = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    $arm = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
     $sums = Join-Path $tmp 'SHA256SUMS.txt'
     [IO.File]::WriteAllText($sums, "$hash  AshlarDisplay-1.2.3-win-x64.exe`n")
     $installer = Join-Path $tmp 'packaging\winget\sinhong2011.AshlarDisplay.installer.yaml'
@@ -48,6 +56,12 @@ if ($SelfTest) {
             $stamped = (Select-String -Path $installer -Pattern '^ReleaseDate:\s*(.+)$').Matches[0].Groups[1].Value.Trim()
             if ($stamped -ne '2026-01-02') { throw "ReleaseDate $stamped is not 2026-01-02." }
         }
+        [IO.File]::WriteAllText($sums, "$hash  AshlarDisplay-1.2.3-win-x64.exe`n$arm  AshlarDisplay-1.2.3-win-arm64.exe`n")
+        & $PSCommandPath -Version '1.2.3' -Sums $sums -Date '2026-01-02' -Directory $tmp
+        & (Join-Path $PSScriptRoot 'check-packages.ps1') -Version '1.2.3' -Directory $tmp
+        $scoop = Get-Content (Join-Path $tmp 'packaging\scoop\ashlardisplay.json') -Raw | ConvertFrom-Json
+        if ([string]$scoop.architecture.arm64.hash -ne $arm) { throw 'The Scoop manifest did not take the ARM64 hash.' }
+        if (-not (Select-String -Path $installer -Pattern 'Architecture: arm64' -Quiet)) { throw 'The winget manifest has no ARM64 installer.' }
     } finally {
         Set-Location $repo
         Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
@@ -61,12 +75,12 @@ Set-Location $root
 
 $tag = "v$Version"
 $exeName = "AshlarDisplay-$Version-win-x64.exe"
-$exePat = [regex]::Escape($exeName)
+$armName = "AshlarDisplay-$Version-win-arm64.exe"
 if ($Sums) {
     if (-not (Test-Path $Sums)) { throw "$Sums is missing." }
-    $line = Get-Content $Sums | Where-Object { $_ -match "$exePat$" } | Select-Object -First 1
-    if ($line -notmatch "^([0-9a-f]{64})\s+$exePat$") { throw "$Sums has no hash for $exeName." }
-    $hash = $Matches[1]
+    $hash = Get-SumHash $Sums $exeName
+    if (-not $hash) { throw "$Sums has no hash for $exeName." }
+    $armHash = Get-SumHash $Sums $armName
     if (-not $Date) { $Date = [DateTime]::UtcNow.ToString('yyyy-MM-dd') }
     else { $Date = Get-ReleaseDate $Date }
 } else {
@@ -75,9 +89,9 @@ if ($Sums) {
     New-Item -ItemType Directory $tmp | Out-Null
     gh release download $tag --repo sinhong2011/ashlardisplay --pattern SHA256SUMS.txt --dir $tmp
     if ($LASTEXITCODE -ne 0) { throw "Could not download SHA256SUMS.txt from $tag." }
-    $line = Get-Content (Join-Path $tmp 'SHA256SUMS.txt') | Where-Object { $_ -match "$exePat$" } | Select-Object -First 1
-    if ($line -notmatch "^([0-9a-f]{64})\s+$exePat$") { throw "SHA256SUMS.txt of $tag has no hash for $exeName." }
-    $hash = $Matches[1]
+    $hash = Get-SumHash (Join-Path $tmp 'SHA256SUMS.txt') $exeName
+    if (-not $hash) { throw "SHA256SUMS.txt of $tag has no hash for $exeName." }
+    $armHash = Get-SumHash (Join-Path $tmp 'SHA256SUMS.txt') $armName
     $published = gh release view $tag --repo sinhong2011/ashlardisplay --json publishedAt --jq .publishedAt
     if ($LASTEXITCODE -ne 0 -or -not $published) { throw "Could not read the publish date of $tag." }
     if (-not $Date) { $Date = Get-ReleaseDate $published }
@@ -92,6 +106,32 @@ $scoopPath = Join-Path $root 'packaging/scoop/ashlardisplay.json'
 $winget = Join-Path $root 'packaging/winget'
 $localePath = Join-Path $winget 'sinhong2011.AshlarDisplay.locale.en-US.yaml'
 
+$armScoop = ''
+$armAuto = ''
+$armWinget = ''
+if ($armHash) {
+    $armUrl = "https://github.com/sinhong2011/ashlardisplay/releases/download/$tag/$armName"
+    $armScoop = @"
+,
+        "arm64": {
+            "url": "$armUrl#/ashlardisplay.exe",
+            "hash": "$armHash"
+        }
+"@
+    $armAuto = @"
+,
+            "arm64": {
+                "url": "https://github.com/sinhong2011/ashlardisplay/releases/download/v`$version/AshlarDisplay-`$version-win-arm64.exe#/ashlardisplay.exe"
+            }
+"@
+    $armWinget = @"
+
+- Architecture: arm64
+  InstallerUrl: $armUrl
+  InstallerSha256: $($armHash.ToUpperInvariant())
+"@
+}
+
 $scoop = @"
 {
     "version": "$Version",
@@ -102,7 +142,7 @@ $scoop = @"
         "64bit": {
             "url": "$scoopUrl",
             "hash": "$hash"
-        }
+        }$armScoop
     },
     "bin": "ashlardisplay.exe",
     "shortcuts": [
@@ -117,7 +157,7 @@ $scoop = @"
         "architecture": {
             "64bit": {
                 "url": "https://github.com/sinhong2011/ashlardisplay/releases/download/v`$version/AshlarDisplay-`$version-win-x64.exe#/ashlardisplay.exe"
-            }
+            }$armAuto
         }
     }
 }
@@ -148,7 +188,7 @@ ReleaseDate: $Date
 Installers:
 - Architecture: x64
   InstallerUrl: $url
-  InstallerSha256: $($hash.ToUpperInvariant())
+  InstallerSha256: $($hash.ToUpperInvariant())$armWinget
 ManifestType: installer
 ManifestVersion: 1.28.0
 
@@ -157,4 +197,5 @@ $locale = Get-Content $localePath -Raw
 $locale = [regex]::Replace($locale, '(?m)^PackageVersion: .+$', "PackageVersion: $Version")
 $locale = [regex]::Replace($locale, '(?m)^ReleaseNotesUrl: .+$', "ReleaseNotesUrl: https://github.com/sinhong2011/ashlardisplay/releases/tag/$tag")
 [IO.File]::WriteAllText($localePath, ($locale -replace "`r`n", "`n"), $utf8)
-Write-Output "Updated Scoop and winget manifests for $Version ($hash)."
+$said = if ($armHash) { "$hash, ARM64 $armHash" } else { $hash }
+Write-Output "Updated Scoop and winget manifests for $Version ($said)."

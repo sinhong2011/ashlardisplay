@@ -1,5 +1,11 @@
 # 更新内容
 
+## 0.6.0 - 2026-12-25
+
+### Highlights
+
+- **Windows on ARM 原生版本。**在 Windows on ARM 电脑上，下载 `AshlarDisplay-0.6.0-win-arm64.exe`。设置会从同一发行版安装 ARM64 的 LG TV 与内存灯光插件。
+
 ## 0.5.0 - 2026-12-25
 
 ### Highlights

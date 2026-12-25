@@ -121,6 +121,14 @@ static int published(const wchar_t *file, char out[96]) { // a file's name on Gi
     for (; file[i] && i < 95; i++) { wchar_t c = file[i]; if (c == L' ') c = L'.'; if (!(c == L'.' || c == L'-' || c == L'_' || (c < 128 && iswalnum(c)))) return 0; out[i] = (char)c; }
     out[i] = 0; return i > 0 && !file[i];
 }
+static int asset_plugin(char name[96]) {            // ARM64 plugins are published beside the x64 ones
+#ifdef _M_ARM64
+    size_t n = strlen(name); if (n < 5 || n > 86 || strcmp(name + n - 4, ".dll")) return 0;
+    memcpy(name + n - 4, ".arm64.dll", 11); return 1;
+#else
+    (void)name; return 1;
+#endif
+}
 static uint8_t *asset(const wchar_t *v, const char *name, DWORD *n, int show) {
     wchar_t path[256]; swprintf_s(path, 256, UP_REPO L"/download/v%s/%S", v, name); return get(path, NULL, 0, n, show);
 }
@@ -185,13 +193,18 @@ static int install(void) {
     wchar_t *const make[] = { fresh, old }; for (int i = 0; i < 2; i++) { CreateDirectoryW(make[i], NULL); join(p, make[i], L"plugins"); CreateDirectoryW(p, NULL); }
     char ver[24] = "", asset_exe[64];
     WideCharToMultiByte(CP_UTF8, 0, v, -1, ver, sizeof ver, NULL, NULL);
+#ifdef _M_ARM64
+    snprintf(asset_exe, sizeof asset_exe, "AshlarDisplay-%s-win-arm64.exe", ver);
+    if (!listed(sums, sn, asset_exe, NULL)) { free(sums); clear(tmp); return UP_BAD; }
+#else
     snprintf(asset_exe, sizeof asset_exe, "AshlarDisplay-%s-win-x64.exe", ver);
     if (!listed(sums, sn, asset_exe, NULL)) strcpy_s(asset_exe, sizeof asset_exe, "ashlardisplay.exe");
+#endif
     f[0] = (File){ .rel = EXE }; join(p, fresh, EXE); bad = bring(v, sums, sn, asset_exe, p, 1);
     WIN32_FIND_DATAW d; join(p, dir, L"plugins\\*.dll"); HANDLE h = bad ? INVALID_HANDLE_VALUE : FindFirstFileW(p, &d);
     if (h != INVALID_HANDLE_VALUE) {                // the published plugins that are here; others stay as they are
         do {
-            if (n == MAX_FILES || wcslen(d.cFileName) > 80 || !published(d.cFileName, name) || !listed(sums, sn, name, NULL)) continue;
+            if (n == MAX_FILES || wcslen(d.cFileName) > 80 || !published(d.cFileName, name) || !asset_plugin(name) || !listed(sums, sn, name, NULL)) continue;
             f[n] = (File){0}; swprintf_s(f[n].rel, 96, L"plugins\\%s", d.cFileName); join(p, fresh, f[n++].rel); bad = bring(v, sums, sn, name, p, 0);
         } while (!bad && FindNextFileW(h, &d));
         FindClose(h);
@@ -216,7 +229,7 @@ static int install(void) {
 // A plugin comes from the release this program came from, so the two fit together.
 static int fetch_plugin(int i) {
     wchar_t dir[MAX_PATH], exe[MAX_PATH], to[MAX_PATH], part[MAX_PATH]; char name[96]; DWORD sn = 0;
-    if (!home(dir, exe) || !published(SHOP[i], name)) return UP_FOLDER;
+    if (!home(dir, exe) || !published(SHOP[i], name) || !asset_plugin(name)) return UP_FOLDER;
     char *sums = (char *)asset(ASH_VERSION, "SHA256SUMS.txt", &sn, 0); if (!sums) return UP_OFFLINE;
     join(to, dir, L"plugins"); CreateDirectoryW(to, NULL); wcscat_s(to, MAX_PATH, L"\\"); wcscat_s(to, MAX_PATH, SHOP[i]);
     wcscpy_s(part, MAX_PATH, to); wcscat_s(part, MAX_PATH, L".part");
