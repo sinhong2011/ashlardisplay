@@ -27,6 +27,8 @@ jobs:
           persist-credentials: false
       - name: Set up Blood and Clang
         run: ./tools/setup-ci.ps1
+      - name: Fetch the packages in package.lock
+        run: blood pkg fetch --frozen
       - name: Test
         run: blood test
       - name: Build and pack

@@ -99,6 +99,7 @@ The app has no account, telemetry or update check. Only the plugins use the netw
 You need [Blood](https://blood-lang.org/) 0.0.22, Clang, and the Visual Studio C++ tools with a Windows SDK. Use a Developer prompt, or set their paths in the `INCLUDE` and `LIB` user environment variables.
 
 ```powershell
+blood pkg fetch
 blood test
 blood build ashlardisplay.main -o ashlardisplay.exe
 plugins\lgtv\build.cmd
