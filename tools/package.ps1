@@ -15,6 +15,7 @@ if ($Tag) {
     $log = [IO.File]::ReadAllText("$PWD\CHANGELOG.md") -replace "`r`n", "`n"
     $notes = [regex]::Match($log, "(?ms)^## $([regex]::Escape($version))\b[^\n]*\n(.*?)(?=^## |\z)").Groups[1].Value.Trim()
     if (-not $notes) { throw "CHANGELOG.md has no section for $version." }
+    foreach ($l in 'zh-Hant', 'zh-Hans') { if (-not (Select-String -Path "docs\changelog\$l.md" -Pattern "^## $([regex]::Escape($version))\b" -Quiet)) { throw "docs\changelog\$l.md has no section for $version." } }
 }
 
 function Run([string]$what, [scriptblock]$do) {
@@ -36,6 +37,9 @@ foreach ($p in 'LG TV', 'RAM lights') { Copy-Item "plugins\$p.dll" "$dist\$($p.R
 $blood = Split-Path (Split-Path (Get-Command blood).Source)
 $all = "$PWD\LICENSE", "$blood\LICENSE", "$blood\THIRD-PARTY-NOTICES.md", "$blood\UNICODE-LICENSE.txt" | ForEach-Object { [IO.File]::ReadAllText($_).Trim() }
 [IO.File]::WriteAllText("$dist\LICENSES.txt", "AshlarDisplay`n`n" + ($all -join "`n`n$('=' * 72)`n`n") + "`n", $utf8)
+# The app shows these when it finds this version.
+Copy-Item CHANGELOG.md $dist
+foreach ($l in 'zh-Hant', 'zh-Hans') { Copy-Item "docs\changelog\$l.md" "$dist\CHANGELOG.$l.md" }
 $sums = Get-ChildItem $dist -File | Sort-Object Name | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" }
 [IO.File]::WriteAllText("$dist\SHA256SUMS.txt", ($sums -join "`n") + "`n", $utf8)
 if ($notes) { [IO.File]::WriteAllText("$dist\notes.md", "$notes`n", $utf8) }

@@ -450,3 +450,44 @@ test "a plugin that is not installed can be installed, and tried again" {
     w.input_with(mut s, .Activate { id: all.child("o2").child("line").child("get") }, draw, on_test)
     assert s.offers[1].state == UP_LOAD && s.offers[0].state == 0
 }
+
+test "hiding to the tray is on at first and can be turned off" {
+    let s = sample()
+    s.page = .Settings
+    assert s.prefs.tray
+    let on = ui.key("window").child("root").child("p_settings").child("body").child("prefs").child("tray").child("on").child("action")
+    let w = ui.Scene.open<Msg>(1024, 980.0, 1400.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: on }, draw, on_test)
+    assert !s.prefs.tray
+}
+
+test "the change log is read into versions and kinds" {
+    let text: Vec<u8> = []
+    for c in std.bytes.of_str("# Log\n\n## 0.3.0 - 2027-01-02\n\n### Highlights\n\n- **One `file`.** And *more*\n### Fixes\n- Two\n\nA note.\n\n## 0.2.0\n\n- Bare") { text.push(c) }
+    let all = releases(text)
+    assert all.len() == 2u64
+    assert all[0].version == "0.3.0" && all[0].date == "2027-01-02"
+    assert all[0].changes.len() == 3u64
+    assert all[0].changes[0].kind == 1 && all[0].changes[0].lead == "One file." && all[0].changes[0].text == "And more"
+    assert all[0].changes[1].kind == 2 && all[0].changes[1].lead == "" && all[0].changes[1].text == "Two" && all[0].changes[2].kind == 0
+    assert all[1].version == "0.2.0" && all[1].date == "" && all[1].changes[0].text == "Bare"
+}
+
+test "the What's new page offers the update and goes back" {
+    let s = sample()
+    s.page = .News
+    s.prefs.version = "0.2.0"
+    s.prefs.newer = "0.3.0"
+    s.prefs.update = UP_FOUND
+    s.news = [Release { version: "0.3.0", changes: [Change { kind: 1, text: "One" }] }, Release { version: "0.2.0", changes: [Change { kind: 2, text: "Two" }] }]
+    let body = ui.key("window").child("root").child("p_news").child("body")
+    let w = ui.Scene.open<Msg>(1024, 980.0, 900.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.rect_of(body.child("offer").child("update").child("get")) != .None
+    assert w.rect_of(body.child("list").child("r0.3.0").child("card")) != .None
+    w.input_with(mut s, .Activate { id: body.child("top").child("back") }, draw, on_test)
+    assert s.page == Page.Settings
+}
