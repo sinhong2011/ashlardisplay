@@ -15,13 +15,14 @@ const SCN_HOTKEY: i32 = 10
 const SCN_SCHED: i32 = 11
 const SCN_TIME: i32 = 12
 const SCN_EVENTS: i32 = 13
+const SCN_APP: i32 = 14
 const SCN_EV_CONNECT: i32 = 1
 const SCN_EV_WAKE: i32 = 2
 const P_CITY: i32 = 24
 const MAX_SCENES: u64 = 8u64
 
 /// `have` and `skip` are made of 1 displays, 2 sound, 4 plugins. `missed` counts what could not be set last time.
-struct Scene { id: u32, name: str, icon: i32 = 6, active: bool = false, busy: bool = false, missed: i32 = 0, have: i32 = 0, skip: i32 = 0, hotkey: i32 = 0, sched: i32 = 0, time_val: i32 = 1320, events: i32 = 0 }
+struct Scene { id: u32, name: str, icon: i32 = 6, active: bool = false, busy: bool = false, missed: i32 = 0, have: i32 = 0, skip: i32 = 0, hotkey: i32 = 0, sched: i32 = 0, time_val: i32 = 1320, events: i32 = 0, app: str = "" }
 
 fn read_scenes() -> Vec<Scene> needs { Native } {
     let all: Vec<Scene> = []
@@ -41,6 +42,7 @@ fn read_scenes() -> Vec<Scene> needs { Native } {
             sched: Native.get(SCENE, id, SCN_SCHED)
             time_val: Native.get(SCENE, id, SCN_TIME)
             events: Native.get(SCENE, id, SCN_EVENTS)
+            app: read_text(SCENE, id, SCN_APP)
         })
     }
     all
@@ -137,6 +139,7 @@ fn scene_parts(l: i32, x: Scene) -> str {
     }
     if has(x.events, SCN_EV_CONNECT) { let w = tr(l, "On display connect"); out = "${out} · ${w}" }
     if has(x.events, SCN_EV_WAKE) { let w = tr(l, "On wake"); out = "${out} · ${w}" }
+    if x.app != "" { out = "${out} · ${x.app}" }
     if x.hotkey > 0 { let k = hotkey_text(x.hotkey); if k != "" { out = "${out} · ${k}" } }
     out
 }
@@ -187,6 +190,14 @@ fn scene_edit(s: State, mut v: ui.View<Msg>, x: Scene) {
         hotkey_pickers(s, mut v, "pick", tr(l, "Shortcut"), x.hotkey, SCENE, x.id, SCN_HOTKEY)
     }
     rule(mut v, "r_sched")
+    let editing_app = s.app_edit == x.id
+    let about_app = if editing_app && s.app_error { "Use a unique .exe name without a path." } else { "Enter an app like vlc.exe. Clear and save to unlink." }
+    line(mut v, "foreground", .Apps, tr(l, "When this app gains focus"), tr(l, about_app)) { mut v =>
+        let style = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(14.0, F_TEXT), radius: 8.0, bg: .Some(c_well()), color: .Some(c_text()) })
+        v.field("exe", tr(l, "App filename"), if editing_app { s.app_text.clone() } else { x.app.clone() }, ui.FieldSpec { w: .Fixed { pt: 152.0 }, style }) { move text => Msg.AppText { id: x.id, text: move text } }
+        push(mut v, "save", tr(l, "Save"), .Plain, .Hug, Msg.AppSave { id: x.id })
+    }
+    rule(mut v, "r_foreground")
     line(mut v, "sched", .Clock, tr(l, "Auto schedule"), tr(l, "Switch to this scene automatically.")) { mut v =>
         segments(mut v, "set", [tr(l, "Off"), tr(l, "Time"), tr(l, "Sunrise"), tr(l, "Sunset")], [0i32, 1i32, 2i32, 3i32], 74.0, x.sched, SCENE, x.id, SCN_SCHED)
     }

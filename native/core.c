@@ -35,9 +35,14 @@ static const wchar_t *cfg_path(void) {
     InitOnceBeginInitialize(&once, 0, &pending, NULL);
     if (pending) {
         wchar_t base[MAX_PATH] = L"";
-        SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, base);
-        _snwprintf_s(path, MAX_PATH, _TRUNCATE, L"%s\\AshlarDisplay", base);
-        CreateDirectoryW(path, NULL);
+        if (portable) {
+            GetModuleFileNameW(NULL, path, MAX_PATH);
+            wchar_t *slash = wcsrchr(path, L'\\'); if (slash) *slash = 0;
+        } else {
+            SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, base);
+            _snwprintf_s(path, MAX_PATH, _TRUNCATE, L"%s\\AshlarDisplay", base);
+            CreateDirectoryW(path, NULL);
+        }
         wcsncat_s(path, MAX_PATH, L"\\settings.ini", _TRUNCATE);
         InitOnceComplete(&once, 0, NULL);
     }
@@ -97,7 +102,6 @@ void ash_start(void) {
     tray_init(); display_start(); fx_init(); audio_start(); fx_start(); tray_start(); plugin_start(); scene_start(); update_start();
 }
 void ash_stop(void) { InterlockedExchange(&g_stop, 1); update_stop(); scene_stop(); fx_stop(); display_stop(); plugin_stop(); tray_stop(); cfg_flush(); }
-void ash_hide(void) { tray_hide_main(); }
 
 int32_t ash_count(int32_t kind) {
     if (kind == K_DISPLAY) return display_count();
@@ -130,6 +134,11 @@ int32_t ash_get(int32_t kind, uint32_t id, int32_t f) {
     case K_SCENE: return scene_get(id, f);
     case K_PREF:
         if (f == P_TRAY) return cfg_int(L"close_hides", 1);
+        if (f == P_ALLOW_ZERO) return display_allow_zero();
+        if (f == P_TRAY_MODE) return tray_mode();
+        if (f == P_TRAY_TARGET) return cfg_int(L"tray_target", 0);
+        if (f == P_NUMBER) return cfg_int(L"tray_number", 1);
+        if (f == P_WHEEL) return cfg_int(L"tray_wheel", 1);
         if (f == P_UPDATE_AUTO || f == P_UPDATE || f == P_UPDATE_PCT || f == P_NOTES) return update_get(f);
         if (f == P_BRI_STEP) return cfg_int(L"bri_step", 10);
         if (f == P_VOL_STEP) return cfg_int(L"vol_step", 5);
@@ -169,6 +178,10 @@ void ash_set(int32_t kind, uint32_t id, int32_t f, int32_t v) {
         if (f == P_HOTKEYS) { cfg_set_int(L"hotkeys", v != 0); tray_prefs_changed(); }
         else if (f == P_LANG) lang_set(v);
         else if (f == P_SYNC) cfg_set_int(L"sync", v != 0);
+        else if (f == P_ALLOW_ZERO) display_set_allow_zero(v);
+        else if (f == P_TRAY_MODE) tray_select(v, 0);
+        else if (f == P_TRAY_TARGET && v > 0) tray_select(1, (uint32_t)v);
+        else if (f == P_NUMBER || f == P_WHEEL) { cfg_set_int(f == P_NUMBER ? L"tray_number" : L"tray_wheel", v != 0); tray_prefs_changed(); }
         else if (f == P_AUTOSTART) autostart_set(v != 0);
         else if (f == P_TRAY) cfg_set_int(L"close_hides", v != 0);
         else if (f == P_BRI_STEP) cfg_set_int(L"bri_step", v < 1 ? 1 : v > 50 ? 50 : v);
@@ -189,7 +202,7 @@ int32_t ash_text(int32_t kind, uint32_t id, int32_t f, uint8_t *out, size_t cap)
     if (kind == K_DISPLAY) return display_text(id, out, cap);
     if (kind == K_DEVICE || kind == K_APP || kind == K_MIC) return audio_text(kind, id, out, cap);
     if (kind == K_PREF || kind == K_SHOP) { wchar_t w[24]; if (kind == K_SHOP) shop_name(id, w, 24); else update_text(f, w, 24); return ash_utf8(w, out, cap); }
-    if (kind == K_SCENE) { wchar_t w[32]; scene_name(id, w, 32); return ash_utf8(w, out, cap); }
+    if (kind == K_SCENE) { wchar_t w[128]; if (f == SCN_APP) scene_app(id, w, 128); else scene_name(id, w, 128); return ash_utf8(w, out, cap); }
     if (kind == K_PLUGIN) {
         int i = (f - PL_ITEM_AT) / 8; wchar_t w[192];
         if (f < PL_ITEM_AT) { plugin_name(id, w, 64); return ash_utf8(w, out, cap); }

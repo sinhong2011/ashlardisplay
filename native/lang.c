@@ -4,6 +4,7 @@
 static volatile LONG picked = -1;                   // 0 follows Windows, then English, Traditional, Simplified
 int lang_pick(void) { if (picked < 0) { int v = cfg_int(L"language", 0); picked = v < 0 || v > 3 ? 0 : v; } return picked; }
 void lang_set(int v) { picked = v < 0 || v > 3 ? 0 : v; cfg_set_int(L"language", picked); }
+void lang_preview(int v) { picked = v < 0 || v > 3 ? 0 : v; }
 int lang_now(void) {                                // 0 English, 1 Traditional Chinese, 2 Simplified Chinese
     int v = lang_pick(); if (v) return v - 1;
     LANGID w = GetUserDefaultUILanguage(); if (PRIMARYLANGID(w) != LANG_CHINESE) return 0;
@@ -21,6 +22,7 @@ const wchar_t *tr(const wchar_t *en) {              // text without an entry sta
         { L"Scale", L"縮放", L"缩放" },
         { L"Rotation", L"旋轉", L"旋转" },
         { L"Input source", L"輸入源", L"输入源" },
+        { L"SDR content brightness", L"SDR 內容亮度", L"SDR 内容亮度" },
         { L"Microphone", L"麥克風", L"麦克风" },
         { L"Sound output", L"聲音輸出", L"声音输出" },
         { L"Mute", L"靜音", L"静音" }, { L"Unmute", L"取消靜音", L"取消静音" },

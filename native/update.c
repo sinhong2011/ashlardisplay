@@ -214,7 +214,7 @@ static int install(void) {
     state = UP_INSTALL; AcquireSRWLockExclusive(&swapping);
     if (g_stop || !swap(f, n, dir, old, fresh, exe)) { ReleaseSRWLockExclusive(&swapping); clear(tmp); return UP_FOLDER; }
     swprintf_s(ev, 64, L"Local\\AshlarDisplayUpdate-%lu", GetCurrentProcessId()); HANDLE up = CreateEventW(NULL, TRUE, FALSE, ev);
-    join(p, dir, exe); swprintf_s(cmd, _countof(cmd), L"\"%s\" --updated %lu", p, GetCurrentProcessId());
+    join(p, dir, exe); swprintf_s(cmd, _countof(cmd), L"\"%s\" --updated %lu%s", p, GetCurrentProcessId(), portable ? L" --portable" : L"");
     STARTUPINFOW si = { .cb = sizeof si }; PROCESS_INFORMATION pi; int good = 0;
     if (up && CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, dir, &si, &pi)) {
         HANDLE w[2] = { up, pi.hProcess }; good = WaitForMultipleObjects(2, w, FALSE, 10000) != WAIT_OBJECT_0 + 1;

@@ -2,23 +2,29 @@
 namespace ashlardisplay
 
 extern service Native {
-    fn start() = "ash_start"
+    fn cli() -> i32 = "ash_entry"
+    fn attach() = "ash_attach"
+    fn wait_changes(page: u32) = "ash_wait_changes"
+    fn recall(index: i32) -> u32 = "ash_recall"
+    fn remember(page: u32, pick: u32, plugin: u32, editing: u32) = "ash_remember"
+    fn stash(slot: i32, id: u32, item: i32, text: [u8]) = "ash_stash"
+    fn draft(slot: i32, mut out: [u8]) -> i32 = "ash_draft"
     /// Before the window opens: Chinese text in the font of the chosen language.
     fn fonts() = "ash_fonts"
-    fn stop() = "ash_stop"
     fn hide() = "ash_hide"
-    fn count(kind: i32) -> i32 = "ash_count"
-    fn id(kind: i32, ix: i32) -> u32 = "ash_id"
-    fn get(kind: i32, id: u32, field: i32) -> i32 = "ash_get"
-    fn set(kind: i32, id: u32, field: i32, value: i32) = "ash_set"
-    fn text(kind: i32, id: u32, field: i32, mut out: [u8]) -> i32 = "ash_text"
+    fn count(kind: i32) -> i32 = "ash_ui_count"
+    fn id(kind: i32, ix: i32) -> u32 = "ash_ui_id"
+    fn get(kind: i32, id: u32, field: i32) -> i32 = "ash_ui_get"
+    fn set(kind: i32, id: u32, field: i32, value: i32) = "ash_ui_set"
+    fn text(kind: i32, id: u32, field: i32, mut out: [u8]) -> i32 = "ash_ui_text"
     /// An app's icon as `PIC_PX` squared RGBA: 1 when copied, 0 when it has none, -1 when not known yet.
-    fn picture(app: u32, mut out: [u8]) -> i32 = "ash_picture"
+    fn picture(app: u32, mut out: [u8]) -> i32 = "ash_ui_picture"
     /// What changed in each version, as Markdown in the chosen language.
-    fn notes(mut out: [u8]) -> i32 = "ash_notes"
+    fn notes(mut out: [u8]) -> i32 = "ash_ui_notes"
     /// Renames a scene, or keeps the current setup as a new one when `id` is 0. The id, or 0 when refused.
-    fn scene(id: u32, icon: i32, name: [u8]) -> u32 = "ash_scene"
-    fn plugin_text(id: u32, item: i32, text: [u8]) -> i32 = "ash_plugin_text"
+    fn scene(id: u32, icon: i32, name: [u8]) -> u32 = "ash_ui_scene"
+    fn scene_app(id: u32, app: [u8]) -> i32 = "ash_ui_scene_app"
+    fn plugin_text(id: u32, item: i32, text: [u8]) -> i32 = "ash_ui_plugin_text"
 }
 
 const DISPLAY: i32 = 0
@@ -30,6 +36,8 @@ const SHOP: i32 = 5
 const MIC: i32 = 6
 
 const D_HZ: i32 = 2
+const D_BRIGHT: i32 = 4
+const D_SDR: i32 = 11
 const D_CONTRAST: i32 = 5
 const D_HDR: i32 = 7
 const D_KEEP: i32 = 9
@@ -51,6 +59,7 @@ const D_INPUT_N: i32 = 27
 const D_VOL: i32 = 28
 const D_MUTE: i32 = 29
 const D_RATIO: i32 = 30
+const D_CURVE: i32 = 31
 const D_INPUT_AT: i32 = 400
 const A_VOL: i32 = 0
 const A_MUTE: i32 = 1
@@ -82,6 +91,11 @@ const P_LAT: i32 = 20
 const P_LON: i32 = 21
 const P_SUNRISE: i32 = 22
 const P_SUNSET: i32 = 23
+const P_ALLOW_ZERO: i32 = 25
+const P_NUMBER: i32 = 26
+const P_WHEEL: i32 = 27
+const P_TRAY_MODE: i32 = 28
+const P_TRAY_TARGET: i32 = 29
 // How a download goes, and what to ask of the updater.
 const UP_CHECK: i32 = 1
 const UP_FOUND: i32 = 3
@@ -118,6 +132,8 @@ struct Display {
     hz: i32 = 0
     primary: bool = false
     level: i32 = 100
+    bright: i32 = -1
+    sdr: i32 = -1
     contrast: i32 = -1
     hdr_ok: bool = false
     hdr: bool = false
@@ -138,6 +154,7 @@ struct Display {
     vol: i32 = -1
     mute: bool = false
     ratio: i32 = 50
+    curve: i32 = 50
 }
 
 /// An output, microphone or app. `level` is how loud it is now, 0 when silent, and `at` the `tag` of the output an app is heard on. `out` is the `tag` of the output an app was sent to, 0 for the default.
@@ -155,6 +172,9 @@ struct Offer { id: u32, name: str, state: i32 = 0 }
 
 struct Prefs {
     hotkeys: bool = false, tray: bool = true, autostart: bool = false, sync: bool = false, mica: bool = false
+    allow_zero: bool = false
+    tray_number: bool = true, tray_wheel: bool = true
+    tray_mode: i32 = 0, tray_target: i32 = 0
     lang_pick: i32 = 0, lang: i32 = 0, update: i32 = 0, update_pct: i32 = 0, update_auto: bool = false
     version: str = "", newer: str = ""
     bri_step: i32 = 10, vol_step: i32 = 5
@@ -192,6 +212,8 @@ fn read_displays() -> Vec<Display> needs { Native } {
             hz: Native.get(DISPLAY, id, D_HZ)
             primary: Native.get(DISPLAY, id, 3) == 1
             level: Native.get(DISPLAY, id, D_LEVEL)
+            bright: Native.get(DISPLAY, id, D_BRIGHT)
+            sdr: Native.get(DISPLAY, id, D_SDR)
             contrast: Native.get(DISPLAY, id, D_CONTRAST)
             hdr_ok: Native.get(DISPLAY, id, 6) == 1
             hdr: Native.get(DISPLAY, id, D_HDR) == 1
@@ -212,6 +234,7 @@ fn read_displays() -> Vec<Display> needs { Native } {
             vol: Native.get(DISPLAY, id, D_VOL)
             mute: Native.get(DISPLAY, id, D_MUTE) == 1
             ratio: Native.get(DISPLAY, id, D_RATIO)
+            curve: Native.get(DISPLAY, id, D_CURVE)
         })
     }
     all
@@ -307,6 +330,11 @@ fn read_prefs() -> Prefs needs { Native } {
         tray: Native.get(PREF, 0u32, P_TRAY) == 1
         autostart: Native.get(PREF, 0u32, 2) == 1
         sync: Native.get(PREF, 0u32, 3) == 1
+        allow_zero: Native.get(PREF, 0u32, P_ALLOW_ZERO) == 1
+        tray_number: Native.get(PREF, 0u32, P_NUMBER) == 1
+        tray_wheel: Native.get(PREF, 0u32, P_WHEEL) == 1
+        tray_mode: Native.get(PREF, 0u32, P_TRAY_MODE)
+        tray_target: Native.get(PREF, 0u32, P_TRAY_TARGET)
         mica: Native.get(PREF, 0u32, 4) == 1
         lang_pick: Native.get(PREF, 0u32, P_LANG)
         lang: Native.get(PREF, 0u32, P_LANG + 1)

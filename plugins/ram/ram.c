@@ -16,11 +16,44 @@
 #define DEVICE_DRAM 1
 enum { PK_COUNT = 0, PK_DATA = 1, PK_NAME = 50, PK_LIST_CHANGED = 100, PK_LEDS = 1050, PK_CUSTOM = 1100, PK_UPDATE_MODE = 1101 };
 
-enum { I_ON = 1, I_BRIGHT, I_COLOR, I_RESTORE };
+enum { I_ON = 1, I_BRIGHT, I_COLOR, I_RESTORE, I_EFFECT, I_PALETTE, I_SPEED, I_REVERSE };
 static const AshHost *host; static HANDLE thread; static volatile LONG quit;
 static struct { CRITICAL_SECTION cs; HANDLE wake; } W; // state below, under W.cs
 static SOCKET line_to = INVALID_SOCKET;             // the open connection, so that `stop` can cut it
 static int unsaved;
+static ULONGLONG save_at;
+typedef struct { int effect, palette, speed, reverse; } Style;
+static Style style = { .speed = 50 };
+static const char *effects[] = { "Solid", "Wave", "Comet", "Colour cycle", "Breathing" };
+static const struct { const char *name; int rgb[6]; } palettes[] = {
+    { "Rainbow", { 0xff0000, 0xffac00, 0x00ff40, 0x00dfff, 0x3020ff, 0xff00ac } },
+    { "Aurora", { 0x00ff94, 0x00eaff, 0x176aff, 0x7722ff, 0x165aff, 0x00ffc8 } },
+    { "Cyberpunk", { 0xff008c, 0xbc00ff, 0x381aff, 0x00ecff, 0x481aff, 0xff00ee } },
+    { "Embers", { 0x910010, 0xff2600, 0xff9000, 0xffe05a, 0xff6000, 0xec0900 } },
+    { "Glacier", { 0x071fbf, 0x008cff, 0x57faff, 0xeaffff, 0x21caff, 0x084aff } },
+    { "Sunset", { 0x5100aa, 0xe42399, 0xff5750, 0xffbb42, 0xff436d, 0x9f16bb } }
+};
+
+// Phase wraps at 65536. Interpolate the last stop back to the first.
+static uint32_t pixel(Style f, int solid, int level, unsigned phase, int j, int count) {
+    unsigned pos = (unsigned)j * 65536 / count;
+    unsigned t = phase;
+    if (f.effect == 1 || f.effect == 2) t = (phase + (f.reverse ? pos : -pos)) & 65535;
+    if (f.effect == 2) level = level * (100 - (int)(t * 94 / 65536)) / 100;
+    if (f.effect == 4) {
+        int x = (int)(phase % 32768) - 16384;
+        level = level * (100 - x * x / 3000000) / 100;
+    }
+    const int *stops = palettes[f.palette].rgb;
+    unsigned u = t * 6, i = u >> 16, mix = u & 65535;
+    int a = f.effect ? stops[i] : solid, b = f.effect ? stops[(i+1)%6] : solid;
+    uint32_t wire = 0;
+    for (int shift = 0; shift <= 16; shift += 8) {
+        unsigned v = ((a >> shift & 255) * (65536 - mix) + (b >> shift & 255) * mix) >> 16;
+        wire |= (v * level / 100) << (16 - shift);
+    }
+    return wire;
+}
 static int status, sticks, color = 0xffffff, bright = 100, on = 1, dirty, chosen, want_restore;
 static struct { uint32_t dev; int leds, orig_idx; uint8_t *orig_mode; size_t orig_len; } ram[MAX_RAM]; static int ram_n; // worker thread only
 static int list_changed;
@@ -98,7 +131,9 @@ static int parse(const uint8_t *b, uint32_t n, int *type, int *leds, int *first,
     return !r.bad;
 }
 
+static int direct, moving;
 static int scan(SOCKET s) {
+    direct = moving = 0;
     uint32_t n = 0, count = 0; int seen = -1;
     if (!packet(s, 0, PK_COUNT, NULL, 0)) return 0;
     uint8_t *b = reply(s, PK_COUNT, &n); if (!b) return 0;
@@ -137,12 +172,20 @@ static int scan(SOCKET s) {
     return 1;
 }
 
+
 static int paint(SOCKET s) {
+    static ULONGLONG last;
+    static double cycle;
+    ULONGLONG now = GetTickCount64();
+    int was_moving = moving;
     EnterCriticalSection(&W.cs);
     int rest_go = want_restore; want_restore = 0;
-    int go = dirty, c = color, k = on ? bright : 0; dirty = 0;
+    Style f = style;
+    moving = ram_n && chosen && on && bright && f.effect;
+    int go = dirty || moving, c = color, k = on ? bright : 0; dirty = 0;
     LeaveCriticalSection(&W.cs);
     if (rest_go) {
+        direct = 0;
         for (int i = 0; i < ram_n; i++) {
             if (ram[i].orig_idx < 0 || !ram[i].orig_mode || !ram[i].orig_len) continue;
             uint32_t total = (uint32_t)(8u + ram[i].orig_len);
@@ -155,15 +198,25 @@ static int paint(SOCKET s) {
         return 1;
     }
     if (!go) return 1;
-    uint32_t v = (uint32_t)((c >> 16 & 255) * k / 100) | (uint32_t)((c >> 8 & 255) * k / 100) << 8 | (uint32_t)((c & 255) * k / 100) << 16;
+    if (moving && was_moving) {
+        cycle += (now - last) * (1.0 + f.speed * 0.09) / 16000.0;
+        cycle -= (unsigned long long)cycle;
+    }
+    last = now;
+    unsigned phase = (unsigned)(cycle * 65536);
+    uint8_t b[6 + 4 * 1024];
     for (int i = 0; i < ram_n; i++) {
-        uint32_t n = 6u + 4u * (uint32_t)ram[i].leds; uint8_t *b = malloc(n); if (!b) return 0;
+        uint32_t n = 6u + 4u * (uint32_t)ram[i].leds;
         uint16_t l = (uint16_t)ram[i].leds;
         memcpy(b, &n, 4); memcpy(b + 4, &l, 2);
-        for (int j = 0; j < ram[i].leds; j++) memcpy(b + 6 + j * 4, &v, 4);
-        int ok = packet(s, ram[i].dev, PK_CUSTOM, NULL, 0) && packet(s, ram[i].dev, PK_LEDS, b, n);
-        free(b); if (!ok) return 0;
+        for (int j = 0; j < ram[i].leds; j++) {
+            uint32_t v = pixel(f, c, k, phase, j, l);
+            memcpy(b + 6 + j * 4, &v, 4);
+        }
+        int ok = (direct || packet(s, ram[i].dev, PK_CUSTOM, NULL, 0)) && packet(s, ram[i].dev, PK_LEDS, b, n);
+        if (!ok) return 0;
     }
+    direct = 1;
     return 1;
 }
 
@@ -178,11 +231,23 @@ static SOCKET dial(void) {
 static int number(const wchar_t *k, int def) { wchar_t t[16]; host->get(host->ctx, k, t, 16); return t[0] ? _wtoi(t) : def; }
 static void keep(const wchar_t *k, int v) { wchar_t t[16]; swprintf_s(t, 16, L"%d", v); host->set(host->ctx, k, t); }
 static void save(void) {
-    EnterCriticalSection(&W.cs); int go = unsaved, c = color, b = bright, o = on, ch = chosen; unsaved = 0; LeaveCriticalSection(&W.cs);
-    if (go) { keep(L"color", c); keep(L"bright", b); keep(L"on", o); keep(L"set", ch); }
+    EnterCriticalSection(&W.cs); Style f = style; int go = unsaved, c = color, b = bright, o = on, ch = chosen; unsaved = 0; LeaveCriticalSection(&W.cs);
+    if (go) { keep(L"color", c); keep(L"bright", b); keep(L"on", o); keep(L"set", ch);
+        keep(L"effect", f.effect); keep(L"palette", f.palette);
+        keep(L"speed", f.speed); keep(L"reverse", f.reverse); }
 }
 static void rest(DWORD ms) {                        // settings are written once a dragged slider has been still for a moment
-    while (WaitForSingleObject(W.wake, unsaved ? 400 : ms) == WAIT_TIMEOUT && unsaved) { save(); ms = ms > 400 ? ms - 400 : 0; }
+    ULONGLONG end = GetTickCount64() + ms;
+    for (;;) {
+        EnterCriticalSection(&W.cs);
+        ULONGLONG due = unsaved ? save_at : end;
+        LeaveCriticalSection(&W.cs);
+        ULONGLONG now = GetTickCount64();
+        if (now >= due) save();
+        if (now >= end || quit) return;
+        if (due <= now || due > end) due = end;
+        if (WaitForSingleObject(W.wake, (DWORD)(due - now)) != WAIT_TIMEOUT) return;
+    }
 }
 static DWORD WINAPI run(void *arg) {
     (void)arg;
@@ -193,7 +258,7 @@ static DWORD WINAPI run(void *arg) {
             ULONGLONG at = GetTickCount64();
             int ok = !quit && packet(s, 0, PK_NAME, "AshlarDisplay", 14) && scan(s);
             while (ok && !quit) {
-                ok = paint(s); rest(1000);
+                ok = paint(s); rest(moving ? 50 : 1000);
                 u_long waiting = 0; ioctlsocket(s, FIONREAD, &waiting);
                 if (ok && !quit && (waiting || GetTickCount64() - at > 15000)) { // a notice arrived, or time to check the link
                     uint32_t n; at = GetTickCount64(); list_changed = 0;
@@ -215,6 +280,13 @@ static int start(const AshHost *h) {
     InitializeCriticalSection(&W.cs); W.wake = CreateEventW(NULL, FALSE, FALSE, NULL);
     chosen = number(L"set", 0);
     if (chosen) { color = number(L"color", 0xffffff) & 0xffffff; bright = number(L"bright", 100); on = number(L"on", 1) != 0; if (bright < 0 || bright > 100) bright = 100; }
+    style.effect = chosen ? number(L"effect", 0) : 0;
+    style.palette = number(L"palette", 0);
+    style.speed = number(L"speed", 50);
+    style.reverse = number(L"reverse", 0) != 0;
+    if ((unsigned)style.effect >= _countof(effects)) style.effect = 0;
+    if ((unsigned)style.palette >= _countof(palettes)) style.palette = 0;
+    if ((unsigned)style.speed > 100) style.speed = 50;
     return (thread = CreateThread(NULL, 0, run, NULL, 0, NULL)) != NULL;
 }
 static int stop(uint32_t wait_ms) {
@@ -239,25 +311,46 @@ static void add(List *l, AshItem item, const char *label, const char *about) {
 static int items(AshItem *out, int cap) {
     static const struct { const char *name; int rgb; } C[] = { { "White", 0xffffff }, { "Warm", 0xff9a3c }, { "Red", 0xff0000 }, { "Orange", 0xff5000 }, { "Green", 0x00ff00 }, { "Cyan", 0x00ffff }, { "Blue", 0x0000ff }, { "Purple", 0x9000ff } };
     List l = { out, 0, cap }; char t[192];
-    EnterCriticalSection(&W.cs); int st = status, k = sticks, c = color, b = bright, o = on, ch = chosen; LeaveCriticalSection(&W.cs);
+    EnterCriticalSection(&W.cs); Style f = style; int st = status, k = sticks, c = color, b = bright, o = on, ch = chosen; LeaveCriticalSection(&W.cs);
     if (st == READY) snprintf(t, sizeof t, tr("%d sticks, through OpenRGB"), k);
     else snprintf(t, sizeof t, "%s", tr(st == NO_RAM ? "OpenRGB lists no RAM. It may need its PawnIO driver and administrator rights." : "Start OpenRGB and turn on its SDK server. This page connects by itself."));
     ADD(tr("RAM lights"), t, .kind = ASH_LINE, .icon = ASH_ICON_LIGHT);
     if (st != READY) { ADD(tr(st == NO_RAM ? "No RAM found" : "OpenRGB is not running"), "", .kind = ASH_PILL, .value = st == NO_RAM ? ASH_WARN : ASH_QUIET); return l.n; }
     ADD(tr("RAM lights"), "", .kind = ASH_SWITCH, .id = I_ON, .value = o, .flags = ASH_TRAY_HEAD | ASH_SCENE);
     ADD(tr("Brightness"), "", .kind = ASH_SLIDER, .id = I_BRIGHT, .icon = ASH_ICON_LIGHT, .value = b, .flags = ASH_SCENE | (o ? 0 : ASH_FADED));
-    ADD(tr("Colour"), "", .kind = ASH_LINE, .icon = ASH_ICON_COLOR);
-    for (size_t i = 0; i < _countof(C); i++) ADD(tr(C[i].name), "", .kind = ASH_COLOR, .id = I_COLOR, .value = C[i].rgb, .flags = ASH_TRAY | ASH_SCENE | (o && ch && c == C[i].rgb ? ASH_MAIN : 0));
+    ADD(tr("Effect"), "", .kind = ASH_LINE, .icon = ASH_ICON_COLOR);
+    ADD(tr("Effect"), "", .kind = ASH_SELECT, .id = I_EFFECT, .value = f.effect, .flags = ASH_SCENE);
+    for (int i = 0; i < (int)_countof(effects); i++) ADD(tr(effects[i]), "", .kind = ASH_OPTION, .value = i);
+    if (f.effect) {
+        ADD(tr("Palette"), "", .kind = ASH_LINE, .icon = ASH_ICON_COLOR);
+        ADD(tr("Palette"), "", .kind = ASH_SELECT, .id = I_PALETTE, .value = f.palette, .flags = ASH_SCENE);
+        for (int i = 0; i < (int)_countof(palettes); i++) ADD(tr(palettes[i].name), "", .kind = ASH_OPTION, .value = i);
+        ADD(tr("Speed"), "", .kind = ASH_SLIDER, .id = I_SPEED, .icon = ASH_ICON_SYNC, .value = f.speed, .flags = ASH_SCENE);
+        if (f.effect <= 2) ADD(tr("Reverse"), "", .kind = ASH_SWITCH, .id = I_REVERSE, .value = f.reverse, .flags = ASH_SCENE);
+    } else {
+        ADD(tr("Colour"), "", .kind = ASH_LINE, .icon = ASH_ICON_COLOR);
+        for (size_t i = 0; i < _countof(C); i++) ADD(tr(C[i].name), "", .kind = ASH_COLOR, .id = I_COLOR, .value = C[i].rgb, .flags = ASH_TRAY | ASH_SCENE | (o && ch && c == C[i].rgb ? ASH_MAIN : 0));
+    }
     ADD(tr("Reset"), tr("Reset RAM lights to their default effect."), .kind = ASH_LINE, .icon = ASH_ICON_SYNC);
     ADD(tr("Reset"), "", .kind = ASH_BUTTON, .id = I_RESTORE, .value = 1, .flags = ASH_TRAY);
     return l.n;
 }
 static void set(int32_t id, int32_t v) {
     EnterCriticalSection(&W.cs);
-    if (id == I_COLOR) { color = v & 0xffffff; on = 1; want_restore = 0; chosen = dirty = unsaved = 1; }
+    if ((id == I_EFFECT && (unsigned)v < _countof(effects)) ||
+        (id == I_PALETTE && (unsigned)v < _countof(palettes)) ||
+        (id == I_SPEED && (unsigned)v <= 100) || id == I_REVERSE) {
+        if (id == I_EFFECT) style.effect = v;
+        if (id == I_PALETTE) style.palette = v;
+        if (id == I_SPEED) style.speed = v;
+        if (id == I_REVERSE) style.reverse = v != 0;
+        want_restore = 0; chosen = dirty = unsaved = 1;
+    }
+    else if (id == I_COLOR) { style.effect = 0; color = v & 0xffffff; on = 1; want_restore = 0; chosen = dirty = unsaved = 1; }
     else if (id == I_BRIGHT) { bright = v < 0 ? 0 : v > 100 ? 100 : v; want_restore = 0; chosen = dirty = unsaved = 1; }
     else if (id == I_ON) { on = v != 0; want_restore = 0; chosen = dirty = unsaved = 1; }
-    else if (id == I_RESTORE) { chosen = 0; dirty = 0; on = 1; want_restore = 1; unsaved = 1; }
+    else if (id == I_RESTORE) { style = (Style){ .speed = 50 }; chosen = 0; dirty = 0; on = 1; want_restore = 1; unsaved = 1; }
+    save_at = GetTickCount64() + 400;
     LeaveCriticalSection(&W.cs); SetEvent(W.wake);
 }
 

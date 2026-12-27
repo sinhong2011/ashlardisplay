@@ -1,4 +1,4 @@
-// The icons of the apps in the mixer. The audio thread loads each one once; the window and the tray panel copy it.
+// The audio thread caches executable icons. Only the window resolves Store artwork.
 #ifndef COBJMACROS
 #define COBJMACROS
 #endif
@@ -13,7 +13,7 @@
 
 DEFINE_GUID(IID_ImageFactory, 0xbcc18b79, 0xba16, 0x442f, 0x80, 0xc4, 0x8a, 0x59, 0xc3, 0x0c, 0x46, 0x3b);
 #define N 96
-static struct { uint32_t id; uint8_t *px; } P[N]; static int PN; static SRWLOCK lock = SRWLOCK_INIT; // px is NULL when it has none
+static struct { uint32_t id; DWORD pid; uint8_t *px; } P[N]; static int PN; static SRWLOCK lock = SRWLOCK_INIT; // px is NULL when it has none
 
 // The pixels of a square 32-bit bitmap as straight-alpha RGBA. `mask` serves old icons without alpha.
 static uint8_t *pixels(HBITMAP b, HBITMAP mask, int blended) {
@@ -47,13 +47,37 @@ static uint8_t *of_package(HANDLE p) {              // a Store app keeps its log
     IShellItemImageFactory_Release(f); return px;
 }
 void pic_want(uint32_t id, DWORD pid) {             // audio thread only, so reading P needs no lock here
-    for (int i = 0; i < PN; i++) if (P[i].id == id) return;
+    for (int i = 0; i < PN; i++) if (P[i].id == id) {
+        if (pid && P[i].pid != pid) {
+            AcquireSRWLockExclusive(&lock); P[i].pid = pid; ReleaseSRWLockExclusive(&lock);
+        }
+        return;
+    }
     if (PN == N || !pid) return;
     HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid); if (!p) return;
-    wchar_t path[MAX_PATH]; DWORD n = MAX_PATH; uint8_t *px = of_package(p);
-    if (!px && QueryFullProcessImageNameW(p, 0, path, &n)) px = of_file(path);
+    // Shell's AppsFolder image provider loads a large dependency graph. Only
+    // the window process asks for packaged artwork. Keep the file icon here.
+    wchar_t path[MAX_PATH]; DWORD n = MAX_PATH;
+    uint8_t *px = QueryFullProcessImageNameW(p, 0, path, &n) ? of_file(path) : NULL;
     CloseHandle(p);
-    AcquireSRWLockExclusive(&lock); P[PN].id = id; P[PN++].px = px; ReleaseSRWLockExclusive(&lock);
+    AcquireSRWLockExclusive(&lock); P[PN].id = id; P[PN].pid = pid; P[PN++].px = px; ReleaseSRWLockExclusive(&lock);
+}
+DWORD pic_pid(uint32_t id) {
+    DWORD pid = 0;
+    AcquireSRWLockShared(&lock);
+    for (int i = 0; i < PN; i++) if (P[i].id == id) { pid = P[i].pid; break; }
+    ReleaseSRWLockShared(&lock);
+    return pid;
+}
+int pic_package(DWORD pid, uint8_t *out, size_t cap) {
+    if (!pid || cap < PIC_BYTES) return 0;
+    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!p) return 0;
+    uint8_t *px = of_package(p);
+    CloseHandle(p);
+    if (!px) return 0;
+    memcpy(out, px, PIC_BYTES); free(px);
+    return 1;
 }
 // Copies PIC_PX squared RGBA pixels. 1 when copied, 0 when the app has no icon, -1 when not looked up yet.
 int pic_get(uint32_t id, uint8_t *out, size_t cap) {

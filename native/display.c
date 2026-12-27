@@ -21,7 +21,7 @@
 typedef struct {
     uint32_t id; wchar_t gdi[32]; wchar_t name[80];
     int w, h, hz, primary, bright, contrast, sdr, bmax, cmax, hdr_ok, hdr;
-    int hz_n, hz_at[MAX_HZ], silent;
+    int hz_n, hz_at[MAX_HZ], silent, verify_bright;
     int res_n, res[MAX_RES], rot, off, x, y;        // sizes are packed as width << 16 | height
     int scale, scale_n, scale_at[MAX_SCALE];
     int input, input_n, input_at[MAX_IN];           // DDC/CI VCP 0x60 input source
@@ -350,7 +350,7 @@ static int set_mode(const wchar_t *gdi, int res, int hz, int rot) {
 }
 
 // Picture adjustments and per-display synced brightness ratio (0..100, 50 = 100%, 0 = 50%, 100 = 150%).
-typedef struct { uint32_t id; int warm, gamma, soft, ratio, live; WORD was[3][256]; } Pic;
+typedef struct { uint32_t id; int warm, gamma, soft, ratio, curve, live; WORD was[3][256]; } Pic;
 static Pic P[MAX_D]; static int PN;                 // under W.cs
 static Pic *pic_of(uint32_t id) {
     for (int i = 0; i < PN; i++) if (P[i].id == id) return &P[i];
@@ -361,6 +361,8 @@ static Pic *pic_of(uint32_t id) {
     swprintf_s(k, 32, L"soft_%u", id); p->soft = cfg_int(k, 50);
     swprintf_s(k, 32, L"ratio_%u", id); p->ratio = cfg_int(k, 50);
     if (p->ratio < 0) p->ratio = 0; else if (p->ratio > 100) p->ratio = 100;
+    swprintf_s(k, 32, L"curve_%u", id); p->curve = cfg_int(k, 50);
+    if (p->curve < 0 || p->curve > 100) p->curve = 50;
     return p;
 }
 static int ratio_pct(uint32_t id) { const Pic *p = pic_of(id); return p ? 50 + p->ratio : 100; }
@@ -389,18 +391,39 @@ static int pic_apply(const Disp *d, int restore) {
     return ok;
 }
 
-// One brightness scale per screen. From 30 up it moves the hardware (the monitor's own brightness, or
-// SDR brightness in HDR); below 30 the hardware is at its minimum and a black overlay does the rest.
+// Some monitors report a working backlight in HDR but ignore writes. Keep desktop dimming,
+// Windows SDR white and the optional monitor control independent in that mode.
 #define SPLIT 30
 typedef struct { uint32_t id; int level, base, dim, was; } Level;
 static Level L[MAX_D]; static int LN;               // under W.cs
 static Level *level_of(uint32_t id) { for (int i = 0; i < LN; i++) if (L[i].id == id) return &L[i]; return NULL; }
-static int base_of(const Disp *d) { return d->bright >= 0 ? d->bright : d->sdr; }
+int display_allow_zero(void) { return cfg_int(L"allow_zero", 0) == 1; }
+static int base_of(const Disp *d) { return d->hdr ? -1 : d->bright; }
+// A quadratic through (0,0), (50,30..70), (100,100). Even at the extremes
+// the slope stays positive. Sync and scene values live on the user side of this curve.
+static int calibrated(int value, int curve) {
+    int adjustment = (curve - 50) * value * (100 - value);
+    int out = value + (adjustment + (adjustment < 0 ? -3125 : 3125)) / 6250;
+    return value && !out ? 1 : value < 100 && out == 100 ? 99 : out;
+}
+static int uncalibrated(int out, int curve) {
+    if (curve == 50 || !out || out == 100) return out;
+    int best = 1;
+    for (int i = 2; i < 100; i++)
+        if (abs(calibrated(i, curve) - out) < abs(calibrated(best, curve) - out)) best = i;
+    return best;
+}
+static int curve_of(uint32_t id) { const Pic *p = pic_of(id); return p ? p->curve : 50; }
+static DWORD raw_brightness(int value, int max) {
+    DWORD raw = (DWORD)((value * (uint64_t)max + 50) / 100);
+    // Even 1% can round to hardware zero on a coarse DDC scale.
+    return !raw && (value > 0 || !display_allow_zero()) ? 1 : raw;
+}
 static int level_read(const Disp *d) {
     const Level *l = level_of(d->id); int b = base_of(d);
-    if (b < 0) return l ? l->dim : 100;
     if (l && l->base == b) return l->level;
-    return l && l->dim < 100 ? l->dim * SPLIT / 100 : SPLIT + b * (100 - SPLIT) / 100;
+    int out = b < 0 ? (l ? l->dim : 100) : l && l->dim < 100 ? (l->dim * SPLIT + 99) / 100 : SPLIT + b * (100 - SPLIT) / 100;
+    return uncalibrated(out, curve_of(d->id));
 }
 
 static void publish(const Disp *d, int n) {
@@ -411,12 +434,13 @@ static void publish(const Disp *d, int n) {
         Disp *p = find(S, N, Q[i].id); if (!p) continue;
         if (Q[i].bright >= 0) p->bright = Q[i].bright;
         if (Q[i].contrast >= 0) p->contrast = Q[i].contrast;
-        if (Q[i].sdr >= 0) p->sdr = Q[i].sdr;
+        if (Q[i].sdr >= 0 && p->hdr && p->sdr >= 0) p->sdr = Q[i].sdr;
         if (Q[i].input > 0) p->input = Q[i].input;
         if (Q[i].vol >= 0) p->vol = Q[i].vol;
         if (Q[i].mute >= 0) p->mute = Q[i].mute;
     }
     LeaveCriticalSection(&W.cs);
+    tray_level_changed();
 }
 
 // Remembers the layout from before the first unconfirmed change.
@@ -477,7 +501,12 @@ static DWORD WINAPI run(void *arg) {
         LeaveCriticalSection(&W.cs);
         for (int i = 0; i < qn; i++) {
             Disp *p = find(d, n, q[i].id); if (!p) continue;
-            if (q[i].bright >= 0 && p->bmax && SetVCPFeature(p->phys, 0x10, (DWORD)(q[i].bright * p->bmax + 50) / 100)) p->bright = q[i].bright;
+            if (q[i].bright >= 0 && p->has_phys && p->bmax > 0) {
+                if (SetVCPFeature(p->phys, 0x10, raw_brightness(q[i].bright, p->bmax))) {
+                    p->bright = q[i].bright;
+                    p->verify_bright = p->hdr;
+                }
+            }
             if (q[i].contrast >= 0 && p->cmax && SetVCPFeature(p->phys, 0x12, (DWORD)(q[i].contrast * p->cmax + 50) / 100)) p->contrast = q[i].contrast;
             if (q[i].input > 0 && p->has_phys && SetVCPFeature(p->phys, 0x60, (DWORD)q[i].input)) p->input = q[i].input;
             if (q[i].vol >= 0 && p->vmax && SetVCPFeature(p->phys, 0x62, (DWORD)(q[i].vol * p->vmax + 50) / 100)) {
@@ -492,13 +521,19 @@ static DWORD WINAPI run(void *arg) {
                     if (SetVCPFeature(p->phys, 0x62, (DWORD)(target * p->vmax + 50) / 100)) { p->vol = target; p->mute = q[i].mute; }
                 }
             }
-            if (q[i].sdr >= 0 && p->hdr && sdr_write(p, q[i].sdr)) p->sdr = q[i].sdr;
+            if (q[i].sdr >= 0 && p->hdr && p->sdr >= 0) {
+                if (sdr_write(p, q[i].sdr)) p->sdr = q[i].sdr;
+                else {
+                    OutputDebugStringW(L"AshlarDisplay: Windows rejected SDR brightness. Hiding control until rescan.\n");
+                    p->sdr = -1;
+                }
+            }
             if (q[i].hdr >= 0 && p->hdr_ok) {
                 DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE c = {0};
                 c.header.type = DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE; c.header.size = sizeof c;
                 c.header.adapterId = p->adapter; c.header.id = p->target; c.enableAdvancedColor = (UINT32)(q[i].hdr != 0);
                 if (DisplayConfigSetDeviceInfo(&c.header) == ERROR_SUCCESS) {
-                    p->hdr = q[i].hdr != 0; p->silent = 0;
+                    p->hdr = q[i].hdr != 0; p->silent = 0; p->sdr = -1;
                     EnterCriticalSection(&W.cs); rescan = 1; LeaveCriticalSection(&W.cs); // HDR changes which controls work
                     SetEvent(W.wake);
                 }
@@ -532,7 +567,25 @@ static DWORD WINAPI run(void *arg) {
         if (back) layout_write(&undo, 0);
         else if (save) { Layout l; if (layout_read(&l)) layout_write(&l, SDC_SAVE_TO_DATABASE); }
         if (back || save || again) { Sleep(300); continue; } // let the screens settle before reading them
-        WaitForSingleObject(W.wake, waiting ? 250 : 5000);
+        // An HDR monitor can acknowledge a write without changing the backlight. Check once
+        // after the drag settles, off the UI thread. Also pick up changes made in Settings.
+        int verify = 0;
+        for (int i = 0; i < n; i++) verify |= d[i].verify_bright;
+        if (WaitForSingleObject(W.wake, waiting ? 250 : verify ? 400 : 5000) == WAIT_TIMEOUT && !waiting && !g_stop) {
+            int updated = 0;
+            for (int i = 0; i < n; i++) {
+                if (d[i].verify_bright) {
+                    int max, value = vcp_read(&d[i], 0x10, &max);
+                    d[i].verify_bright = 0;
+                    if (value >= 0) { d[i].bright = value; d[i].bmax = max; updated = 1; }
+                }
+                if (d[i].hdr && d[i].sdr >= 0) {
+                    int value = sdr_read(&d[i]);
+                    if (value >= 0 && value != d[i].sdr) { d[i].sdr = value; updated = 1; }
+                }
+            }
+            if (updated) publish(d, n);
+        }
     }
     for (int i = 0; i < n; i++) pic_apply(&d[i], 1);
     if (revert.on) layout_write(&undo, 0);          // quitting is not a confirmation
@@ -548,6 +601,13 @@ void display_start(void) {
 void display_refresh(void) { EnterCriticalSection(&W.cs); rescan = 1; LeaveCriticalSection(&W.cs); SetEvent(W.wake); }
 
 int display_count(void) { EnterCriticalSection(&W.cs); int n = N; LeaveCriticalSection(&W.cs); return n; }
+uint32_t display_primary(void) {
+    uint32_t id = 0;
+    EnterCriticalSection(&W.cs);
+    for (int i = 0; i < N; i++) if (!S[i].off && (!id || S[i].primary)) id = S[i].id;
+    LeaveCriticalSection(&W.cs);
+    return id;
+}
 uint32_t display_id(int ix) { EnterCriticalSection(&W.cs); uint32_t v = ix >= 0 && ix < N ? S[ix].id : 0; LeaveCriticalSection(&W.cs); return v; }
 int display_get(uint32_t id, int f) {
     int v = -1;
@@ -562,6 +622,7 @@ int display_get(uint32_t id, int f) {
         case D_SCALE: v = d->scale; break; case D_SCALE_N: v = d->scale_n; break;
         case D_INPUT: v = d->input; break; case D_INPUT_N: v = d->input_n; break;
         case D_VOL: v = d->vol; break; case D_MUTE: v = d->mute; break;
+        case D_CURVE: v = curve_of(id); break;
         case D_WARM: case D_GAMMA: case D_SOFT: case D_RATIO: { const Pic *p = pic_of(id); v = !p ? -1 : f == D_WARM ? p->warm : f == D_GAMMA ? p->gamma : f == D_SOFT ? p->soft : p->ratio; break; }
         default:
             if (f >= D_HZ_AT && f < D_HZ_AT + d->hz_n) v = d->hz_at[f - D_HZ_AT];
@@ -579,19 +640,31 @@ static void want(uint32_t id, int f, int v) { // W.cs held
     for (int i = 0; i < QN; i++) if (Q[i].id == id) q = &Q[i];
     if (!q) { if (QN >= MAX_D) return; q = &Q[QN++]; *q = (Want){ id, -1, -1, -1, -1, 0, 0, -1, 0, 0, -1, 0, 0, 0, -1, -1, -1 }; }
     int p = v < 0 ? 0 : v > 100 ? 100 : v;
+    int minimum = (f == D_LEVEL || f == D_BRIGHT) && !display_allow_zero();
+    if (p < minimum) p = minimum;
     if (f == D_BRIGHT && d->bright >= 0) d->bright = q->bright = p;
     else if (f == D_CONTRAST && d->contrast >= 0) d->contrast = q->contrast = p;
-    else if (f == D_SDR && d->sdr >= 0) d->sdr = q->sdr = p;
+    else if (f == D_SDR && d->hdr && d->sdr >= 0) d->sdr = q->sdr = p;
     else if (f == D_INPUT && d->input >= 0 && v > 0) d->input = q->input = v;
     else if (f == D_VOL && d->vol >= 0) { d->vol = q->vol = p; if (p > 0 && d->mute == 1) d->mute = 0; }
     else if (f == D_MUTE && d->vol >= 0) d->mute = q->mute = v != 0;
+    else if (f == D_CURVE && !d->off) {
+        Pic *c = pic_of(id); if (!c || c->curve == p) return;
+        int level = level_read(d);
+        wchar_t key[32]; swprintf_s(key, 32, L"curve_%u", id);
+        c->curve = p; cfg_set_int(key, p);
+        want(id, D_LEVEL, level);
+    }
     else if (f == D_LEVEL) {
         Level *l = level_of(id); int b = base_of(d);
         if (!l) { if (LN >= MAX_D) return; l = &L[LN++]; l->id = id; }
-        l->level = p; l->dim = b < 0 ? p : p < SPLIT ? p * 100 / SPLIT : 100;
+        l->level = p; p = calibrated(p, curve_of(id));
+        l->dim = b < 0 ? p : p < SPLIT ? p * 100 / SPLIT : 100;
         l->base = b < 0 ? -1 : p < SPLIT ? 0 : ((p - SPLIT) * 100 + (100 - SPLIT) / 2) / (100 - SPLIT);
-        if (d->bright >= 0) d->bright = q->bright = l->base;
-        else if (d->sdr >= 0) d->sdr = q->sdr = l->base;
+        if (b >= 0) {
+            if (l->base < minimum) l->base = minimum;
+            d->bright = q->bright = l->base;
+        }
         dim_set(id, d->gdi, l->dim);
     }
     else if (f == D_HDR) q->hdr = v != 0;
@@ -609,9 +682,28 @@ static void want(uint32_t id, int f, int v) { // W.cs held
         swprintf_s(k, 32, f == D_WARM ? L"warm_%u" : f == D_GAMMA ? L"gamma_%u" : f == D_SOFT ? L"soft_%u" : L"ratio_%u", id); cfg_set_int(k, p);
     }
 }
+void display_set_allow_zero(int allow) {
+    EnterCriticalSection(&W.cs);
+    cfg_set_int(L"allow_zero", allow != 0);
+    if (!allow) {
+        // A disconnected display may still have a blackout overlay waiting for its return.
+        for (int i = 0; i < LN; i++) if (!L[i].dim) {
+            Disp *d = find(S, N, L[i].id);
+            if (!d || d->off) {
+                L[i].level = L[i].dim = 1;
+                dim_set(L[i].id, L"", 1);
+            }
+        }
+        for (int i = 0; i < N; i++) if (!S[i].off) {
+            if (!level_read(&S[i])) want(S[i].id, D_LEVEL, 1);
+            if (S[i].hdr && S[i].bright == 0) want(S[i].id, D_BRIGHT, 1);
+        }
+    }
+    LeaveCriticalSection(&W.cs); SetEvent(W.wake);
+}
 static void light(uint32_t id, int on) {            // W.cs held
     Disp *d = find(S, N, id); int now = d ? level_read(d) : 0; Level *l = level_of(id);
-    if (!d || d->off || on == (now > 0)) return;
+    if (!d || d->off || (!on && !display_allow_zero()) || on == (now > 0)) return;
     want(id, D_LEVEL, !on ? 0 : l && l->was > 0 ? l->was : 100);
     if (!on && (l = level_of(id))) l->was = now;
 }

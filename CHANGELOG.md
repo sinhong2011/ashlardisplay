@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.7.0 - 2026-12-27
+
+### Highlights
+
+- **Control brightness from the tray.** Choose the primary display, a specific display, all displays or one icon per display. Scroll in 1% steps. Windows may put extra icons under the hidden icons arrow.
+- **Animate your RAM lights.** Pair four effects with six palettes in the RAM lights plugin. Adjust speed and reverse moving effects. Requires the OpenRGB SDK server.
+- **Calibrate each display.** Set a separate brightness curve under Picture. Reset restores a linear response.
+- **Switch scenes by app.** Enter an executable name in a scene to apply it when that app gains focus.
+- **Control displays from scripts.** Use `--help` to list commands for brightness, SDR content, contrast, monitor volume, input source, calibration and scenes.
+
+- **Separate SDR brightness in HDR.** Adjust Windows' SDR content in Displays or in the tray panel, and save the value in scenes. Scroll over either brightness slider in the panel for 1% steps.
+- **Brightness stops at 1% by default.** Enable *Allow 0% brightness* in Settings to bring back the blackout button and dim to black.
+
+### Fixes
+
+- **Use fewer resources while idle.** Start with `--tray` to load the window on demand. Hiding it releases the renderer. Reopening restores your position, page and unfinished edits.
+
+- **HDR dimming continues above 30%.** The main slider now dims the desktop across its full range even when the monitor locks its backlight. Hardware brightness is under Picture when the monitor reports it.
+
 ## 0.6.0 - 2026-12-25
 
 ### Highlights
