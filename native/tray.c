@@ -8,12 +8,19 @@
 #define WM_PREFS (WM_APP + 2)
 #define WM_QUITTRAY (WM_APP + 3)
 #define WM_DIM (WM_APP + 4)
+#define WM_LEVEL (WM_APP + 5)
+#define WM_SCROLL_ICON (WM_APP + 6)
+#define WM_HIDE_MAIN (WM_APP + 7)
 
 static HWND tray; static UINT taskbar_created; static NOTIFYICONDATAW nid;
+static HANDLE open_main;
+static volatile LONG tray_only, quitting;
+static HWND volatile main_hwnd;
+static volatile LONG pending_hide;
 
-// Software dimming: a click-through black window over the screen. It belongs to this process, so
+// Software dimming: two click-through tiles avoid a fullscreen window. Both belong to this process, so
 // quitting always brings the picture back.
-static struct { uint32_t id; wchar_t gdi[32]; int dim; HWND h; } dims[16]; static int dim_n;
+static struct { uint32_t id; wchar_t gdi[32]; int dim; HWND h[2]; } dims[16]; static int dim_n;
 static CRITICAL_SECTION dim_cs;
 void dim_set(uint32_t id, const wchar_t *gdi, int dim) {
     EnterCriticalSection(&dim_cs);
@@ -35,18 +42,31 @@ static void dim_apply(void) {                       // tray thread only: it owns
     EnterCriticalSection(&dim_cs);
     for (int i = 0; i < dim_n; i++) {
         DEVMODEW m = {0}; m.dmSize = sizeof m;
-        if (dims[i].dim >= 100 || !EnumDisplaySettingsW(dims[i].gdi, ENUM_CURRENT_SETTINGS, &m)) {
-            if (dims[i].h) { DestroyWindow(dims[i].h); dims[i].h = NULL; }
-            continue;
+        int show = dims[i].dim < 100 && EnumDisplaySettingsW(dims[i].gdi, ENUM_CURRENT_SETTINGS, &m);
+        int width = (int)m.dmPelsWidth, height = (int)m.dmPelsHeight;
+        for (int tile = 0; tile < 2; tile++) {
+            HWND *h = &dims[i].h[tile];
+            if (!show) {
+                if (*h) DestroyWindow(*h);
+                *h = NULL;
+                continue;
+            }
+            if (!*h) {
+                *h = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    L"AshlarDisplayDim", L"", WS_POPUP, 0, 0, 1, 1, NULL, NULL, GetModuleHandleW(NULL), NULL);
+                if (!*h) continue;
+                SetWindowDisplayAffinity(*h, WDA_EXCLUDEFROMCAPTURE);
+            }
+            int offset = tile ? width / 2 : 0;
+            RECT target = { m.dmPosition.x + offset, m.dmPosition.y,
+                m.dmPosition.x + (tile ? width : width / 2), m.dmPosition.y + height }, current;
+            BYTE alpha = (BYTE)((100 - dims[i].dim) * 255 / 100), old;
+            if (!GetLayeredWindowAttributes(*h, NULL, &old, NULL) || old != alpha)
+                SetLayeredWindowAttributes(*h, 0, alpha, LWA_ALPHA);
+            if (!IsWindowVisible(*h) || !GetWindowRect(*h, &current) || !EqualRect(&target, &current))
+                SetWindowPos(*h, NULL, target.left, target.top, target.right - target.left, height,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
-        if (!dims[i].h) {
-            dims[i].h = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                L"AshlarDisplayDim", L"", WS_POPUP, 0, 0, 1, 1, NULL, NULL, GetModuleHandleW(NULL), NULL);
-            if (!dims[i].h) continue;
-            SetWindowDisplayAffinity(dims[i].h, WDA_EXCLUDEFROMCAPTURE); // screenshots keep normal brightness
-        }
-        SetLayeredWindowAttributes(dims[i].h, 0, (BYTE)((100 - dims[i].dim) * 255 / 100), LWA_ALPHA);
-        SetWindowPos(dims[i].h, HWND_TOPMOST, m.dmPosition.x, m.dmPosition.y, (int)m.dmPelsWidth, (int)m.dmPelsHeight, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
     LeaveCriticalSection(&dim_cs);
 }
@@ -57,30 +77,49 @@ static BOOL CALLBACK pick(HWND h, LPARAM lp) {
     if (pid == GetCurrentProcessId() && h != tray && GetWindowTextW(h, t, 64) && !wcscmp(t, L"AshlarDisplay")) { *(HWND *)lp = h; return FALSE; }
     return TRUE;
 }
-static HWND main_window(void) { HWND h = NULL; EnumWindows(pick, (LPARAM)&h); return h; }
-int main_visible(void) {                           // asked by the UI thread, which owns the window
-    static HWND h; if (!h || !IsWindow(h)) h = main_window();
+static HWND main_window(void) { return main_hwnd; }
+int main_visible(void) {
+    HWND h = main_window();
     return h && IsWindowVisible(h) && !IsIconic(h);
 }
 void tray_show_main(void) {
+    if (tray_only) { SetEvent(open_main); return; }
+    InterlockedExchange(&pending_hide, 0);
     HWND h = main_window(); if (!h) return;
-    ShowWindow(h, IsIconic(h) ? SW_RESTORE : SW_SHOW); SetForegroundWindow(h);
+    ShowWindowAsync(h, IsIconic(h) ? SW_RESTORE : SW_SHOW); SetForegroundWindow(h);
 }
-void tray_hide_main(void) { HWND h = main_window(); if (h && nid.hWnd) ShowWindowAsync(h, SW_HIDE); }
+void tray_hide_main(void) {
+    if (tray_only) return;
+    InterlockedExchange(&pending_hide, 1);
+    HWND h = main_window(); if (h) PostMessageW(h, WM_HIDE_MAIN, 0, 0);
+}
+void tray_bind(HWND window) {
+    main_hwnd = window;
+    audio_look();
+    if (quitting) PostMessageW(window, WM_CLOSE, 0, 0);
+    else if (pending_hide) PostMessageW(window, WM_HIDE_MAIN, 0, 0);
+}
+void tray_unbind(int notify) {
+    InterlockedExchange(&tray_only, 1);
+    main_hwnd = NULL;
+    InterlockedExchange(&pending_hide, 0);
+    if (notify && nid.hWnd && !cfg_int(L"close_told", 0)) {
+        NOTIFYICONDATAW n = { .cbSize = sizeof n, .hWnd = nid.hWnd, .uID = nid.uID, .uFlags = NIF_INFO, .dwInfoFlags = NIIF_NONE };
+        wcscpy_s(n.szInfoTitle, 64, tr(L"AshlarDisplay is still running")); wcscpy_s(n.szInfo, 256, tr(L"Double-click the tray icon to open it. Quit from its menu."));
+        Shell_NotifyIconW(NIM_MODIFY, &n); cfg_set_int(L"close_told", 1);
+    }
+}
 
 // The window's close button hides it while the tray icon is there to bring it back. Only the button and
 // Alt+F4 arrive as SC_CLOSE; quitting from the tray, an update and Windows itself close the window for real.
 static WNDPROC main_proc;
 static LRESULT CALLBACK closing(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == WM_SYSCOMMAND && (wp & 0xfff0) == SC_CLOSE && nid.hWnd && cfg_int(L"close_hides", 1)) {
-        ShowWindow(h, SW_HIDE);
-        if (!cfg_int(L"close_told", 0)) {           // once, so nobody wonders where it went
-            NOTIFYICONDATAW n = { .cbSize = sizeof n, .hWnd = nid.hWnd, .uID = nid.uID, .uFlags = NIF_INFO, .dwInfoFlags = NIIF_NONE };
-            wcscpy_s(n.szInfoTitle, 64, tr(L"AshlarDisplay is still running")); wcscpy_s(n.szInfo, 256, tr(L"Double-click the tray icon to open it. Quit from its menu."));
-            Shell_NotifyIconW(NIM_MODIFY, &n); cfg_set_int(L"close_told", 1);
-        }
+    if (msg == WM_HIDE_MAIN || (msg == WM_SYSCOMMAND && (wp & 0xfff0) == SC_CLOSE)) {
+        if (window_closing(h, msg == WM_HIDE_MAIN)) ShowWindow(h, SW_HIDE);
+        PostMessageW(h, WM_CLOSE, 0, 0);
         return 0;
     }
+    if (msg == WM_NCDESTROY) main_hwnd = NULL;
     return CallWindowProcW(main_proc, h, msg, wp, lp);
 }
 
@@ -93,12 +132,141 @@ static void backdrop_apply(void) {
     backdrop_ok = SUCCEEDED(DwmExtendFrameIntoClientArea(w, &all)) && SUCCEEDED(DwmSetWindowAttribute(w, 38, &type, sizeof type));
 }
 int backdrop_get(void) { return backdrop_ok != 0; }
+// The window process installs its subclass before dispatching input.
+void ash_attach(void) {
+    HWND h = NULL; EnumThreadWindows(GetCurrentThreadId(), pick, (LPARAM)&h);
+    if (!h) return;
+    main_proc = (WNDPROC)SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)closing);
+    main_hwnd = h;
+    WINDOWPLACEMENT placement = {0};
+    window_attached(h, &placement);
+    if (placement.length) {
+        if (placement.showCmd != SW_SHOWMAXIMIZED) placement.showCmd = SW_SHOWNORMAL;
+        SetWindowPlacement(h, &placement);
+    }
+    if (!IsWindowVisible(h)) ShowWindow(h, SW_SHOWNORMAL);
+    SendMessageW(h, WM_SETICON, ICON_BIG, (LPARAM)icon_app(64));
+    SendMessageW(h, WM_SETICON, ICON_SMALL, (LPARAM)icon_app(32));
+    backdrop_apply();
+}
 
 // The taskbar's scale and theme decide the icon's size and colour.
+enum { TR_PRIMARY, TR_SINGLE, TR_ALL, TR_EACH };
+enum { ICON_LIMIT = 16 };
+static NOTIFYICONDATAW extra[ICON_LIMIT - 1];
+static struct { uint32_t id; int value, added; } slots[ICON_LIMIT];
+static int icon_count, current_mode;
+static UINT hovered;
+static void stop_wheel(void);
+static NOTIFYICONDATAW *icon_at(int i) { return i ? &extra[i - 1] : &nid; }
+
+int tray_mode(void) {
+    int m = cfg_int(L"tray_mode", TR_PRIMARY);
+    return m >= TR_PRIMARY && m <= TR_EACH ? m : TR_PRIMARY;
+}
+void tray_select(int mode, uint32_t id) {
+    if (mode < TR_PRIMARY || mode > TR_EACH) return;
+    if (mode == TR_SINGLE && id) cfg_set_int(L"tray_target", (int)id);
+    cfg_set_int(L"tray_mode", mode);
+    tray_prefs_changed();
+}
+static void remove_icon(int i) {
+    NOTIFYICONDATAW *n = icon_at(i);
+    if (slots[i].added) Shell_NotifyIconW(NIM_DELETE, n);
+    if (n->hIcon) DestroyIcon(n->hIcon);
+    n->hIcon = NULL;
+    slots[i].added = 0;
+}
+// add = 1 after Explorer starts, 0 for a settings/theme change, -1 for display updates.
 static void set_icon(int add) {
-    HWND bar = FindWindowW(L"Shell_TrayWnd", NULL); UINT dpi = bar ? GetDpiForWindow(bar) : 96;
-    HICON old = nid.hIcon; nid.hIcon = icon_tray(GetSystemMetricsForDpi(SM_CXSMICON, dpi));
-    Shell_NotifyIconW(add ? NIM_ADD : NIM_MODIFY, &nid); if (old) DestroyIcon(old);
+    int mode = tray_mode(), count = 0, sum = 0;
+    uint32_t ids[ICON_LIMIT] = {0};
+    int values[ICON_LIMIT] = {0};
+    int total = display_count();
+    for (int i = 0; i < total && count < ICON_LIMIT; i++) {
+        uint32_t id = display_id(i);
+        if (!id || display_get(id, D_ON) != 1) continue;
+        ids[count] = id;
+        values[count] = display_get(id, D_LEVEL);
+        sum += values[count++];
+    }
+    int wanted = mode == TR_EACH && count ? count : 1;
+    int changed = current_mode != mode || wanted != icon_count;
+    if (mode != TR_EACH || !count) {
+        uint32_t id = mode == TR_SINGLE ? (uint32_t)cfg_int(L"tray_target", 0) : display_primary();
+        ids[0] = id && display_get(id, D_ON) == 1 ? id : 0;
+        values[0] = !ids[0] ? -1 : mode == TR_ALL && count ? (sum + count / 2) / count : display_get(id, D_LEVEL);
+    }
+    for (int i = 0; i < wanted; i++) if (slots[i].id != ids[i]) changed = 1;
+    if (changed || add == 1) stop_wheel();
+    for (int i = wanted; i < icon_count; i++) remove_icon(i);
+    icon_count = wanted;
+    current_mode = mode;
+    for (int i = 0; i < wanted; i++) {
+        if (add < 0 && !changed && slots[i].added && slots[i].value == values[i]) continue;
+        NOTIFYICONDATAW *n = icon_at(i);
+        if (i) *n = (NOTIFYICONDATAW){ .cbSize = sizeof *n, .hWnd = tray, .uID = i + 1,
+            .uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP, .uCallbackMessage = WM_TRAY, .hIcon = n->hIcon };
+        slots[i].id = ids[i];
+        slots[i].value = values[i];
+        if (!ids[i]) wcscpy_s(n->szTip, 128, L"AshlarDisplay");
+        else if (mode == TR_ALL) swprintf_s(n->szTip, 128, L"AshlarDisplay  ·  %d ×  ☀  ·  Ø %d%%", count, values[i]);
+        else {
+            uint8_t utf[320] = {0}; wchar_t name[96] = L"";
+            int len = display_text(ids[i], utf, sizeof utf);
+            if (len > 0) MultiByteToWideChar(CP_UTF8, 0, (char *)utf, len, name, 95);
+            if (mode == TR_EACH) swprintf_s(n->szTip, 128, L"%d · %s  ·  %d%%", i + 1, name, values[i]);
+            else swprintf_s(n->szTip, 128, L"%s  ·  %d%%", name, values[i]);
+        }
+        UINT dpi = GetDpiForWindow(FindWindowW(L"Shell_TrayWnd", NULL));
+        HICON old = n->hIcon;
+        n->hIcon = icon_tray(GetSystemMetricsForDpi(SM_CXSMICON, dpi ? dpi : 96), cfg_int(L"tray_number", 1) ? values[i] : -1);
+        int create = add == 1 || !slots[i].added;
+        slots[i].added = Shell_NotifyIconW(create ? NIM_ADD : NIM_MODIFY, n)
+            || Shell_NotifyIconW(create ? NIM_MODIFY : NIM_ADD, n);
+        if (old) DestroyIcon(old);
+    }
+}
+void tray_level_changed(void) { if (tray) PostMessageW(tray, WM_LEVEL, 0, 0); }
+
+// Explorer sends hover notifications but no wheel messages. Listen only while the
+// pointer is on our own icon. Keep display I/O and shell calls out of the hook.
+static HHOOK wheel_hook;
+static RECT wheel_rect;
+static int wheel_delta;
+static LRESULT CALLBACK wheel_proc(int code, WPARAM wp, LPARAM lp) {
+    if (code == HC_ACTION && wp == WM_MOUSEWHEEL) {
+        const MSLLHOOKSTRUCT *e = (const MSLLHOOKSTRUCT *)lp;
+        if (PtInRect(&wheel_rect, e->pt)) {
+            PostMessageW(tray, WM_SCROLL_ICON, (WPARAM)(short)HIWORD(e->mouseData), hovered);
+            return 1;
+        }
+    }
+    return CallNextHookEx(NULL, code, wp, lp);
+}
+static void stop_wheel(void) {
+    if (wheel_hook) UnhookWindowsHookEx(wheel_hook);
+    wheel_hook = NULL; hovered = 0; wheel_delta = 0; KillTimer(tray, 4);
+}
+static void hover_icon(UINT uid) {
+    if (!uid || uid > (UINT)icon_count || !slots[uid - 1].id) { stop_wheel(); return; }
+    if (hovered != uid) { wheel_delta = 0; hovered = uid; }
+    NOTIFYICONIDENTIFIER icon = { .cbSize = sizeof icon, .hWnd = tray, .uID = uid };
+    POINT p;
+    if (!cfg_int(L"tray_wheel", 1) || !GetCursorPos(&p) ||
+        Shell_NotifyIconGetRect(&icon, &wheel_rect) != S_OK || !PtInRect(&wheel_rect, p)) { stop_wheel(); return; }
+    if (!wheel_hook) wheel_hook = SetWindowsHookExW(WH_MOUSE_LL, wheel_proc, GetModuleHandleW(NULL), 0);
+    if (wheel_hook) SetTimer(tray, 4, 150, NULL);
+}
+static HWINEVENTHOOK foreground;
+static void CALLBACK focus_changed(HWINEVENTHOOK hook, DWORD event, HWND window, LONG obj, LONG child, DWORD tid, DWORD time) {
+    if (window && tray && window != main_window()) SetTimer(tray, 5, 500, NULL);
+}
+static void watch_apps(void) {
+    int enabled = scene_has_apps();
+    if (enabled && !foreground) foreground = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, NULL,
+        focus_changed, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    if (!enabled && foreground) { UnhookWinEvent(foreground); foreground = NULL; KillTimer(tray, 5); }
 }
 static void reg_hk(HWND h, int id, int packed, int norepeat) {
     int vk = packed & 0xFFFF, mods = (packed >> 16) & 0xF;
@@ -122,14 +290,20 @@ static void hotkeys(HWND h) {
         if (hk > 0) reg_hk(h, 10 + (int)id, hk, 1);
     }
 }
-void tray_quit(void) { HWND w = main_window(); if (w) PostMessageW(w, WM_CLOSE, 0, 0); }
+void tray_quit(void) {
+    InterlockedExchange(&quitting, 1);
+    if (tray_only) { SetEvent(open_main); return; }
+    HWND w = main_window(); if (w) PostMessageW(w, WM_CLOSE, 0, 0);
+}
 static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     static int was_open;
     if (taskbar_created && msg == taskbar_created) { set_icon(1); return 0; }
     switch (msg) {
+    case WM_COPYDATA: return cli_receive(h, (HWND)wp, (const COPYDATASTRUCT *)lp);
     case WM_TRAY:
+        if (lp == WM_MOUSEMOVE && (!wheel_hook || hovered != (UINT)wp)) hover_icon((UINT)wp);
         if (lp == WM_LBUTTONDOWN || lp == WM_RBUTTONDOWN) was_open = panel_open_or_just_closed();
-        else if (lp == WM_LBUTTONUP || lp == WM_RBUTTONUP) { if (was_open) panel_close(); else panel_open(h, nid.uID); was_open = 0; }
+        else if (lp == WM_LBUTTONUP || lp == WM_RBUTTONUP) { if (was_open) panel_close(); else panel_open(h, (UINT)wp); was_open = 0; }
         else if (lp == WM_LBUTTONDBLCLK) { panel_close(); tray_show_main(); was_open = 1; }
         return 0;
     case WM_HOTKEY: {
@@ -144,27 +318,38 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         else if (wp >= 11 && wp <= 18) scene_set((uint32_t)(wp - 10), SCN_APPLY, 1);
         return 0;
     }
-    case WM_PREFS: hotkeys(h); backdrop_apply(); return 0;
+    case WM_PREFS: hotkeys(h); set_icon(0); watch_apps(); if (!cfg_int(L"tray_wheel", 1)) stop_wheel(); return 0;
+    case WM_LEVEL: set_icon(-1); return 0;
+    case WM_SCROLL_ICON: {
+        if (!wheel_hook || !hovered || lp != hovered || hovered > (UINT)icon_count) return 0;
+        wheel_delta += (int)wp;
+        int steps = wheel_delta / WHEEL_DELTA; wheel_delta %= WHEEL_DELTA;
+        if (!steps) return 0;
+        int all = current_mode == TR_ALL;
+        int n = all ? display_count() : 1;
+        for (int i = 0; i < n; i++) {
+            uint32_t id = all ? display_id(i) : slots[hovered - 1].id;
+            if (id && display_get(id, D_ON) == 1)
+                display_set_one(id, D_LEVEL, display_get(id, D_LEVEL) + steps);
+        }
+        return 0;
+    }
     case WM_DIM: {
         static int was; int now = dimmed();
         dim_apply();
-        if (now != was) { was = now; hotkeys(h); if (now) SetTimer(h, 1, 1000, NULL); else KillTimer(h, 1); }
+        if (now != was) { was = now; hotkeys(h); }
         return 0;
     }
     case WM_SETTINGCHANGE: if (lp && !wcscmp((const wchar_t *)lp, L"ImmersiveColorSet")) set_icon(0); return 0;
     case WM_TIMER:
-        if (wp == 2) {                              // the window's own icon, once it exists
-            HWND w = main_window(); if (!w) return 0;
-            KillTimer(h, 2); backdrop_apply();
-            if (!main_proc) { main_proc = (WNDPROC)GetWindowLongPtrW(w, GWLP_WNDPROC); if (main_proc) SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)closing); }
-            PostMessageW(w, WM_SETICON, ICON_BIG, (LPARAM)icon_app(64)); PostMessageW(w, WM_SETICON, ICON_SMALL, (LPARAM)icon_app(32)); return 0;
-        }
+        if (wp == 4) { hover_icon(hovered); return 0; }
+        if (wp == 5) { KillTimer(h, 5); if (foreground && GetForegroundWindow() != main_window()) scene_foreground(); return 0; }
         if (wp == 3) {                              // ask about a new layout even when the window is hidden
             HWND w = main_window(); KillTimer(h, 3);
             if (display_get(0, D_REVERT) > 0 && !panel_visible() && !(w && IsWindowVisible(w) && !IsIconic(w))) panel_open(h, nid.uID);
             return 0;
         }
-        dim_apply(); return 0;           // stay above windows that became topmost later
+        return 0;
     case WM_DISPLAYCHANGE: dim_apply(); display_refresh(); SetTimer(h, 3, 900, NULL); return 0;
     case WM_POWERBROADCAST:
         if (wp == PBT_APMSUSPEND) plugin_event(ASH_EV_SUSPEND);
@@ -172,8 +357,12 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return TRUE;
     case WM_QUERYENDSESSION: return TRUE;
     case WM_ENDSESSION: if (wp) fx_stop(); if (wp && !(lp & ENDSESSION_LOGOFF)) plugin_event(ASH_EV_SHUTDOWN); return 0;
+    case WM_CLOSE: tray_quit(); return 0;
     case WM_QUITTRAY: DestroyWindow(h); return 0;
-    case WM_DESTROY: Shell_NotifyIconW(NIM_DELETE, &nid); PostQuitMessage(0); return 0;
+    case WM_DESTROY:
+        stop_wheel(); if (foreground) UnhookWinEvent(foreground);
+        for (int i = 0; i < icon_count; i++) remove_icon(i);
+        PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);
 }
@@ -189,13 +378,26 @@ static DWORD WINAPI run(void *arg) {
     tray = h;
     nid = (NOTIFYICONDATAW){ .cbSize = sizeof nid, .hWnd = h, .uID = 1, .uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP, .uCallbackMessage = WM_TRAY };
     wcscpy_s(nid.szTip, 128, L"AshlarDisplay");
-    set_icon(1); SetTimer(h, 2, 300, NULL);
-    hotkeys(h);
+    set_icon(1);
+    hotkeys(h); watch_apps();
     MSG m; while (GetMessageW(&m, NULL, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
     return 0;
 }
 static HANDLE thread;
-void tray_init(void) { InitializeCriticalSection(&dim_cs); }
+void tray_init(void) {
+    InitializeCriticalSection(&dim_cs);
+    open_main = CreateEventW(NULL, FALSE, FALSE, NULL);
+    tray_only = start_hidden && open_main != NULL;
+}
+int tray_wait_main(void) {
+    if (quitting || (tray_only && (!thread || !open_main))) return 0;
+    if (tray_only && thread) {
+        HANDLE handles[] = { open_main, thread };
+        if (WaitForMultipleObjects(2, handles, FALSE, INFINITE) != WAIT_OBJECT_0) return 0;
+    }
+    InterlockedExchange(&tray_only, 0);
+    return !quitting;
+}
 void tray_start(void) { thread = CreateThread(NULL, 0, run, NULL, 0, NULL); }
 void tray_stop(void) { if (tray) { PostMessageW(tray, WM_QUITTRAY, 0, 0); WaitForSingleObject(thread, 1000); } }
 void tray_prefs_changed(void) { if (tray) PostMessageW(tray, WM_PREFS, 0, 0); }
@@ -204,8 +406,8 @@ static const wchar_t RUN[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run
 int autostart_get(void) { return RegGetValueW(HKEY_CURRENT_USER, RUN, L"AshlarDisplay", RRF_RT_REG_SZ, NULL, NULL, NULL) == ERROR_SUCCESS; }
 void autostart_set(int on) {
     if (!on) { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, L"AshlarDisplay"); return; }
-    wchar_t p[MAX_PATH], q[MAX_PATH + 2]; DWORD n = GetModuleFileNameW(NULL, p, MAX_PATH);
+    wchar_t p[MAX_PATH], q[MAX_PATH + 32]; DWORD n = GetModuleFileNameW(NULL, p, MAX_PATH);
     if (!n || n >= MAX_PATH) return;
-    swprintf_s(q, MAX_PATH + 2, L"\"%s\"", p);
+    swprintf_s(q, _countof(q), L"\"%s\" --tray%s", p, portable ? L" --portable" : L"");
     RegSetKeyValueW(HKEY_CURRENT_USER, RUN, L"AshlarDisplay", REG_SZ, q, (DWORD)((wcslen(q) + 1) * sizeof *q));
 }

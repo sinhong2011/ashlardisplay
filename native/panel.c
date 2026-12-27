@@ -1,7 +1,6 @@
 // The panel that opens from the tray icon, and the app's icons. Everything here runs on the tray
 // thread. The panel is drawn in one pass that also records what can be clicked.
 #include "ash.h"
-#include <d2d1.h>
 #include <dwmapi.h>
 #include <math.h>
 #include <shellapi.h>
@@ -57,11 +56,51 @@ static HICON icon(int px, int tile, DWORD c) {
     } else monitor(g, px * 0.03f, px * 0.05f, px * 0.94f, c);
     GdipDeleteGraphics(g); GdipCreateHICONFromBitmap(b, &h); GdipDisposeImage(b); return h;
 }
-static void gp_init(void) { static ULONG_PTR t; if (!t) { GpInput in = { 1 }; GdiplusStartup(&t, &in, NULL); } }
-HICON icon_tray(int px) {
+static void gp_init(void) {
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    BOOL pending = FALSE;
+    if (InitOnceBeginInitialize(&once, 0, &pending, NULL) && pending) {
+        ULONG_PTR token; GpInput in = { 1 };
+        int failed = GdiplusStartup(&token, &in, NULL);
+        InitOnceComplete(&once, failed ? INIT_ONCE_INIT_FAILED : 0, NULL);
+    }
+}
+// Render a grayscale coverage mask first, then apply the taskbar foreground colour.
+static HICON level_icon(int px, int value, DWORD color) {
+    BITMAPINFO info = { .bmiHeader = { sizeof(BITMAPINFOHEADER), px, -px, 1, 32, BI_RGB } };
+    DWORD *bits = NULL;
+    HDC dc = CreateCompatibleDC(NULL);
+    HBITMAP b = CreateDIBSection(dc, &info, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
+    HFONT font = CreateFontW(-px, value == 100 ? px / 3 : px * 7 / 16, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    HICON result = NULL;
+    if (dc && b && font) {
+        HGDIOBJ old = SelectObject(dc, b), prev = SelectObject(dc, font);
+        wchar_t number[4]; swprintf_s(number, 4, L"%d", value);
+        SetTextColor(dc, RGB(255,255,255)); SetBkColor(dc, 0);
+        SIZE size; GetTextExtentPoint32W(dc, number, (int)wcslen(number), &size);
+        int w = size.cx > px ? px : size.cx;
+        SetTextCharacterExtra(dc, (w - size.cx - (value == 100)) / (value == 100 ? 2 : 1));
+        TextOutW(dc, (px - w) / 2, (px - size.cy) / 2 - px / 16, number, (int)wcslen(number));
+        GdiFlush();
+        for (int i = 0; i < px * px; i++) bits[i] = ((bits[i] & 255) << 24) | (color & 0xffffff);
+        Gp *bitmap = NULL;
+        if (!GdipCreateBitmapFromScan0(px, px, px * 4, 0x26200A, (BYTE *)bits, &bitmap)) {
+            GdipCreateHICONFromBitmap(bitmap, &result); GdipDisposeImage(bitmap);
+        }
+        SelectObject(dc, old); SelectObject(dc, prev);
+    }
+    if (font) DeleteObject(font);
+    if (b) DeleteObject(b);
+    if (dc) DeleteDC(dc);
+    return result;
+}
+HICON icon_tray(int px, int level) {
     DWORD light = 0, n = sizeof light; gp_init();
     RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"SystemUsesLightTheme", RRF_RT_REG_DWORD, NULL, &light, &n);
-    return icon(px, 0, light ? 0xff1b1c1f : 0xffffffff);
+    DWORD color = light ? 0xff1b1c1f : 0xffffffff;
+    HICON number = level >= 0 && level <= 100 ? level_icon(px, level, color) : NULL;
+    return number ? number : icon(px, 0, color);
 }
 HICON icon_app(int px) { gp_init(); return icon(px, 1, 0); }
 
@@ -69,6 +108,7 @@ HICON icon_app(int px) { gp_init(); return icon(px, 1, 0); }
 enum { H_SLIDER, H_TOGGLE, H_BUTTON, H_OPEN, H_QUIT, H_MENU, H_MORE, H_BACK, H_CHOICE };
 typedef struct { RECT r; int what, kind, f, v; uint32_t id; } Hit;
 static HWND win; static Hit hits[128]; static int hn, hot = -1, focus = -1, drag = -1, drag_v, keys;
+static Hit held_slider;
 static R K; static int dry, Y; static Gp *G; static ULONGLONG closed_at; static uint32_t open_id; static int tall = 1000; // room on the screen, in points
 static struct { uint32_t id; int kind, f, top, n; } pick; // the list shown in place of the panel, when f is set
 enum { W_PT = 344, PAD = 10, EDGE = 22, ROOM = W_PT - 2 * EDGE, SHOWN = 9 };
@@ -81,63 +121,51 @@ enum { W_PT = 344, PAD = 10, EDGE = 22, ROOM = W_PT - 2 * EDGE, SHOWN = 9 };
 #define C_FILL 0xffa6abb3
 #define C_BLUE 0xff3d7eff
 
-// ---- text, drawn by Direct2D with plain grey smoothing: coloured ClearType edges suit neither a
-// turned screen nor an OLED one. These headers are C++ only, so the few calls go by position.
+// Use grayscale GDI text so the tray does not retain a Direct2D device after closing.
 enum { F_BODY, F_BOLD, F_SMALL, F_ICON, F_SIGN, F_MINI, F_COUNT };
-static struct { wchar_t s[128]; D2D1_RECT_F r; int f, align; DWORD c; } said[192]; static int said_n;
-static void *d2, *paper, *dw; static void *forms[F_COUNT][3]; static float form_k;
-#define VT(o, i) ((*(void ***)(o))[i])
-static void drop(void **p) { if (*p) ((ULONG (__stdcall *)(void *))VT(*p, 2))(*p); *p = NULL; }
+static struct { wchar_t s[128]; RECT r; int f, align; DWORD c; } said[192]; static int said_n;
+static HFONT forms[F_COUNT];
+static float form_k;
+static void release_fonts(void) {
+    for (int i = 0; i < F_COUNT; i++) {
+        if (forms[i]) DeleteObject(forms[i]);
+        forms[i] = NULL;
+    }
+    form_k = 0;
+}
 static const wchar_t *face(const wchar_t *want, const wchar_t *other) {
     HFONT f = CreateFontW(-20, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, want); HDC dc = GetDC(NULL); HGDIOBJ o = SelectObject(dc, f);
     wchar_t got[64] = L""; GetTextFaceW(dc, 64, got); SelectObject(dc, o); ReleaseDC(NULL, dc); DeleteObject(f); return _wcsicmp(got, want) ? other : want;
 }
 static void fonts(void) {
     if (form_k == K) return;
-    if (!d2) D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &(const GUID){ 0x06152247, 0x6f50, 0x465a, { 0x92, 0x45, 0x11, 0x8b, 0xfd, 0x3b, 0x60, 0x07 } }, NULL, &d2);
-    if (!dw) {
-        static const GUID id = { 0xb859ee5a, 0xd838, 0x4b5b, { 0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48 } };
-        HMODULE m = LoadLibraryExW(L"dwrite.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        HRESULT (WINAPI *make)(int, const GUID *, void **) = m ? (HRESULT (WINAPI *)(int, const GUID *, void **))(void *)GetProcAddress(m, "DWriteCreateFactory") : NULL;
-        if (!make || FAILED(make(0, &id, &dw))) { dw = NULL; return; }
-    }
+    release_fonts();
     const wchar_t *t = face(L"Segoe UI Variable Text", L"Segoe UI"), *g = face(L"Segoe Fluent Icons", L"Segoe MDL2 Assets");
     const struct { const wchar_t *name; int weight; float pt; } want[F_COUNT] = { { t, 400, 14 }, { t, 600, 14 }, { t, 400, 12.5f }, { g, 400, 16 }, { g, 400, 14 }, { g, 400, 10 } };
-    for (int i = 0; i < F_COUNT; i++) for (int a = 0; a < 3; a++) {
-        drop(&forms[i][a]); void *o = NULL;
-        if (FAILED(((HRESULT (__stdcall *)(void *, const wchar_t *, void *, int, int, int, float, const wchar_t *, void **))VT(dw, 15))(dw, want[i].name, NULL, want[i].weight, 0, 5, want[i].pt * K, L"", &o))) continue;
-        ((HRESULT (__stdcall *)(void *, int))VT(o, 3))(o, a == 1 ? 2 : a == 2 ? 1 : 0);   // left, centre, right
-        ((HRESULT (__stdcall *)(void *, int))VT(o, 4))(o, 2); ((HRESULT (__stdcall *)(void *, int))VT(o, 5))(o, 1);
-        struct { int by; UINT32 mark, count; } cut = { 1, 0, 0 }; void *dots = NULL;
-        if (SUCCEEDED(((HRESULT (__stdcall *)(void *, void *, void **))VT(dw, 20))(dw, o, &dots))) { ((HRESULT (__stdcall *)(void *, void *, void *))VT(o, 9))(o, &cut, dots); drop(&dots); }
-        static const GUID FORMAT1 = { 0x5f174b49, 0x0d8b, 0x4cfb, { 0x8b, 0xca, 0xf1, 0xcc, 0xe9, 0xd0, 0x6c, 0x67 } }; void *o1 = NULL, *own = font_fallback();
-        if (own && SUCCEEDED(((HRESULT (__stdcall *)(void *, const GUID *, void **))VT(o, 0))(o, &FORMAT1, &o1))) { ((HRESULT (__stdcall *)(void *, void *))VT(o1, 34))(o1, own); drop(&o1); }
-        forms[i][a] = o;
-    }
+    for (int i = 0; i < F_COUNT; i++)
+        forms[i] = CreateFontW(-(int)(want[i].pt * K + 0.5f), 0, 0, 0, want[i].weight, 0, 0, 0,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, want[i].name);
     form_k = K;
 }
 static void text(int f, DWORD c, int x, int y, int w, int h, int align, const wchar_t *s) {
     if (dry || said_n == 192) return;
     s = tr(s);
     wcsncpy_s(said[said_n].s, 128, s, _TRUNCATE); said[said_n].f = f; said[said_n].align = align; said[said_n].c = c;
-    said[said_n++].r = (D2D1_RECT_F){ x * K, y * K, (x + w) * K, (y + h) * K };
+    said[said_n++].r = (RECT){ (LONG)(x * K), (LONG)(y * K), (LONG)((x + w) * K), (LONG)((y + h) * K) };
 }
 static void text_out(HDC dc, const RECT *r) {       // every label at once, over the finished shapes
-    if (!paper && d2) {
-        D2D1_RENDER_TARGET_PROPERTIES p = { D2D1_RENDER_TARGET_TYPE_SOFTWARE, { DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE }, 96, 96, 0, 0 };
-        if (FAILED(((HRESULT (__stdcall *)(void *, const void *, void **))VT(d2, 16))(d2, &p, &paper))) paper = NULL;
+    int saved = SaveDC(dc);
+    if (!saved) return;
+    IntersectClipRect(dc, r->left, r->top, r->right, r->bottom);
+    SetBkMode(dc, TRANSPARENT);
+    for (int i = 0; i < said_n; i++) {
+        DWORD c = said[i].c;
+        SelectObject(dc, forms[said[i].f]);
+        SetTextColor(dc, RGB(c >> 16 & 255, c >> 8 & 255, c & 255));
+        UINT align = said[i].align == 1 ? DT_CENTER : said[i].align == 2 ? DT_RIGHT : DT_LEFT;
+        DrawTextW(dc, said[i].s, -1, &said[i].r, align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     }
-    if (!paper || FAILED(((HRESULT (__stdcall *)(void *, HDC, const RECT *))VT(paper, 57))(paper, dc, r))) return;
-    void *b = NULL; D2D1_COLOR_F c = { 1, 1, 1, 1 };
-    ((void (__stdcall *)(void *))VT(paper, 48))(paper); ((void (__stdcall *)(void *, int))VT(paper, 34))(paper, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    if (SUCCEEDED(((HRESULT (__stdcall *)(void *, const void *, const void *, void **))VT(paper, 8))(paper, &c, NULL, &b))) {
-        for (int i = 0; i < said_n; i++) if (forms[said[i].f][said[i].align]) {
-            DWORD k = said[i].c; c = (D2D1_COLOR_F){ (k >> 16 & 255) / 255.0f, (k >> 8 & 255) / 255.0f, (k & 255) / 255.0f, 1 }; ((void (__stdcall *)(void *, const void *))VT(b, 8))(b, &c);
-            ((void (__stdcall *)(void *, const wchar_t *, UINT32, void *, const void *, void *, int, int))VT(paper, 27))(paper, said[i].s, (UINT32)wcslen(said[i].s), forms[said[i].f][said[i].align], &said[i].r, b, D2D1_DRAW_TEXT_OPTIONS_CLIP, 0);
-        }
-        drop(&b);
-    }
-    if (FAILED(((HRESULT (__stdcall *)(void *, void *, void *))VT(paper, 49))(paper, NULL, NULL))) drop(&paper);
+    RestoreDC(dc, saved);
 }
 
 static void box(R x, R y, R w, R h, R r, DWORD c) { if (!dry) fill(G, x * K, y * K, w * K, h * K, r * K, c); }
@@ -148,9 +176,14 @@ static int hit(int x, int y, int w, int h, Hit a) {
     hits[hn] = a; return hn++;
 }
 static int wide(int f, const wchar_t *s) {          // in points, of text already in the language in use
-    struct { float left, top, width, wide, height, lw, lh; UINT32 bidi, lines; } m = { 0 }; void *l = NULL;
-    if (!dw || !forms[f][0] || FAILED(((HRESULT (__stdcall *)(void *, const wchar_t *, UINT32, void *, float, float, void **))VT(dw, 18))(dw, s, (UINT32)wcslen(s), forms[f][0], 4000, 100, &l))) return 0;
-    ((HRESULT (__stdcall *)(void *, void *))VT(l, 60))(l, &m); drop(&l); return (int)(m.width / K) + 2;
+    HDC dc = GetDC(NULL);
+    if (!dc) return 0;
+    HGDIOBJ old = SelectObject(dc, forms[f]);
+    SIZE size = {0};
+    GetTextExtentPoint32W(dc, s, (int)wcslen(s), &size);
+    SelectObject(dc, old);
+    ReleaseDC(NULL, dc);
+    return (int)(size.cx / K) + 2;
 }
 // Tooltips: a button that only shows a picture says what it does once the pointer rests on it.
 static wchar_t tip[256]; static RECT tip_at; static ULONGLONG hot_at;
@@ -161,7 +194,7 @@ static void hint(int x, int y, int w, int h, const wchar_t *s, const wchar_t *na
     tip_at = (RECT){ x, y, x + w, y + h };
 }
 static void tip_out(HDC dc, const RECT *r) {        // over everything else, above its button or below when there is no room
-    if (!*tip || !dw || !forms[F_SMALL][1]) return;
+    if (!*tip || !forms[F_SMALL]) return;
     int most = W_PT - 2 * PAD - 20, w = wide(F_SMALL, tip); if (w > most) w = most; w += 20;
     int x = (tip_at.left + tip_at.right - w) / 2, y = tip_at.top - 32; if (x > W_PT - PAD - w) x = W_PT - PAD - w; if (x < PAD) x = PAD; if (y < 4) y = tip_at.bottom + 4;
     GdipCreateFromHDC(dc, &G); GdipSetSmoothingMode(G, 4); box(x - 1, y - 1, w + 2, 30, 8, 0xff5b606b); box(x, y, w, 28, 7, 0xff15161a); GdipFlush(G, 1); GdipDeleteGraphics(G); GdiFlush();
@@ -229,6 +262,8 @@ static void slider(const wchar_t *sign, int v, int muted, DWORD tint, int kind, 
     box(x, y + 4, w, 16, 8, C_WELL); box(x, y + 4, go + 16, 16, 8, muted ? 0xff747985 : tint);
     for (int i = 0; i <= 10; i++) box(x + 7 + (w - 16) * i / 10.0f, y + 11, 2, 2, 1, i / 10.0f <= part ? 0xffe2e4e8 : 0xff7d828d);
     box(x + go + 2, y + 6, 12, 12, 6, muted ? 0xffc4c7ce : 0xffffffff);
+    int sdr = kind == K_DISPLAY && f == D_SDR;
+    if (sdr) hint(x, y - 2, w, 28, L"SDR content brightness", NULL);
     hit(x, y - 2, w, 28, (Hit){ .what = H_SLIDER, .kind = kind, .id = id, .f = f, .v = v });
     if (mute >= 0) {                                // blue while on, like the switches
         R on = ease(key_of(kind, id, f) ^ 0x5a5a0000u, muted ? 0.0f : 1.0f); DWORD bg = blend(0xff3a3d44, 0xff2c4f94, on);
@@ -236,7 +271,8 @@ static void slider(const wchar_t *sign, int v, int muted, DWORD tint, int kind, 
         hint(EDGE - 4, y - 2, 28, 28, kind == K_DISPLAY ? muted ? L"Restore brightness" : L"Black out the screen" : muted ? L"Unmute" : L"Mute", NULL);
         hit(EDGE - 4, y - 2, 28, 28, (Hit){ .what = H_BUTTON, .kind = kind, .id = id, .f = mute, .v = kind == K_DISPLAY ? muted : !muted });
     }
-    text(F_SIGN, mute < 0 ? C_SOFT : muted ? 0xffa4a9b3 : 0xffffffff, EDGE - 2, y, 24, 24, 1, sign);
+    if (sdr) text(F_SMALL, C_SOFT, EDGE - 4, y, 30, 24, 1, sign);
+    else text(F_SIGN, mute < 0 ? C_SOFT : muted ? 0xffa4a9b3 : 0xffffffff, EDGE - 2, y, 24, 24, 1, sign);
     Y += 34;
 }
 // An app's own icon, `s` points wide; 0 when it has none (yet).
@@ -433,7 +469,9 @@ static void layout(void) {
         name_of(K_DISPLAY, id, s); int was = Y; card_on();
         if (display_get(id, D_ON) != 1) { head(L"\xE7F4", s, 0, K_DISPLAY, id, D_ON, L"Off"); card_off(); continue; }
         head(L"\xE7F4", s, display_get(id, D_HDR_OK) == 1 ? display_get(id, D_HDR) == 1 : -1, K_DISPLAY, id, D_HDR, L"HDR");
-        int level = display_get(id, D_LEVEL); slider(level > 0 ? L"\xE706" : L"\xE708", level, level <= 0, C_FILL, K_DISPLAY, id, D_LEVEL, D_LIT);
+        int level = display_get(id, D_LEVEL); slider(level > 0 ? L"\xE706" : L"\xE708", level, level <= 0, C_FILL, K_DISPLAY, id, D_LEVEL, display_allow_zero() ? D_LIT : -1);
+        int sdr = display_get(id, D_SDR);
+        if (sdr >= 0 && display_get(id, D_HDR) == 1) slider(L"SDR", sdr, 0, C_FILL, K_DISPLAY, id, D_SDR, -1);
         uint32_t snd = sound_of(id); if (snd) { int at = wide(F_BOLD, s), most = display_get(id, D_HDR_OK) == 1 ? ROOM - 124 : ROOM - 32; if (at > most - 20) at = most - 20; bars(EDGE + 32 + at + 8, was + 24, audio_get(K_DEVICE, snd, A_LEVEL)); }
         int plays = snd && audio_get(K_DEVICE, snd, A_DEFAULT) == 1, quiet = snd && audio_get(K_DEVICE, snd, A_MUTE) == 1; joined |= plays;
         if (plays) slider(quiet ? L"\xE74F" : L"\xE767", audio_get(K_DEVICE, snd, A_VOL), quiet, C_FILL, K_DEVICE, snd, A_VOL, A_MUTE);
@@ -543,10 +581,14 @@ static void apply(Hit a, int v) {
     else if (a.kind == K_PLUGIN) plugin_set(a.id, a.f - PL_ITEM_AT, v);
 }
 static void slide(int x) {
-    Hit a = hits[drag]; R w = a.r.right - a.r.left - 16 * K; int v = (int)((x - a.r.left - 8 * K) * 100 / w + 0.5f);
+    // An HDR change can remove a row mid-drag. Never send its value to the next slider.
+    Hit a = held_slider;
+    if (drag >= hn || hits[drag].what != H_SLIDER || hits[drag].kind != a.kind || hits[drag].id != a.id || hits[drag].f != a.f) return;
+    R w = a.r.right - a.r.left - 16 * K; int v = (int)((x - a.r.left - 8 * K) * 100 / w + 0.5f);
+    if (a.kind == K_DISPLAY && a.f == D_LEVEL && v < 1 && !display_allow_zero()) v = 1;
     v = v < 0 ? 0 : v > 100 ? 100 : v; if (v != drag_v) { drag_v = v; apply(a, v); InvalidateRect(win, NULL, FALSE); }
 }
-static void hide(void) { if (IsWindowVisible(win)) { closed_at = GetTickCount64(); drag = -1; KillTimer(win, 1); KillTimer(win, 2); KillTimer(win, 3); KillTimer(win, 4); moving = 0; ShowWindow(win, SW_HIDE); } }
+static void hide(void) { if (IsWindowVisible(win)) { closed_at = GetTickCount64(); drag = -1; KillTimer(win, 1); KillTimer(win, 2); KillTimer(win, 3); KillTimer(win, 4); moving = 0; ShowWindow(win, SW_HIDE); release_fonts(); } }
 static void choose(Hit a) {                         // opens the list with the current value in view
     pick.kind = a.kind; pick.id = a.id; pick.f = a.f; pick.n = choice_n(); pick.top = 0; int now = chosen();
     for (int i = 0; i < pick.n; i++) if (choice(i) == now) scroll(i - SHOWN / 2);
@@ -575,14 +617,27 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_ERASEBKGND: return 1;
     case WM_ACTIVATE: if (LOWORD(wp) == WA_INACTIVE) hide(); return 0;
     case WM_TIMER: if (wp == 3 || wp == 4) { KillTimer(h, wp); InvalidateRect(h, NULL, FALSE); return 0; } if (wp == 2 || !moving) step(h); return 0;
-    case WM_LBUTTONDOWN: { int i = at(x, y); keys = 0; if (i >= 0 && hits[i].what == H_SLIDER) { drag = i; drag_v = hits[i].v; SetCapture(h); slide(x); } return 0; }
+    case WM_LBUTTONDOWN: { int i = at(x, y); keys = 0; if (i >= 0 && hits[i].what == H_SLIDER) { drag = i; held_slider = hits[i]; drag_v = hits[i].v; SetCapture(h); slide(x); } return 0; }
     case WM_MOUSEMOVE: {
         if (drag >= 0) { slide(x); return 0; }
         int i = at(x, y); if (i != hot) { hot = i; hot_at = GetTickCount64(); SetTimer(h, 3, TIP_MS + 20, NULL); InvalidateRect(h, NULL, FALSE); }
         TRACKMOUSEEVENT t = { sizeof t, TME_LEAVE, h, 0 }; TrackMouseEvent(&t); return 0;
     }
     case WM_MOUSEWHEEL: {
-        static int turn; if (!pick.f) return 0;
+        static int turn;
+        if (!pick.f) {
+            POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) }; ScreenToClient(h, &pt);
+            int i = at(pt.x, pt.y);
+            if (drag >= 0 || i < 0 || hits[i].what != H_SLIDER || hits[i].kind != K_DISPLAY ||
+                (hits[i].f != D_LEVEL && hits[i].f != D_SDR)) return 0;
+            static int wheel; static uint32_t last_id; static int last_field;
+            Hit a = hits[i];
+            if (a.id != last_id || a.f != last_field) { wheel = 0; last_id = a.id; last_field = a.f; }
+            wheel += GET_WHEEL_DELTA_WPARAM(wp);
+            int steps = wheel / WHEEL_DELTA; wheel %= WHEEL_DELTA;
+            if (steps) { apply(a, display_get(a.id, a.f) + steps); InvalidateRect(h, NULL, FALSE); }
+            return 0;
+        }
         turn += GET_WHEEL_DELTA_WPARAM(wp); int by = turn / 40; turn -= by * 40; if (by) { scroll(-by); InvalidateRect(h, NULL, FALSE); } return 0;
     }
     case WM_MOUSELEAVE: hot = -1; InvalidateRect(h, NULL, FALSE); return 0;
@@ -614,7 +669,6 @@ int panel_visible(void) { return win && IsWindowVisible(win); }
 int panel_open_or_just_closed(void) { return win && (IsWindowVisible(win) || GetTickCount64() - closed_at < 150); }
 void panel_close(void) { if (win) hide(); }
 void panel_open(HWND owner, UINT uid) {
-    audio_look();
     gp_init();
     if (!win) {
         WNDCLASSW wc = { .style = CS_DROPSHADOW, .lpfnWndProc = proc, .hInstance = GetModuleHandleW(NULL), .lpszClassName = L"AshlarDisplayPanel" };
@@ -638,4 +692,5 @@ void panel_open(HWND owner, UINT uid) {
     still = !motion; opened = still ? 1.0f : 0.0f; seat = y; shown_at = GetTickCount64(); eased_n = 0;
     SetLayeredWindowAttributes(win, 0, still ? 255 : 0, LWA_ALPHA);
     SetWindowPos(win, HWND_TOPMOST, x, y + (still ? 0 : (int)(14 * K)), w, t, SWP_SHOWWINDOW); SetTimer(win, 2, 10, NULL); SetForegroundWindow(win); SetTimer(win, 1, 400, NULL); InvalidateRect(win, NULL, FALSE);
+    audio_look();
 }

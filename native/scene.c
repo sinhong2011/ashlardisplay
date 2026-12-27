@@ -10,7 +10,7 @@
 #define MAX_S 8
 #define MAX_G 96
 typedef struct { int kind; uint32_t id; int f, v; } Goal;
-typedef struct { int used, icon, skip, missed, live, n, hotkey, sched, time_val, events, last_fired; wchar_t name[32]; Goal g[MAX_G]; } Scene;
+typedef struct { int used, icon, skip, missed, live, n, hotkey, sched, time_val, events, last_fired; wchar_t name[32], app[128]; Goal g[MAX_G]; } Scene;
 static Scene S[MAX_S]; static SRWLOCK lock = SRWLOCK_INIT; // held before any other subsystem's lock, never after
 static HANDLE wake, thread; static int want = -1, busy = -1, pending_ev = 0; static ULONGLONG looked, ev_at;
 
@@ -23,7 +23,7 @@ static int now_of(Reader *r, const Goal *g) {       // -1 when it is not there n
     for (int i = 0; i < r->n; i++) if (r->it[i].id == g->f - PL_ITEM_AT && r->it[i].flags & ASH_SCENE && (r->it[i].kind != ASH_COLOR || r->it[i].flags & ASH_MAIN)) return r->it[i].value;
     return -1;
 }
-static int glides(const Goal *g) { return g->kind == K_DISPLAY ? g->f == D_LEVEL || g->f == D_CONTRAST || g->f == D_VOL : g->kind == K_DEVICE && g->f == A_VOL; }
+static int glides(const Goal *g) { return g->kind == K_DISPLAY ? g->f == D_LEVEL || g->f == D_SDR || g->f == D_CONTRAST || g->f == D_VOL : g->kind == K_DEVICE && g->f == A_VOL; }
 static int is_slider(const Reader *r, const Goal *g) { if (g->kind == K_PLUGIN && r->id == g->id) for (int i = 0; i < r->n; i++) if (r->it[i].id == g->f - PL_ITEM_AT) return r->it[i].kind == ASH_SLIDER; return 0; }
 // A volume in a plugin has a mute switch beside it.
 static int is_volume(const Reader *r, const Goal *g) { if (g->kind == K_PLUGIN && r->id == g->id) for (int i = 0; i < r->n; i++) if (r->it[i].id == g->f - PL_ITEM_AT) return r->it[i].kind == ASH_SLIDER && r->it[i].partner; return 0; }
@@ -31,7 +31,7 @@ static int same(const Reader *r, const Goal *g, int now) { int d = now - g->v; r
 
 static void add(Scene *s, int kind, uint32_t id, int f, int v) { if (v >= 0 && s->n < MAX_G) s->g[s->n++] = (Goal){ kind, id, f, v }; }
 static void take(Scene *s) {                        // lock held: the setup of this moment
-    static Reader r; static const int LOOK[] = { D_HDR, D_LEVEL, D_CONTRAST, D_WARM, D_GAMMA, D_SOFT, D_VOL };
+    static Reader r; static const int LOOK[] = { D_HDR, D_LEVEL, D_SDR, D_CONTRAST, D_WARM, D_GAMMA, D_SOFT, D_VOL };
     s->n = s->missed = 0;
     for (int i = 0, n = display_count(); i < n; i++) {
         uint32_t id = display_id(i); int on = id ? display_get(id, D_ON) : -1; add(s, K_DISPLAY, id, D_ON, on);
@@ -61,6 +61,9 @@ static void save(int i) {                           // lock held
     swprintf_s(t, 16, L"%d", s->sched); cfg_set_text_in(sec, L"sched", t);
     swprintf_s(t, 16, L"%d", s->time_val); cfg_set_text_in(sec, L"time", t);
     swprintf_s(t, 16, L"%d", s->events); cfg_set_text_in(sec, L"events", t);
+    t[0] = 0; at = 0;
+    for (const wchar_t *c = s->app; *c; c++) at += (size_t)swprintf_s(t + at, _countof(t) - at, L"%04x", *c);
+    cfg_set_text_in(sec, L"app", t);
 }
 static void load(int i) {
     static wchar_t t[MAX_G * 48]; wchar_t sec[16]; Scene *s = &S[i]; int n = 0; unsigned c; swprintf_s(sec, 16, L"scene%d", i + 1);
@@ -73,6 +76,9 @@ static void load(int i) {
     if (s->sched < 0 || s->sched > 3) s->sched = 0;
     cfg_text_in(sec, L"time", t, _countof(t)); s->time_val = _wtoi(t);
     cfg_text_in(sec, L"events", t, _countof(t)); s->events = _wtoi(t) & 3;
+    cfg_text_in(sec, L"app", t, _countof(t)); n = 0;
+    for (wchar_t *p = t; n < 127 && wcslen(p) >= 4 && swscanf_s(p, L"%4x", &c) == 1 && c >= 32; p += 4) s->app[n++] = (wchar_t)c;
+    s->app[n] = 0;
     cfg_text_in(sec, L"setup", t, _countof(t)); Goal g;
     for (wchar_t *p = t; p && *p && swscanf_s(p, L"%d %u %d %d", &g.kind, &g.id, &g.f, &g.v) == 4; p = wcschr(p, L';'), p = p ? p + 1 : p)
         if (g.id && (g.kind == K_DISPLAY || g.kind == K_DEVICE || (g.kind == K_PLUGIN && g.f > PL_ITEM_AT))) add(s, g.kind, g.id, g.f, g.v);
@@ -247,14 +253,74 @@ void scene_set(uint32_t id, int f, int v) {
         else if (f == SCN_TIME) { s->time_val = s->sched == 1 ? (v < 0 ? 0 : v >= 1440 ? 1439 : v) : (v < -120 ? -120 : v > 120 ? 120 : v); s->last_fired = 0; save(i); }
         else if (f == SCN_EVENTS) { s->events = v & 3; save(i); }
         else if (f == SCN_STORE) { take(s); save(i); }
-        else if (f == SCN_DELETE) { hk_changed = s->hotkey != 0; memset(s, 0, sizeof *s); if (want == i) want = -1; save(i); }
+        else if (f == SCN_DELETE) { hk_changed = s->hotkey != 0 || s->app[0]; memset(s, 0, sizeof *s); if (want == i) want = -1; save(i); }
     }
     ReleaseSRWLockExclusive(&lock);
     if (hk_changed) tray_prefs_changed();
     if (f == SCN_APPLY && wake) SetEvent(wake);
 }
 void scene_name(uint32_t id, wchar_t *out, size_t cap) { out[0] = 0; if (id < 1 || id > MAX_S) return; AcquireSRWLockShared(&lock); wcsncpy_s(out, cap, S[id - 1].name, _TRUNCATE); ReleaseSRWLockShared(&lock); }
-// Renames scene `id`, or keeps the current setup as a new one when it is 0. Returns the id; 0 when the name is no good or there is no room.
+void scene_app(uint32_t id, wchar_t *out, size_t cap) {
+    out[0] = 0; if (!id || id > MAX_S) return;
+    AcquireSRWLockShared(&lock); wcsncpy_s(out, cap, S[id - 1].app, _TRUNCATE); ReleaseSRWLockShared(&lock);
+}
+static wchar_t last_app[128];
+int scene_has_apps(void) {
+    int any = 0;
+    AcquireSRWLockShared(&lock);
+    for (int i = 0; i < MAX_S; i++) any |= S[i].used && S[i].app[0];
+    ReleaseSRWLockShared(&lock);
+    return any;
+}
+int32_t ash_scene_app(uint32_t id, const uint8_t *text, size_t n) {
+    if (!id || id > MAX_S || n > 255) return 0;
+    wchar_t app[128] = {0};
+    if (n) {
+        int len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)text, (int)n, app, 127);
+        if (len <= 4 || _wcsicmp(app + len - 4, L".exe") || wcspbrk(app, L"\\/:*?\"<>|")) return 0;
+        for (int i = 0; i < len; i++) if (app[i] < 32) return 0;
+    }
+    AcquireSRWLockExclusive(&lock);
+    int at = (int)id - 1, ok = S[at].used;
+    for (int i = 0; i < MAX_S && *app; i++) if (i != at && S[i].used && !_wcsicmp(S[i].app, app)) ok = 0;
+    if (ok) { wcscpy_s(S[at].app, 128, app); last_app[0] = 0; save(at); }
+    ReleaseSRWLockExclusive(&lock);
+    if (ok) tray_prefs_changed();
+    return ok;
+}
+static void focus_app(const wchar_t *app) {
+    int fire = 0;
+    AcquireSRWLockExclusive(&lock);
+    if (_wcsicmp(last_app, app)) {
+        wcsncpy_s(last_app, 128, app, _TRUNCATE);
+        for (int i = 0; *app && i < MAX_S; i++) if (S[i].used && !_wcsicmp(S[i].app, app)) {
+            if (want < 0 && busy != i) { want = i; S[i].missed = 0; fire = 1; }
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&lock);
+    if (fire && wake) SetEvent(wake);
+}
+void scene_foreground(void) {
+    HWND h = GetForegroundWindow(); DWORD pid = 0;
+    if (!h || !GetWindowThreadProcessId(h, &pid) || pid == GetCurrentProcessId()) return;
+    // A packaged app (including Windows Settings) can share ApplicationFrameHost
+    // with other apps. Its CoreWindow belongs to the executable the user chose.
+    wchar_t cls[64];
+    if (GetClassNameW(h, cls, _countof(cls)) && !wcscmp(cls, L"ApplicationFrameWindow")) {
+        HWND content = FindWindowExW(h, NULL, L"Windows.UI.Core.CoreWindow", NULL);
+        DWORD owner = 0;
+        if (content && GetWindowThreadProcessId(content, &owner) && owner) pid = owner;
+    }
+    wchar_t path[1024]; DWORD n = _countof(path);
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    int got = process && QueryFullProcessImageNameW(process, 0, path, &n);
+    if (process) CloseHandle(process);
+    if (GetForegroundWindow() != h) return;
+    const wchar_t *slash = got ? wcsrchr(path, L'\\') : NULL;
+    focus_app(slash ? slash + 1 : L"");
+}
+// Renames a scene, or keeps the current setup as a new one when id is 0.
 uint32_t scene_keep(uint32_t id, int icon, const uint8_t *text, size_t n) {
     wchar_t w[32]; int len = n && n < 96 ? MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)text, (int)n, w, 31) : 0; if (len <= 0 || id > MAX_S) return 0;
     w[len] = 0; for (int i = 0; i < len; i++) if (w[i] < 32) return 0;

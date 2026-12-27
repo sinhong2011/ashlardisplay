@@ -30,6 +30,13 @@ fn sample() -> State {
     s
 }
 
+test "each page survives a window process restart" {
+    for page in [Page.Displays, Page.Sound, Page.Scenes, Page.Plugin, Page.Settings, Page.News] {
+        assert page_at(page_index(page)) == page
+    }
+    assert page_at(999u32) == Page.Displays
+}
+
 test "brightness changes only the chosen display" {
     let s = sample()
     apply(mut s, DISPLAY, 7u32, D_LEVEL, 75)
@@ -37,11 +44,59 @@ test "brightness changes only the chosen display" {
     assert s.displays[1].level == 100
 }
 
-test "the brightness icon switches one screen to black" {
+test "zero brightness and the blackout button require opt-in" {
     let s = sample()
+    assert !s.prefs.allow_zero
+    apply(mut s, DISPLAY, 7u32, D_LIT, 0)
+    assert s.displays[0].level == 40
+    apply(mut s, DISPLAY, 7u32, D_LEVEL, 0)
+    assert s.displays[0].level == 1
+    apply(mut s, PREF, 0u32, P_ALLOW_ZERO, 1)
     apply(mut s, DISPLAY, 7u32, D_LIT, 0)
     assert s.displays[0].level == 0
     assert s.displays[1].level == 100
+    apply(mut s, PREF, 0u32, P_ALLOW_ZERO, 0)
+    assert s.displays[0].level == 1
+}
+
+test "brightness floor applies after sync ratios and leaves SDR white independent" {
+    let s = sample()
+    s.prefs.sync = true
+    s.displays[0].ratio = 100
+    s.displays[1].ratio = 0
+    s.displays[0].hdr = true
+    s.displays[0].sdr = 60
+    s.displays[0].bright = 45
+    apply(mut s, DISPLAY, 7u32, D_LEVEL, 1)
+    assert s.displays[0].level == 1 && s.displays[1].level == 1
+    assert s.displays[0].sdr == 60 && s.displays[0].bright == 45
+    apply(mut s, DISPLAY, 7u32, D_SDR, 0)
+    assert s.displays[0].sdr == 0 && s.displays[1].sdr == -1
+    assert s.displays[0].level == 1 && s.displays[0].bright == 45
+    apply(mut s, DISPLAY, 7u32, D_BRIGHT, 0)
+    assert s.displays[0].bright == 1
+    apply(mut s, PREF, 0u32, P_ALLOW_ZERO, 1)
+    apply(mut s, DISPLAY, 7u32, D_LEVEL, 0)
+    assert s.displays[0].level == 0 && s.displays[1].level == 0
+}
+
+test "SDR slider requires both active HDR and a readable white level" {
+    let s = sample()
+    s.pick = 7u32
+    let w = ui.Scene.open<Msg>(512, 980.0, 760.0)
+    let sh = ui.FakeShell {}
+    let light = ui.key("window").child("root").child("p_displays").child("body").child("d7").child("light")
+    s.displays[0].hdr = true
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.rect_of(light.child("sdr")) == .None
+    s.displays[0].sdr = 0
+    let active = ui.Scene.open<Msg>(1024, 980.0, 1200.0)
+    let _ = active.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert active.rect_of(light.child("sdr").child("bar").child("action")) != .None
+    s.displays[0].hdr = false
+    let off = ui.Scene.open<Msg>(1024, 980.0, 1200.0)
+    let _ = off.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert off.rect_of(light.child("sdr")) == .None
 }
 
 test "choosing an output device clears the previous one" {
@@ -560,6 +615,14 @@ test "monitor input source and hardware speaker volume update and render" {
     let light = ui.key("window").child("root").child("p_displays").child("body").child("d7").child("light")
     assert w.rect_of(light.child("mvol")) != .None
     assert w.rect_of(light.child("input")) != .None
+    let picture = ui.key("window").child("root").child("p_displays").child("body").child("d7").child("picture")
+    assert w.rect_of(picture.child("curve")) != .None
+    s.prefs.sync = true
+    apply(mut s, DISPLAY, 7u32, D_CURVE, 15)
+    assert s.displays[0].curve == 15 && s.displays[1].curve == 50
+    assert s.displays[0].level == 40
+    w.input_with(mut s, .Activate { id: picture.child("midpoint").child("linear") }, draw, on_test)
+    assert s.displays[0].curve == 50
 }
 
 test "synced brightness scales each display by its ratio" {
@@ -593,6 +656,25 @@ test "custom shortcuts and step sizes update and render in Settings" {
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     let prefs = ui.key("window").child("root").child("p_settings").child("body").child("prefs")
+    assert w.rect_of(prefs.child("zero")) != .None
+    assert w.rect_of(prefs.child("number")) != .None
+    assert w.rect_of(prefs.child("wheel")) != .None
+    assert w.rect_of(prefs.child("tray_mode")) != .None
+    assert w.rect_of(prefs.child("tray_target")) == .None
+    apply(mut s, PREF, 0u32, P_TRAY_MODE, 1)
+    apply(mut s, PREF, 0u32, P_TRAY_TARGET, 42)
+    assert s.prefs.tray_target == 42
+    let target_window = ui.Scene.open<Msg>(1024, 980.0, 1400.0)
+    let _ = target_window.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert target_window.rect_of(prefs.child("tray_target")) != .None
+    for mode in [2i32, 3i32, 0i32] {
+        apply(mut s, PREF, 0u32, P_TRAY_MODE, mode)
+        assert s.prefs.tray_mode == mode && s.prefs.tray_target == 42
+    }
+    apply(mut s, PREF, 0u32, P_NUMBER, 0)
+    assert !s.prefs.tray_number && s.prefs.tray_wheel
+    apply(mut s, PREF, 0u32, P_WHEEL, 0)
+    assert !s.prefs.tray_wheel
     assert w.rect_of(prefs.child("bstep")) != .None
     assert w.rect_of(prefs.child("vstep")) != .None
     assert w.rect_of(prefs.child("hk_vol_up")) != .None
@@ -619,4 +701,7 @@ test "scene auto-scheduling and shortcut appear in summary and editor" {
     assert w.rect_of(more.child("sched")) != .None
     assert w.rect_of(more.child("ev_conn")) != .None
     assert w.rect_of(more.child("ev_wake")) != .None
+    assert w.rect_of(more.child("foreground")) != .None
+    s.scenes[0].app = "vlc.exe"
+    assert scene_parts(0, s.scenes[0]).contains("vlc.exe")
 }

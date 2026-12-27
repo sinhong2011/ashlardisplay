@@ -81,6 +81,7 @@ static int route_get(DWORD pid, const Item *dv, int dn) {
 #define PAUSE_MS 1500
 static struct { IAudioMeterInformation *m; int kind, tag; uint32_t id; } Mt[96]; static int MtN; // worker only
 static struct { int kind, level, tag; uint32_t id; ULONGLONG at; } Hd[96]; static int HN;       // under W.cs
+static int collect_peaks; // audio worker only
 static void meters_drop(void) { for (int i = 0; i < MtN; i++) IAudioMeterInformation_Release(Mt[i].m); MtN = 0; }
 static void meter_add(IAudioMeterInformation *m, int kind, uint32_t id, int tag) {
     if (MtN == 96) { IAudioMeterInformation_Release(m); return; }
@@ -170,7 +171,7 @@ static int scan_apps(IMMDevice *dev, const Item *on, const Item *dv, int dn, Ite
                 it.id = ash_hash(file);          // one row per program, however many streams it has
                 pic_want(it.id, pid);
                 IAudioMeterInformation *m = NULL;
-                if (st == AudioSessionStateActive && SUCCEEDED(IAudioSessionControl_QueryInterface(c, &IID_IAudioMeterInformation, (void **)&m))) meter_add(m, K_APP, it.id, tag_of(on->id));
+                if (collect_peaks && st == AudioSessionStateActive && SUCCEEDED(IAudioSessionControl_QueryInterface(c, &IID_IAudioMeterInformation, (void **)&m))) meter_add(m, K_APP, it.id, tag_of(on->id));
                 const Want *w = want_for(q, qn, K_APP, it.id);
                 if (w && w->vol >= 0) ISimpleAudioVolume_SetMasterVolume(sv, (float)w->vol / 100.0f, NULL);
                 if (w && w->mute >= 0) ISimpleAudioVolume_SetMute(sv, w->mute, NULL);
@@ -232,7 +233,7 @@ static int scan_devices(IMMDeviceEnumerator *en, EDataFlow flow, Item *dv, const
             IAudioEndpointVolume_Release(ev);
         }
         IAudioMeterInformation *m = NULL;
-        if (it.key[0] && kind == K_DEVICE && SUCCEEDED(IMMDevice_Activate(d, &IID_IAudioMeterInformation, CLSCTX_ALL, NULL, (void **)&m))) meter_add(m, K_DEVICE, it.id, tag_of(it.id));
+        if (collect_peaks && it.key[0] && kind == K_DEVICE && SUCCEEDED(IMMDevice_Activate(d, &IID_IAudioMeterInformation, CLSCTX_ALL, NULL, (void **)&m))) meter_add(m, K_DEVICE, it.id, tag_of(it.id));
         if (it.key[0]) dv[dn++] = it;
         IMMDevice_Release(d);
     }
@@ -240,6 +241,10 @@ static int scan_devices(IMMDeviceEnumerator *en, EDataFlow flow, Item *dv, const
     return dn;
 }
 
+static volatile LONG watch;
+void audio_watch(int enabled) {
+    if (InterlockedExchange(&watch, enabled) != enabled) audio_look();
+}
 static DWORD WINAPI run(void *arg) {
     (void)arg;
     if (FAILED(CoInitializeEx(NULL, COINIT_MULTITHREADED))) return 1;
@@ -255,6 +260,7 @@ static DWORD WINAPI run(void *arg) {
             if (key[0]) make_default(key);
         }
         meters_drop();
+        collect_peaks = (watch && main_visible()) || panel_visible();
         int dn = scan_devices(en, eRender, dv, q, qn), mn = scan_devices(en, eCapture, mi, q, qn), an = 0;
         for (int pass = 0; pass < 2; pass++) for (int i = 0; i < dn; i++) {
             IMMDevice *d = NULL; if (dv[i].def == pass || FAILED(IMMDeviceEnumerator_GetDevice(en, dv[i].key, &d))) continue;
@@ -274,7 +280,7 @@ static DWORD WINAPI run(void *arg) {
         int more = QN;
         LeaveCriticalSection(&W.cs);
         if (more) continue;
-        if (!main_visible() && !panel_visible()) { WaitForSingleObject(W.wake, 1000); continue; }
+        if (!collect_peaks) { WaitForSingleObject(W.wake, 4000); continue; }
         for (int i = 0; i < 10 && !g_stop; i++) { meters_read(); if (WaitForSingleObject(W.wake, 100) == WAIT_OBJECT_0) break; }
     }
     meters_drop();
