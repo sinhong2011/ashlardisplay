@@ -36,10 +36,44 @@ int update_newer(const wchar_t *a, const wchar_t *b) {
     return 0;
 }
 
+// Some WinHTTP installations reject automatic proxy initialization with
+// ERROR_INVALID_PARAMETER. Reuse the user's proxy and bypass list in that case.
+static HINTERNET update_session(void) {
+    HINTERNET session = WinHttpOpen(L"AshlarDisplay", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, NULL, NULL, 0);
+    if (session || GetLastError() != ERROR_INVALID_PARAMETER) return session;
+    WINHTTP_CURRENT_USER_IE_PROXY_CONFIG cfg = {0};
+    if (!WinHttpGetIEProxyConfigForCurrentUser(&cfg)) return NULL;
+    if (cfg.lpszProxy && *cfg.lpszProxy) {
+        // Windows proxy clients can use comma separators, CIDR loopback
+        // and bare IPv6. WinHTTP expects semicolons, wildcards and brackets.
+        wchar_t *list = cfg.lpszProxyBypass;
+        size_t cap = list ? 2 * wcslen(list) + 1 : 0;
+        wchar_t *normalized = list ? calloc(cap, sizeof(wchar_t)) : NULL;
+        if (normalized) {
+            wchar_t *ctx = NULL;
+            for (wchar_t *p = wcstok_s(list, L";, \t", &ctx); p; p = wcstok_s(NULL, L";, \t", &ctx)) {
+                const wchar_t *entry = !wcscmp(p, L"127.0.0.0/8") ? L"127.*" :
+                    !wcscmp(p, L"::1") ? L"[::1]" : p;
+                if (*normalized) wcscat_s(normalized, cap, L";");
+                wcscat_s(normalized, cap, entry);
+            }
+        }
+        if (!list || normalized)
+            session = WinHttpOpen(L"AshlarDisplay", WINHTTP_ACCESS_TYPE_NAMED_PROXY, cfg.lpszProxy, normalized, 0);
+        free(normalized);
+    }
+    else if (!cfg.fAutoDetect && !cfg.lpszAutoConfigUrl)
+        session = WinHttpOpen(L"AshlarDisplay", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, NULL, NULL, 0);
+    GlobalFree(cfg.lpszProxy);
+    GlobalFree(cfg.lpszProxyBypass);
+    GlobalFree(cfg.lpszAutoConfigUrl);
+    return session;
+}
+
 // Gets `path`. With `to`, only the address it redirects to; otherwise the body, freed by the caller.
 static uint8_t *get(const wchar_t *path, wchar_t *to, DWORD to_cap, DWORD *size, int show) {
     uint8_t *body = NULL; int ok = 0; DWORD n = 0, code = 0, len = sizeof code, total = 0;
-    HINTERNET s = WinHttpOpen(L"AshlarDisplay", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, NULL, NULL, 0), c = NULL, r = NULL;
+    HINTERNET s = update_session(), c = NULL, r = NULL;
     if (s) { WinHttpSetTimeouts(s, 10000, 10000, 15000, 15000); c = WinHttpConnect(s, UP_HOST, UP_PORT, 0); }
     if (c) r = WinHttpOpenRequest(c, to ? L"HEAD" : L"GET", path, NULL, NULL, NULL, UP_FLAGS);
     if (!r) goto end;
