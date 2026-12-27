@@ -21,7 +21,9 @@ Your screens and sound, in one place. For Windows.
 
 AshlarDisplay is free and open source under the [MIT license](LICENSE). It puts brightness, display settings, and the volume and output of every app in one small window, with the everyday controls in a tray panel. Plugins add an LG TV remote and RAM lighting. The source, releases and issue tracker live on [GitHub](https://github.com/sinhong2011/ashlardisplay).
 
-<p align="center"><a href="docs/media/ashlardisplay.mp4"><img src="docs/media/demo.gif" width="860" alt="Preview of display brightness, tray controls, scenes and RAM lighting"></a></p>
+<p align="center"><a href="docs/media/ashlardisplay.mp4"><img src="docs/media/demo.gif" width="960" alt="Full tray panel, per-display controls, sound, scenes and RGB lighting"></a></p>
+
+<sub>The demo uses sample apps and scenes.</sub>
 
 ## Contents
 
