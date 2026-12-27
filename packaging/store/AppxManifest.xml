@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+ xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+ xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+ xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+ IgnorableNamespaces="uap desktop rescap">
+  <Identity Name="AshlarDisplay.LocalPreview" Publisher="CN=AshlarDisplay Local Preview" Version="1.0.0.0" ProcessorArchitecture="x64"/>
+  <Properties>
+    <DisplayName>AshlarDisplay</DisplayName>
+    <PublisherDisplayName>AshlarDisplay Preview</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0"/>
+  </Dependencies>
+  <Resources><Resource Language="en-US"/><Resource Language="zh-Hant"/><Resource Language="zh-Hans"/></Resources>
+  <Applications>
+    <Application Id="App" Executable="AshlarDisplay.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="AshlarDisplay" Description="Control monitor brightness and audio"
+       Square150x150Logo="Assets\Medium.png" Square44x44Logo="Assets\Small.png" BackgroundColor="transparent"/>
+      <Extensions>
+        <desktop:Extension Category="windows.startupTask" Executable="AshlarDisplay.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="AshlarStartup" Enabled="false" DisplayName="AshlarDisplay"/>
+        </desktop:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+  <Capabilities><rescap:Capability Name="runFullTrust"/></Capabilities>
+</Package>

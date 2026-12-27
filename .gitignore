@@ -10,3 +10,4 @@
 dist/
 dist-arm64/
 .update/
+/dist-store/
