@@ -21,7 +21,7 @@
 
 AshlarDisplay 以 [MIT 许可证](LICENSE) 免费开源。它把亮度、显示设置，以及每个应用的音量和输出，放在同一个小窗口里，常用控制则在系统托盘面板。插件可加入 LG TV 遥控和内存灯光。源代码、发行文件与问题跟踪都在 [GitHub](https://github.com/sinhong2011/ashlardisplay)。
 
-<p align="center"><a href="docs/media/ashlardisplay.mp4"><img src="docs/media/demo.gif" width="860" alt="预览：把屏幕调到全黑、把应用送到耳机、LG TV 与内存灯光"></a></p>
+<p align="center"><a href="docs/media/ashlardisplay.mp4"><img src="docs/media/demo.gif" width="860" alt="预览屏幕亮度、系统托盘控制、情景与内存灯效"></a></p>
 
 ## 目录
 
@@ -58,6 +58,8 @@ AshlarDisplay 以 [MIT 许可证](LICENSE) 免费开源。它把亮度、显示�
 
 ### 情景
 
+![情景与日出日落设置](docs/media/scenes.png)
+
 把一切调到喜欢的样子，再存成“工作”或“电影”这样的名称。在情景页或系统托盘点一下，就能全部应用回来。
 
 - **会记住的项目。** 打开哪些屏幕、亮度、对比度、HDR、SDR 内容亮度与画面，还有正在使用的声音输出、音量、静音和插件提供的设置，例如电视电源和灯光颜色。
@@ -67,7 +69,7 @@ AshlarDisplay 以 [MIT 许可证](LICENSE) 免费开源。它把亮度、显示�
 
 ### 系统托盘面板
 
-![系统托盘面板](docs/media/tray.png)
+![四种托盘滚轮控制模式](docs/media/wheel.png)
 
 点一下系统托盘图标，即可使用情景、亮度、HDR、声音、每个应用的音量与输出、电视和灯光。点两下则打开完整窗口。
 在面板的亮度或 SDR 内容亮度滑块上滚动鼠标滚轮，每格微调 1 个百分点。
@@ -105,7 +107,7 @@ Start-Process .\AshlarDisplay.exe -ArgumentList "--tray" -WindowStyle Hidden
 
 ### 插件
 
-![LG TV 与内存灯光插件](docs/media/plugins.png)
+![OpenRGB 内存灯效菜单](docs/media/effects.png)
 
 | 插件 | 提供 | 需要 |
 |---|---|---|
