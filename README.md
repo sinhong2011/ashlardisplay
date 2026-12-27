@@ -21,7 +21,7 @@ Your screens and sound, in one place. For Windows.
 
 AshlarDisplay is free and open source under the [MIT license](LICENSE). It puts brightness, display settings, and the volume and output of every app in one small window, with the everyday controls in a tray panel. Plugins add an LG TV remote and RAM lighting. The source, releases and issue tracker live on [GitHub](https://github.com/sinhong2011/ashlardisplay).
 
-<p align="center"><a href="docs/media/ashlardisplay.mp4"><img src="docs/media/demo.gif" width="860" alt="Preview: dimming a screen to black, sending an app to headphones, an LG TV and RAM lights"></a></p>
+<p align="center"><a href="docs/media/ashlardisplay.mp4"><img src="docs/media/demo.gif" width="860" alt="Preview of display brightness, tray controls, scenes and RAM lighting"></a></p>
 
 ## Contents
 
@@ -58,6 +58,8 @@ AshlarDisplay is free and open source under the [MIT license](LICENSE). It puts 
 
 ### Scenes
 
+![Scenes and sunrise settings](docs/media/scenes.png)
+
 Set everything the way you like it and keep it under a name, such as *Work* or *Movie*. One click on the Scenes page or in the tray brings it all back.
 
 - **What it remembers.** Which screens are on, brightness, SDR brightness in HDR, contrast and picture settings, plus the sound output, volume, mute and plugin settings such as TV power and light colours.
@@ -67,7 +69,7 @@ Enter a filename such as `vlc.exe` in the scene editor and save. After half a se
 
 ### Tray panel
 
-![Tray panel](docs/media/tray.png)
+![Four tray wheel targeting modes](docs/media/wheel.png)
 
 Click the tray icon for scenes, brightness, HDR, sound, each app's volume and output, the TV and the lights. Double-click it for the full window.
 Scroll over either brightness slider in the panel to adjust it by one percentage point per notch.
@@ -105,7 +107,7 @@ Use `-MinReleasedPrivateMiB 50` to require a drop of at least 50 MiB in private 
 
 ### Plugins
 
-![LG TV and RAM lights plugins](docs/media/plugins.png)
+![RAM lighting effects in OpenRGB](docs/media/effects.png)
 
 | Plugin | Gives you | Needs |
 |---|---|---|
