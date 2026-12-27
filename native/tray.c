@@ -113,7 +113,13 @@ void tray_unbind(int notify) {
 // The window's close button hides it while the tray icon is there to bring it back. Only the button and
 // Alt+F4 arrive as SC_CLOSE; quitting from the tray, an update and Windows itself close the window for real.
 static WNDPROC main_proc;
+#ifdef ASH_COMPACT
+int ash_paint(HWND h, UINT msg);
+#endif
 static LRESULT CALLBACK closing(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+#ifdef ASH_COMPACT
+    if ((msg == WM_PAINT || msg == WM_ERASEBKGND) && ash_paint(h, msg)) return msg == WM_ERASEBKGND;
+#endif
     if (msg == WM_HIDE_MAIN || (msg == WM_SYSCOMMAND && (wp & 0xfff0) == SC_CLOSE)) {
         if (window_closing(h, msg == WM_HIDE_MAIN)) ShowWindow(h, SW_HIDE);
         PostMessageW(h, WM_CLOSE, 0, 0);

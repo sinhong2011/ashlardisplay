@@ -188,7 +188,7 @@ git clone https://github.com/sinhong2011/ashlardisplay.git
 cd ashlardisplay
 blood pkg fetch
 blood test
-blood build ashlardisplay.main -o ashlardisplay.exe
+./tools/build-app.ps1
 plugins\lgtv\build.cmd
 plugins\ram\build.cmd
 ```
@@ -221,7 +221,11 @@ The default clone is `develop`. Released versions are on `main` and in [Releases
 | `native/window.c` | Window process lifetime and communication with the resident tray |
 | `packaging/scoop/`, `packaging/winget/` | The Scoop and winget manifests for the current release |
 
-Each native module has a worker thread and a locked snapshot. The idle window checks for changes every half second and wakes on input. Audio meters run only while the Sound page or tray panel is visible. The window uses WARP software rendering by default. Set `software_rendering=0` under `[app]` to prefer hardware acceleration on the next open.
+Each native module has a worker thread and a locked snapshot. The idle window checks for changes every half second and wakes on input. Audio meters run only while the Sound page or tray panel is visible.
+
+`tools/build-app.ps1` stages a local Blood workspace from the locked packages to include the compact Windows renderer. It keeps Blood's layout, input and DirectWrite text engine, repaints changed regions and reuses a strip of pixels up to 384 rows high. The shared package cache stays unchanged. A direct `blood build` uses Blood's stock renderer.
+
+For compatibility, set `software_rendering=0` under `[app]` to select Direct3D 12 or `software_rendering=1` for WARP. Remove that key to restore the compact renderer on the next open. Hiding the window releases the renderer in all modes.
 
 Run `./tools/measure-idle.ps1` against the running app to compare idle CPU, summed GPU engine counters, working set and private commit with the window open and hidden. This includes enabled plugins and leaves the app in the tray.
 
