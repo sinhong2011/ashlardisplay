@@ -132,7 +132,7 @@ static int changed(int page) {
     static uint32_t previous;
     uint32_t stamp = page + 1;
     audio_watch(page == PAGE_SOUND);
-    if (display_get(0, D_REVERT) > 0) return 1;
+    stamp = mix(stamp, display_get(0, D_REVERT));
     stamp = mix(stamp, tray_mode());
     stamp = mix(stamp, cfg_int(L"tray_target", 0));
     stamp = mix(stamp, update_get(P_UPDATE));
@@ -176,17 +176,23 @@ static int changed(int page) {
     return different;
 }
 
-// Called only between frames. Leave input in the queue for the Blood host.
-void ash_wait_changes(uint32_t page) {
-    static int started;
-    if (!started) { started = 1; return; }
-    if (GetCapture()) return;
-    ULONGLONG start = GetTickCount64();
-    while (!call(UI_CHANGED, (int)page, 0, 0, 0, 0)) {
-        if (MsgWaitForMultipleObjectsEx(1, &owner, 500, QS_ALLINPUT, MWMO_INPUTAVAILABLE) != WAIT_TIMEOUT) break;
-        // Periodically reconcile labels and other values not in the snapshot.
-        if (GetTickCount64() - start >= 60000) break;
-    }
+// The host waits for input. Check state independently so a mouse move, IME
+// notification or window message cannot turn into a full snapshot refresh.
+int32_t ash_changes(uint32_t page) {
+    static ULONGLONG next, reconcile;
+    static uint32_t last_page;
+    ULONGLONG now = GetTickCount64();
+    if (page == last_page && now < next) return 0;
+    next = now + 500;
+    if (WaitForSingleObject(owner, 0) != WAIT_TIMEOUT) ExitProcess(2);
+    if (!main_visible()) return 0;
+    int changed = call(UI_CHANGED, (int)page, 0, 0, 0, 0);
+    last_page = page;
+    // Always read the first snapshot in a new child, even when the resident
+    // retained the same fingerprint. Reconcile untracked labels periodically.
+    if (!changed && now < reconcile) return 0;
+    reconcile = now + 60000;
+    return 1;
 }
 
 static int serve(Exchange *x, DWORD child, int *hidden) {
@@ -285,10 +291,11 @@ int32_t ash_entry(void) {
         client = MapViewOfFile(map, FILE_MAP_WRITE, 0, 0, sizeof *client);
         if (!client || WaitForSingleObject(owner, 0) != WAIT_TIMEOUT) return 2;
         portable = client->portable;
-        // Only the UI child needs a renderer. Avoid retaining a hardware driver
-        // for a mostly static settings window. Respect explicit host overrides.
-        if (!GetEnvironmentVariableW(L"BLOOD_UI_FORCE_WARP", NULL, 0) && cfg_int(L"software_rendering", 1))
-            SetEnvironmentVariableW(L"BLOOD_UI_FORCE_WARP", L"1");
+        // Leave the adapter unset for the compact window. Honor both existing
+        // overrides: 0 selects stock D3D12, 1 selects its WARP adapter.
+        int renderer = cfg_int(L"software_rendering", -1);
+        if (!GetEnvironmentVariableW(L"BLOOD_UI_FORCE_WARP", NULL, 0) && renderer >= 0)
+            SetEnvironmentVariableW(L"BLOOD_UI_FORCE_WARP", renderer ? L"1" : L"0");
         lang_preview(client->language);
         return -1;
     }

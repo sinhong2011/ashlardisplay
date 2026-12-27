@@ -59,9 +59,7 @@ if ($Arch -eq 'arm64' -and $env:LIB -notmatch '(?i)[\\/]arm64([\\/]|$)') {
 }
 Run 'The LG TV plugin' { cmd /c "plugins\lgtv\build.cmd $triple" }
 Run 'The RAM lights plugin' { cmd /c "plugins\ram\build.cmd $triple" }
-if ($Arch -eq 'arm64') { Run 'The app' { blood build ashlardisplay.main --target $triple -o $built } }
-else { Run 'The app' { blood build ashlardisplay.main -o $built } }
-./tools/set-icon.ps1 -Exe $built -Ico native\app.ico
+./tools/build-app.ps1 -Output $built -Arch $Arch
 Assert-Pe $built $machine
 Assert-Pe 'plugins\LG TV.dll' $machine
 Assert-Pe 'plugins\RAM lights.dll' $machine

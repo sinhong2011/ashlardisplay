@@ -114,11 +114,8 @@ fn icon(mut v: ui.View<Msg>, key: str, what: Ico, size: f32, color: ui.Color) {
 
 /// A see-through button that fills its box; the visible parts are drawn over it.
 fn press(mut v: ui.View<Msg>, label: str, radius: f32, hover: ui.Color, move msg: Msg) {
-    let id = v.scope_id().child("action")
-    let over = v.is_hovered(id)
-    let t = ease(mut v, "hover", over, ui.motion.SWIFT)
-    let bg = mix(ui.Color.clear(), hover, t)
-    let st = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), color: .Some(ui.Color.clear()), radius, bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(hover) })
+    // Let the retained button paint a hover change once, even on high-Hz displays.
+    let st = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), color: .Some(ui.Color.clear()), radius, bg: .Some(ui.Color.clear()), hover_bg: .Some(hover), pressed_bg: .Some(hover) })
     v.button_box("action", label, .Fill, .Fill, st, move msg)
 }
 
@@ -188,11 +185,15 @@ fn slide_row(mut v: ui.View<Msg>, live: bool, key: str, what: Ico, label: str, n
 fn flip_button(mut v: ui.View<Msg>, key: str, label: str, what: Ico, off: Ico, on: bool, move flip: Msg) {
     v.stack(key, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 } }) { mut v =>
         let owner = v.scope_id().child("action")
-        press(mut v, label, 14.0, ui.Color.clear(), move flip)
-        v.describe_switch(on)
         let t = ease(mut v, "on", on, ui.motion.SNAP)
-        let hot = ease(mut v, "hot", v.is_hovered(owner), ui.motion.SWIFT)
-        let look = v.style(ui.Style { corners: .Circle, bg: .Some(mix(mix(c_well(), solid(0x2c4f94u32), t), white(1.0), 0.14 * hot)), focus_for: owner })
+        let base = mix(c_well(), solid(0x2c4f94u32), t)
+        let action = v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0u8), color: .Some(ui.Color.clear()), corners: .Circle
+            bg: .Some(base), hover_bg: .Some(mix(base, white(1.0), 0.14)), pressed_bg: .Some(base)
+        })
+        v.button_box("action", label, .Fill, .Fill, action, move flip)
+        v.describe_switch(on)
+        let look = v.style(ui.Style { corners: .Circle, focus_for: owner })
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: look }) { mut v =>
             v.decorative()
             icon(mut v, "icon", if on { what } else { off }, 15.0, mix(c_soft(), c_text(), t))
@@ -366,14 +367,11 @@ enum Look { Plain, Main, Danger }
 fn push(mut v: ui.View<Msg>, key: str, label: str, look: Look, w: ui.Sizing, move msg: Msg) {
     let base = match look { .Plain => c_well(), .Main => c_accent(), .Danger => solid(0x523436u32) }
     let over = match look { .Plain => c_lift(), .Main => c_accent().with_alpha(0.88), .Danger => solid(0x64393cu32) }
-    let hot = v.is_hovered(v.scope_id().child(key))
-    let t = ease(mut v, "hover_${key}", hot, ui.motion.SWIFT)
-    let bg = mix(base, over, t)
     let st = v.style(ui.Style {
         pad: ui.Insets.xy(14.0, 7.0), corners: .Capsule, text_align: .Some(.Center)
         font: ui.Font.sized(13.0, F_MED)
         color: .Some(match look { .Plain => c_text(), .Main => c_text(), .Danger => c_bad() })
-        bg: .Some(bg), hover_bg: .Some(bg)
+        bg: .Some(base), hover_bg: .Some(over)
         pressed_bg: .Some(match look { .Plain => c_card(), .Main => c_accent().with_alpha(0.75), .Danger => solid(0x452d2fu32) })
     })
     v.button_box(key, label, w, .Hug, st, move msg)

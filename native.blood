@@ -4,7 +4,7 @@ namespace ashlardisplay
 extern service Native {
     fn cli() -> i32 = "ash_entry"
     fn attach() = "ash_attach"
-    fn wait_changes(page: u32) = "ash_wait_changes"
+    fn changes(page: u32) -> i32 = "ash_changes"
     fn recall(index: i32) -> u32 = "ash_recall"
     fn remember(page: u32, pick: u32, plugin: u32, editing: u32) = "ash_remember"
     fn stash(slot: i32, id: u32, item: i32, text: [u8]) = "ash_stash"
