@@ -69,10 +69,12 @@ AshlarDisplay 以 [MIT 许可证](LICENSE) 免费开源。它把亮度、显示�
 
 ### 系统托盘面板
 
-![四种托盘滚轮控制模式](docs/media/wheel.png)
+![系统托盘面板](docs/media/tray.png)
 
 点一下系统托盘图标，即可使用情景、亮度、HDR、声音、每个应用的音量与输出、电视和灯光。点两下则打开完整窗口。
 在面板的亮度或 SDR 内容亮度滑块上滚动鼠标滚轮，每格微调 1 个百分点。
+
+![四种托盘滚轮控制模式](docs/media/wheel.png)
 
 快捷键可在设置中打开：`Ctrl`+`Alt`+`Page Up` 或 `Page Down` 调整亮度，`Ctrl`+`Alt`+`M` 将声音静音。
 

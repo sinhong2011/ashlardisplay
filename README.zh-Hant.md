@@ -69,10 +69,12 @@ AshlarDisplay 以 [MIT 授權](LICENSE) 免費開源。它把亮度、顯示設�
 
 ### 系統匣面板
 
-![四種系統匣滾輪控制模式](docs/media/wheel.png)
+![系統匣面板](docs/media/tray.png)
 
 按一下系統匣圖示，即可使用情境、亮度、HDR、聲音、每個應用程式的音量與輸出、電視和燈光。按兩下則開啟完整視窗。
 在面板的亮度或 SDR 內容亮度滑桿上滾動滑鼠滾輪，每格微調 1 個百分點。
+
+![四種系統匣滾輪控制模式](docs/media/wheel.png)
 
 快速鍵可在設定中開啟：`Ctrl`+`Alt`+`Page Up` 或 `Page Down` 調整亮度，`Ctrl`+`Alt`+`M` 將聲音靜音。
 
