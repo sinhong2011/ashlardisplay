@@ -24,20 +24,21 @@ static void *build(void *factory, void *base, const wchar_t *family) {
     if (SUCCEEDED(h)) h = ((GetFallback)SLOT(b, 5))(b, &f);
     ((ULONG (STDMETHODCALLTYPE *)(void *))SLOT(b, 2))(b); return SUCCEEDED(h) ? f : NULL;
 }
-void *font_fallback(void) { return by_lang[0] ? &own : NULL; }
 
 // The window's toolkit has no setting for this: it asks the process-wide factory for Windows' fallback,
 // once, while the window opens. That one question gets our answer, then the factory is put back.
 static void **asked; static void *before;
 static int put(void *f) { DWORD was; if (!VirtualProtect(asked, sizeof *asked, PAGE_READWRITE, &was)) return 0; *asked = f; VirtualProtect(asked, sizeof *asked, was, &was); return 1; }
 static HRESULT STDMETHODCALLTYPE answer(void *t, void **out) { (void)t; put(before); *out = &own; return S_OK; }
-void ash_fonts(void) {
-    update_begin();                                 // before the window and the hardware
+static void prepare_fonts(int window) {
+    if (by_lang[0]) return;
     void *d = NULL, *sys = NULL; HMODULE m = LoadLibraryExW(L"dwrite.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     HRESULT (WINAPI *make)(int, const GUID *, void **) = m ? (HRESULT (WINAPI *)(int, const GUID *, void **))(void *)GetProcAddress(m, "DWriteCreateFactory") : NULL;
-    if (by_lang[0] || !make || FAILED(make(0, &FACTORY3, &d)) || FAILED(((GetFallback)SLOT(d, 26))(d, &sys))) return;
+    if (!make || FAILED(make(0, &FACTORY3, &d)) || FAILED(((GetFallback)SLOT(d, 26))(d, &sys))) return;
     void *hant = build(d, sys, L"Microsoft JhengHei UI"), *hans = build(d, sys, L"Microsoft YaHei UI");
     by_lang[1] = hant ? hant : sys; by_lang[2] = hans ? hans : sys; by_lang[0] = sys;
-    asked = &SLOT(d, 26); before = *asked; put((void *)answer);
+    if (window) { asked = &SLOT(d, 26); before = *asked; put((void *)answer); }
 }
+void ash_fonts(void) { prepare_fonts(1); }
+void *font_fallback(void) { prepare_fonts(0); return by_lang[0] ? &own : NULL; }
 int font_asked(void) { return asked && *asked == before; } // the window took it

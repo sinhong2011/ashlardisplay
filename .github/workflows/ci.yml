@@ -37,6 +37,15 @@ jobs:
         run: blood check
       - name: Test
         run: blood test
+      - name: Test brightness, scenes and CLI without hardware
+        run: |
+          clang -std=c23 tools/test-brightness.c -o .blood/test-brightness.exe -luser32 -lgdi32 -ldxva2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./.blood/test-brightness.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          clang -std=c23 tools/test-scenes.c -o .blood/test-scenes.exe -luser32 -lshell32
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./.blood/test-scenes.exe
       - name: Check the package manifests
         run: |
           ./tools/check-packages.ps1 -Winget

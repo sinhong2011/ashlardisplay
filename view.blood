@@ -273,8 +273,18 @@ fn display_controls(s: State, mut v: ui.View<Msg>, d: Display) {
         select(mut v, "scale", tr(l, "Scale"), "${d.scale}%", third, labels(d.scales, "%"), none, d.scales, d.scale, s.open == D_SCALE, d.id, D_SCALE)
     }
     group(mut v, "light") { mut v =>
-        switch_row(mut v, s.live, "level", .Sun, .Moon, d.level > 0, dset(d.id, D_LIT, flag(d.level == 0)), tr(l, "Brightness"), "${d.level}%", d.level, DISPLAY, d.id, D_LEVEL)
-        if d.contrast >= 0 { rule(mut v, "r1"); slide_row(mut v, s.live, "contrast", .Contrast, tr(l, "Contrast"), "${d.contrast}%", d.contrast, c_fill(), DISPLAY, d.id, D_CONTRAST) }
+        if s.prefs.allow_zero {
+            switch_row(mut v, s.live, "level", .Sun, .Moon, d.level > 0, dset(d.id, D_LIT, flag(d.level == 0)), tr(l, "Brightness"), "${d.level}%", d.level, DISPLAY, d.id, D_LEVEL)
+        } else {
+            slide_row(mut v, s.live, "level", .Sun, tr(l, "Brightness"), "${d.level}%", d.level, c_fill(), DISPLAY, d.id, D_LEVEL)
+        }
+        if d.hdr && d.sdr >= 0 {
+            rule(mut v, "r_sdr")
+            slide_row(mut v, s.live, "sdr", .Hdr, tr(l, "SDR brightness"), "${d.sdr}%", d.sdr, c_fill(), DISPLAY, d.id, D_SDR)
+        }
+        // This display advertises VCP 0x12 even when its HDR preset ignores it.
+        let locked_contrast = d.hdr && (d.name == "VG279QM" || d.name == "ASUS VG279QM")
+        if d.contrast >= 0 && !locked_contrast { rule(mut v, "r1"); slide_row(mut v, s.live, "contrast", .Contrast, tr(l, "Contrast"), "${d.contrast}%", d.contrast, c_fill(), DISPLAY, d.id, D_CONTRAST) }
         if d.vol >= 0 {
             rule(mut v, "r_mvol")
             switch_row(mut v, s.live, "mvol", .Speaker, .Muted, !d.mute, dset(d.id, D_MUTE, flag(!d.mute)), if d.mute { tr(l, "Monitor speaker (muted)") } else { tr(l, "Monitor speaker") }, "${d.vol}%", d.vol, DISPLAY, d.id, D_VOL)
@@ -305,6 +315,15 @@ fn display_controls(s: State, mut v: ui.View<Msg>, d: Display) {
     }
     section(mut v, "s_picture", tr(l, "Picture"))
     group(mut v, "picture") { mut v =>
+        slide_row(mut v, s.live, "curve", .Sun, tr(l, "Brightness curve"), "${30 + (d.curve * 40 + 50) / 100}%", d.curve, c_accent(), DISPLAY, d.id, D_CURVE)
+        line(mut v, "midpoint", .Contrast, tr(l, "Output at 50% brightness"), tr(l, "Adjust the midpoint. The endpoints stay fixed.")) { mut v =>
+            push(mut v, "linear", tr(l, "Reset"), .Plain, .Hug, dset(d.id, D_CURVE, 50))
+        }
+        rule(mut v, "r_curve")
+        if d.hdr && d.bright >= 0 {
+            slide_row(mut v, s.live, "backlight", .Sun, tr(l, "Monitor (DDC/CI)"), "${d.bright}%", d.bright, c_fill(), DISPLAY, d.id, D_BRIGHT)
+            rule(mut v, "r_backlight")
+        }
         line(mut v, "rot", .Rotate, tr(l, "Rotation"), "") { mut v => segments(mut v, "set", ["0°", "90°", "180°", "270°"], [0i32, 1i32, 2i32, 3i32], 54.0, d.rot, DISPLAY, d.id, D_ROT) }
         rule(mut v, "r0")
         slide_row(mut v, s.live, "warm", .Heat, tr(l, "Warmth"), "${d.warm}%", d.warm, c_warn(), DISPLAY, d.id, D_WARM)
@@ -652,6 +671,8 @@ fn settings_page(s: State, mut v: ui.View<Msg>) {
     section(mut v, "s_run", tr(l, "General"))
     group(mut v, "prefs") { mut v =>
         pref(mut v, "auto", .Power, tr(l, "Start with Windows"), tr(l, "Opens when you sign in."), s.prefs.autostart, 2)
+        rule(mut v, "r_zero")
+        pref(mut v, "zero", .Moon, tr(l, "Allow 0% brightness"), tr(l, "The minimum is 1% by default. At 0% the screen goes black."), s.prefs.allow_zero, P_ALLOW_ZERO)
         rule(mut v, "r1")
         pref(mut v, "keys", .Keys, tr(l, "Global shortcuts"), tr(l, "Adjust brightness, volume, mute, or switch scenes from anywhere."), s.prefs.hotkeys, 1)
         if s.prefs.hotkeys {
@@ -679,6 +700,34 @@ fn settings_page(s: State, mut v: ui.View<Msg>) {
             picker(mut v, "set", tr(l, "Language"), [tr(l, "Follow Windows"), "English", "繁體中文", "简体中文"][s.prefs.lang_pick.to_u64()], 200.0, [tr(l, "Follow Windows"), "English", "繁體中文", "简体中文"], [], [0i32, 1i32, 2i32, 3i32], s.prefs.lang_pick, s.open == P_LANG && s.open_id == 0u32, PREF, 0u32, P_LANG)
         }
         rule(mut v, "r3")
+        let mode = s.prefs.tray_mode
+        let modes: Vec<str> = [tr(l, "Primary screen"), tr(l, "Specific screen"), tr(l, "All displays"), tr(l, "One icon per display")]
+        line(mut v, "tray_mode", .Tray, tr(l, "Tray icon control"), "") { mut v =>
+            picker(mut v, "mode", tr(l, "Tray icon control"), modes[mode.to_u64()], 234.0, modes, [], [0i32, 1i32, 2i32, 3i32], mode, s.open == P_TRAY_MODE && s.open_id == 0u32, PREF, 0u32, P_TRAY_MODE)
+        }
+        if mode == 1 {
+            rule(mut v, "r_target")
+            let names: Vec<str> = []
+            let ids: Vec<i32> = []
+            let target = s.prefs.tray_target
+            let current = if target == 0 { tr(l, "Choose a display") } else { tr(l, "Display disconnected") }
+            for d in s.displays {
+                if d.on {
+                    let label = "${names.len() + 1u64} · ${d.name}"
+                    names.push(label.clone())
+                    ids.push(d.id.to_i32())
+                    if d.id.to_i32() == target { current = label }
+                }
+            }
+            line(mut v, "tray_target", .Monitor, tr(l, "Specific screen"), "") { mut v =>
+                picker(mut v, "target", tr(l, "Specific screen"), current, 264.0, names, [], ids, target, s.open == P_TRAY_TARGET && s.open_id == 0u32, PREF, 0u32, P_TRAY_TARGET)
+            }
+        }
+        rule(mut v, "r_number")
+        pref(mut v, "number", .Sun, tr(l, "Show brightness on the tray icon"), if mode == 2 { tr(l, "Shows the average brightness.") } else { tr(l, "Shows the brightness of each target.") }, s.prefs.tray_number, P_NUMBER)
+        rule(mut v, "r_wheel")
+        pref(mut v, "wheel", .Tray, tr(l, "Scroll over the tray icon"), tr(l, "Adjust the selected displays by 1% per notch."), s.prefs.tray_wheel, P_WHEEL)
+        rule(mut v, "r_tray")
         line(mut v, "tray", .Tray, tr(l, "Keep running in the tray"), tr(l, "The close button hides this window. Quit from the tray menu.")) { mut v =>
             push(mut v, "hide", tr(l, "Hide now"), .Plain, .Hug, Msg.Hide)
             toggle(mut v, "on", tr(l, "Keep running in the tray"), s.prefs.tray, Msg.Set { kind: PREF, id: 0u32, field: P_TRAY, value: flag(!s.prefs.tray) })

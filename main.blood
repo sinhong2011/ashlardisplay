@@ -14,6 +14,8 @@ enum Msg {
     Save { id: u32, item: i32 }
     /// A scene: its name being typed, keeping it (0 is a new one), a new one by a ready-made name, its details, and the first click on Delete.
     SceneText { id: u32, text: str }
+    AppText { id: u32, text: str }
+    AppSave { id: u32 }
     SceneSave { id: u32, icon: i32 }
     SceneNew { icon: i32, name: str }
     SceneEdit { id: u32 }
@@ -67,6 +69,9 @@ struct State {
     /// The scene whose details are open, whether a scene's name is being typed, and whether Delete was clicked once.
     editing: u32 = 0u32
     naming: bool = false
+    app_edit: u32 = 0u32
+    app_text: str = ""
+    app_error: bool = false
     sure: bool = false
 }
 
@@ -85,6 +90,10 @@ fn set_sound(mut all: Vec<Sound>, id: u32, field: i32, value: i32) {
     }
 }
 
+fn brightness(value: i32, allow_zero: bool) -> i32 {
+    if value <= 0 { flag(!allow_zero) } else if value > 100 { 100 } else { value }
+}
+
 /// Shows a change at once; the next tick replaces it with what the hardware reports.
 fn apply(mut s: State, kind: i32, id: u32, field: i32, value: i32) {
     if kind == DISPLAY {
@@ -93,19 +102,18 @@ fn apply(mut s: State, kind: i32, id: u32, field: i32, value: i32) {
             for d in s.displays { if d.id == id { r0 = 50 + d.ratio } }
             for d in mut s.displays {
                 if d.on {
-                    if d.id == id { d.level = value }
-                    else {
-                        let tv = (value * (50 + d.ratio) + r0 / 2) / r0
-                        d.level = if tv < 0 { 0 } else if tv > 100 { 100 } else { tv }
-                    }
+                    let tv = (value * (50 + d.ratio) + r0 / 2) / r0
+                    d.level = brightness(tv, s.prefs.allow_zero)
                 }
             }
         }
         if id == 0u32 && field == D_KEEP { s.revert = 0 }
         for d in mut s.displays {
             if d.id == id {
-                if field == D_LEVEL { d.level = value }
-                if field == D_LIT && value == 0 { d.level = 0 }
+                if field == D_LEVEL && !s.prefs.sync { d.level = brightness(value, s.prefs.allow_zero) }
+                if field == D_LIT && value == 0 && s.prefs.allow_zero { d.level = 0 }
+                if field == D_BRIGHT && d.bright >= 0 { d.bright = brightness(value, s.prefs.allow_zero) }
+                if field == D_SDR && d.hdr && d.sdr >= 0 { d.sdr = value }
                 if field == D_CONTRAST { d.contrast = value }
                 if field == D_HDR { d.hdr = value == 1 }
                 if field == D_SCALE { d.scale = value }
@@ -116,6 +124,7 @@ fn apply(mut s: State, kind: i32, id: u32, field: i32, value: i32) {
                 if field == D_VOL { d.vol = value; if value > 0 { d.mute = false } }
                 if field == D_MUTE { d.mute = value == 1 }
                 if field == D_RATIO { d.ratio = value }
+                if field == D_CURVE { d.curve = value }
             }
         }
     } else if kind == DEVICE { set_sound(mut s.devices, id, field, value) }
@@ -130,7 +139,20 @@ fn apply(mut s: State, kind: i32, id: u32, field: i32, value: i32) {
         if field == 1 { s.prefs.hotkeys = value == 1 }
         if field == 2 { s.prefs.autostart = value == 1 }
         if field == 3 { s.prefs.sync = value == 1 }
+        if field == P_ALLOW_ZERO {
+            s.prefs.allow_zero = value == 1
+            if !s.prefs.allow_zero {
+                for d in mut s.displays {
+                    if d.on && d.level == 0 { d.level = 1 }
+                    if d.on && d.hdr && d.bright == 0 { d.bright = 1 }
+                }
+            }
+        }
         if field == P_TRAY { s.prefs.tray = value == 1 }
+        if field == P_NUMBER { s.prefs.tray_number = value == 1 }
+        if field == P_TRAY_MODE { s.prefs.tray_mode = value }
+        if field == P_TRAY_TARGET { s.prefs.tray_target = value }
+        if field == P_WHEEL { s.prefs.tray_wheel = value == 1 }
         if field == P_UPDATE_AUTO { s.prefs.update_auto = value == 1 }
         if field == P_UPDATE && value == DO_CHECK { s.prefs.update = UP_CHECK }
         if field == P_UPDATE && value == DO_INSTALL { s.prefs.update = UP_LOAD; s.prefs.update_pct = 0 }
@@ -216,7 +238,10 @@ fn hauled(mut s: State, id: u32, dx: f32, dy: f32, k: f32, live: bool) -> bool {
 fn opening(mut s: State, id: u32, field: i32) { s.open = if s.open == field && s.open_id == id { 0 } else { field }; s.open_id = id }
 fn typing(mut s: State, id: u32, item: i32, move text: str) { s.typed = move text; s.typed_id = id; s.typed_item = item; s.refused = false; s.naming = false }
 fn naming(mut s: State, id: u32, move text: str) { typing(mut s, id, 0, move text); s.naming = true }
-fn editing(mut s: State, id: u32) { s.editing = if s.editing == id { 0u32 } else { id }; s.sure = false; s.naming = false; s.refused = false }
+fn editing(mut s: State, id: u32) {
+    s.editing = if s.editing == id { 0u32 } else { id }
+    s.sure = false; s.naming = false; s.refused = false; s.app_edit = 0u32; s.app_error = false
+}
 /// Keeps a scene; the page then shows it.
 fn keep_scene(mut s: State, id: u32, icon: i32, name: str) needs { Native } {
     s.refused = Native.scene(id, icon, std.bytes.of_str(name.trim())) == 0u32
@@ -235,9 +260,11 @@ fn refresh(mut s: State) needs { Native, ui.WindowHost } {
     s.revert = Native.get(DISPLAY, 0u32, 8)
     s.mirror = Native.get(DISPLAY, 0u32, D_MIRROR) == 1
     s.devices = read_sounds(DEVICE)
-    s.apps = read_sounds(APP)
-    s.mics = read_sounds(MIC)
-    read_pictures(s.host, s.apps, mut s.pictures)
+    if s.page == Page.Sound {
+        s.apps = read_sounds(APP)
+        s.mics = read_sounds(MIC)
+        read_pictures(s.host, s.apps, mut s.pictures)
+    }
     s.plugins = read_plugins()
     s.offers = read_offers()
     s.scenes = read_scenes()
@@ -249,12 +276,14 @@ fn refresh(mut s: State) needs { Native, ui.WindowHost } {
 fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { Native, ui.WindowHost } {
     match move msg {
         .Tick => {
-            // Nobody is looking at a hidden window, so it checks less often.
+            if s.host != 0u64 && !s.live && s.haul == 0u32 && s.revert <= 0 {
+                Native.wait_changes(page_index(s.page))
+            }
             let seen = Native.get(PREF, 0u32, 5) == 1
             if seen { refresh(mut s) }
             cmds.after(std.time.millis(if seen { 500 } else { 1000 }), .Tick)
         }
-        .Go { page } => { s.page = page; s.open = 0; read_newer_news(mut s) }
+        .Go { page } => { s.page = page; s.open = 0; refresh(mut s) }
         .Set { kind, id, field, value } => {
             if kind == PREF && field == P_CITY {
                 let (lat, lon) = city_coords(value)
@@ -284,6 +313,13 @@ fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
         }
         .SceneText { id, text } => naming(mut s, id, move text)
+        .AppText { id, text } => { s.app_edit = id; s.app_text = move text; s.app_error = false }
+        .AppSave { id } => {
+            if s.app_edit == id {
+                s.app_error = Native.scene_app(id, std.bytes.of_str(s.app_text.trim())) != 1
+                if !s.app_error { s.app_edit = 0u32; s.scenes = read_scenes() }
+            }
+        }
         .SceneSave { id, icon } => {
             let name = if s.naming && s.typed_id == id { s.typed.clone() } else { "" }
             if name == "" { for x in s.scenes { if x.id == id { name = x.name.clone() } } }
@@ -312,23 +348,67 @@ fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
     move cmds
 }
 
+/// Keep navigation across windows without retaining any renderer resources.
+fn page_index(page: Page) -> u32 {
+    match page {
+        .Displays => 0u32
+        .Sound => 1u32
+        .Scenes => 2u32
+        .Plugin => 3u32
+        .Settings => 4u32
+        .News => 5u32
+    }
+}
+fn page_at(n: u32) -> Page {
+    if n == 1u32 { return .Sound }
+    if n == 2u32 { return .Scenes }
+    if n == 3u32 { return .Plugin }
+    if n == 4u32 { return .Settings }
+    if n == 5u32 { return .News }
+    .Displays
+}
+
+fn draft_text(slot: i32) -> str needs { Native } {
+    let out: Vec<u8> = []
+    for _ in 0..1024u64 { out.push(0u8) }
+    let n = Native.draft(slot, mut out)
+    if n <= 0 { return "" }
+    out.truncate(n.to_u64())
+    std.text.from_utf8(out) ?? ""
+}
+
+fn window_session(mut s: State) -> bool needs { ui.WindowHost, Native } {
+    let sh = ui.Window.open(980.0, 760.0, "AshlarDisplay", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard { min_w_pt: 820.0, min_h_pt: 540.0 })
+    if !sh.is_open() { return false }
+    defer sh.close()
+    Native.attach()
+    if !sh.font(FACE_ICON, "Segoe Fluent Icons", 0u8) { let _ = sh.font(FACE_ICON, "Segoe MDL2 Assets", 0u8) }
+    // Windows 11's own face, with separate cuts for small text and headings.
+    for (face, name, weight) in [(F_TEXT, "Segoe UI Variable Text", 0u8), (F_MED, "Segoe UI Variable Text", 1u8), (F_SEMI, "Segoe UI Variable Text", 2u8), (F_HEAD, "Segoe UI Variable Display", 2u8)] {
+        if !sh.font(face, name, weight) { let _ = sh.font(face, "Segoe UI", weight) }
+    }
+    let w = ui.Scene.new<Msg>(980.0, 760.0)
+    s.host = sh.host_handle()
+    ui.dispatch_with(mut w, mut s, Msg.Tick, draw, { mut s, move m, move c => handle(mut s, move m, move c) })
+    sh.run_with(mut w, mut s, 16u64, draw, { mut s, move m, move c => handle(mut s, move m, move c) })
+    Native.remember(page_index(s.page), s.pick, s.plugin, s.editing)
+    Native.stash(0, s.typed_id, if s.naming { -1 } else { s.typed_item }, std.bytes.of_str(s.typed))
+    Native.stash(1, s.app_edit, 0, std.bytes.of_str(s.app_text))
+    true
+}
+
 pub fn main() -> u8 {
     provide { ui.WindowHost, Native } {
+        let result = Native.cli()
+        if result >= 0 { return result.to_u8() }
         Native.fonts()
-        let sh = ui.Window.open(980.0, 760.0, "AshlarDisplay", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard { min_w_pt: 820.0, min_h_pt: 540.0 })
-        if !sh.is_open() { return 2u8 }
-        defer sh.close()
-        if !sh.font(FACE_ICON, "Segoe Fluent Icons", 0u8) { let _ = sh.font(FACE_ICON, "Segoe MDL2 Assets", 0u8) }
-        // Windows 11's own face, with separate cuts for small text and headings.
-        for (face, name, weight) in [(F_TEXT, "Segoe UI Variable Text", 0u8), (F_MED, "Segoe UI Variable Text", 1u8), (F_SEMI, "Segoe UI Variable Text", 2u8), (F_HEAD, "Segoe UI Variable Display", 2u8)] {
-            if !sh.font(face, name, weight) { let _ = sh.font(face, "Segoe UI", weight) }
-        }
-        Native.start()
-        defer Native.stop()
-        let w = ui.Scene.new<Msg>(980.0, 760.0)
-        let s = State { host: sh.host_handle() }
-        ui.dispatch_with(mut w, mut s, Msg.Tick, draw, { mut s, move m, move c => handle(mut s, move m, move c) })
-        sh.run_with(mut w, mut s, 16u64, draw, { mut s, move m, move c => handle(mut s, move m, move c) })
-        0u8
+        let s = State { page: page_at(Native.recall(0)), pick: Native.recall(1), plugin: Native.recall(2), editing: Native.recall(3) }
+        s.typed_id = Native.recall(4)
+        s.naming = Native.recall(7) == 1u32
+        s.typed_item = Native.recall(6).to_i32()
+        s.typed = draft_text(0)
+        s.app_edit = Native.recall(5)
+        s.app_text = draft_text(1)
+        if window_session(mut s) { 0u8 } else { 2u8 }
     }
 }
