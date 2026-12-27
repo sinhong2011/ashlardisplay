@@ -21,7 +21,9 @@
 
 AshlarDisplay 以 [MIT 授權](LICENSE) 免費開源。它把亮度、顯示設定，以及每個應用程式的音量和輸出，放在同一個小視窗裡，常用控制則在系統匣面板。外掛可加入 LG TV 遙控和記憶體燈光。原始碼、發行檔與問題追蹤都在 [GitHub](https://github.com/sinhong2011/ashlardisplay)。
 
-<p align="center"><a href="docs/media/ashlardisplay.mp4"><img src="docs/media/demo.gif" width="860" alt="預覽螢幕亮度、系統匣控制、情境與記憶體燈效"></a></p>
+<p align="center"><a href="docs/media/ashlardisplay.mp4"><img src="docs/media/demo.gif" width="960" alt="完整系統匣面板、各螢幕控制、聲音、情境與 RGB 燈效"></a></p>
+
+<sub>示範畫面使用範例應用程式與情境。</sub>
 
 ## 目錄
 

@@ -21,7 +21,9 @@
 
 AshlarDisplay 以 [MIT 许可证](LICENSE) 免费开源。它把亮度、显示设置，以及每个应用的音量和输出，放在同一个小窗口里，常用控制则在系统托盘面板。插件可加入 LG TV 遥控和内存灯光。源代码、发行文件与问题跟踪都在 [GitHub](https://github.com/sinhong2011/ashlardisplay)。
 
-<p align="center"><a href="docs/media/ashlardisplay.mp4"><img src="docs/media/demo.gif" width="860" alt="预览屏幕亮度、系统托盘控制、情景与内存灯效"></a></p>
+<p align="center"><a href="docs/media/ashlardisplay.mp4"><img src="docs/media/demo.gif" width="960" alt="完整系统托盘面板、各显示器控制、声音、情景与 RGB 灯效"></a></p>
+
+<sub>演示画面使用示例应用程序和情景。</sub>
 
 ## 目录
 
