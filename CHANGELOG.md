@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.2 - 2026-12-27
+
+### Highlights
+
+- **The main window uses less memory and does less GPU work.** It now draws only the areas that change and reuses a small drawing buffer, even when maximized. Hiding it still closes the window process and leaves the tray running.
+- **Hovering and reopening from the tray are lighter.** Buttons highlight immediately and the window skips its opening animation.
+
+### Fixes
+
+- **Audio can start sooner with per-app EQ or boost enabled.** AshlarDisplay sends the first audio packet straight to the output and avoids restarting capture for unrelated audio sessions. Timing still depends on the player and output device.
+
 ## 0.7.1 - 2026-12-27
 
 ### Fixes

@@ -21,11 +21,13 @@
 #define DUCK 0.0010173f                             // -60 dB, far below the processed copy; an odd number, to know it again
 #endif
 #define RAW (DUCK * 2.5f)                           // louder than two full streams turned down: this sound was not
-#define BANDS 5
-#define RATE 48000
+#include "eq_dsp.h"
+#ifdef ASH_EXPERIMENTAL_HOSTS
+#include "eq_host.h"
+#endif
 #define MAX_FX 48
 #define MAX_RUN 8
-#define RING 9600                                   // frames, 200 ms
+#define RING 2400                                   // 50 ms of scratch space, not a prefill
 
 DEFINE_GUID(FX_Enumerator, 0xbcde0395, 0xe52f, 0x467c, 0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e);
 DEFINE_GUID(FX_IEnumerator, 0xa95664d2, 0x9614, 0x4f35, 0xa7, 0x46, 0xde, 0x8d, 0xb6, 0x36, 0x17, 0xe6);
@@ -43,7 +45,7 @@ DEFINE_GUID(FX_IUnknown, 0x00000000, 0x0000, 0x0000, 0xc0, 0x00, 0x00, 0x00, 0x0
 typedef struct { uint32_t app; int on, boost, band[BANDS], bad; volatile LONG rev; } Fx;
 typedef struct {
     int used; uint32_t app; DWORD pid; wchar_t out[300]; HANDLE thread, stop;
-    volatile LONG ready, dead, ducked;              // capturing; ended by itself; every stream of the program is turned down
+    volatile LONG ready, dead, ducked, verified;
     ULONGLONG ducked_at, born;
     SRWLOCK lock; IChannelAudioVolume *vol[8]; int vols; // its streams, for the engine to check
 } Run;
@@ -79,60 +81,118 @@ void fx_set(uint32_t app, int f, int v) {
         else if (f == A_PRESET && v >= 0 && v < (int)_countof(PRESET)) memcpy(x->band, PRESET[v], sizeof x->band);
         InterlockedIncrement(&x->rev); save(x);
     }
-    LeaveCriticalSection(&cs); if (f == A_FX && wake) SetEvent(wake);
+    LeaveCriticalSection(&cs); if (wake) SetEvent(wake);
 }
 
-// ---- sound shaping
-typedef struct { float b0, b1, b2, a1, a2, x1[2], x2[2], y1[2], y2[2]; int flat; } Band;
-typedef struct { Band b[BANDS]; float gain, gain_to, open, limit; } Shape;
-static const float HZ[BANDS] = { 60, 230, 910, 3600, 14000 };
-static void tune(Shape *s, const Fx *f) {           // peaking filters, up to 12 dB either way
-    for (int i = 0; i < BANDS; i++) {
-        Band *b = &s->b[i]; float A = powf(10, (f->band[i] - 50) * 0.24f / 40), w = 6.2831853f * HZ[i] / RATE, al = sinf(w) / 1.8f, a0 = 1 + al / A;
-        b->flat = f->band[i] == 50; b->b0 = (1 + al * A) / a0; b->b1 = b->a1 = -2 * cosf(w) / a0; b->b2 = (1 - al * A) / a0; b->a2 = (1 - al / A) / a0;
-    }
-    s->gain_to = (1 + f->boost * 0.02f) / DUCK;
+static int needs_processing(const Fx *f) {
+    if (!f || !f->on || f->bad >= 3) return 0;
+    if (f->boost) return 1;
+    for (int i = 0; i < BANDS; i++) if (f->band[i] != 50) return 1;
+    return 0;
 }
-static void shape(Shape *s, float *x, UINT32 frames, int open) {
-    for (UINT32 i = 0; i < frames; i++, x += 2) {
-        s->gain += (s->gain_to - s->gain) * 0.002f; s->open += ((open ? 1.0f : 0.0f) - s->open) * (open ? 0.002f : 0.05f);
-        float peak = 0;
-        for (int c = 0; c < 2; c++) {
-            float v = x[c] * s->gain;
-            for (int k = 0; k < BANDS; k++) {
-                Band *b = &s->b[k]; float y = b->b0 * v + b->b1 * b->x1[c] + b->b2 * b->x2[c] - b->a1 * b->y1[c] - b->a2 * b->y2[c];
-                if (!(y > -1e4f && y < 1e4f)) y = 0;
-                b->x2[c] = b->x1[c]; b->x1[c] = v; b->y2[c] = b->y1[c]; b->y1[c] = y; if (!b->flat) v = y;
-            }
-            x[c] = v; v = fabsf(v); if (v > peak) peak = v;
+
+#ifdef ASH_EXPERIMENTAL_HOSTS
+// Publish one atomic snapshot to an opted-in player or virtual render tap.
+// No bridge or driver dependency in the ordinary playback path.
+static int publish_inline(DWORD pid, const wchar_t *file, const wchar_t *endpoint, LONG64 value, int direct) {
+    wchar_t name[64];
+    eq_host_name(name, pid);
+    HANDLE mapping = OpenFileMappingW(FILE_MAP_WRITE, FALSE, name);
+    int edge = !_wcsicmp(file, L"msedge");
+    int browser = !mapping && (edge || !_wcsicmp(file, L"chrome"));
+    if (browser && !portable) {
+        wchar_t route[384];
+        if (eq_virtual_name(route, edge, endpoint))
+            mapping = OpenFileMappingW(FILE_MAP_WRITE, FALSE, route);
+        if (mapping) browser = 0;
+    }
+    if (browser) {
+        eq_browser_name(name, edge, 0);
+        mapping = OpenFileMappingW(FILE_MAP_WRITE, FALSE, name);
+    }
+    if (!mapping) return 0;
+    int requested = !browser;
+    if (browser) {
+        // Wait for the browser graph to be ready before retiring loopback.
+        eq_browser_name(name, edge, 1);
+        HANDLE playing = OpenEventW(SYNCHRONIZE, FALSE, name);
+        if (playing) {
+            CloseHandle(playing);
+            requested = 1;
+            if (direct && value) value |= EQ_BROWSER_READY;
         }
-        s->limit += (1 - s->limit) * 0.0002f; if (peak * s->limit > 0.97f) s->limit = 0.97f / peak; // no louder than full scale
-        x[0] *= s->limit * s->open; x[1] *= s->limit * s->open;
     }
+    LONG64 *slot = MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, sizeof *slot);
+    int handled = requested && slot != NULL;
+    if (slot) {
+        InterlockedExchange64(slot, value);
+        UnmapViewOfFile(slot);
+    }
+    CloseHandle(mapping);
+    return handled;
 }
+#endif
 
 // ---- one program's capture and playback
-typedef struct { void **v; HANDLE done; } Waiter;
-static HRESULT STDMETHODCALLTYPE w_qi(void *t, REFIID i, void **o) { if (IsEqualGUID(i, &FX_IUnknown) || IsEqualGUID(i, &FX_IAgile) || IsEqualGUID(i, &FX_IDone)) { *o = t; return S_OK; } *o = NULL; return E_NOINTERFACE; }
+// The completion callback may still be returning after it signals the event.
+// Let COM keep it alive until the last release, including on timeout.
+typedef struct { void **v; HANDLE done; volatile LONG refs; } Waiter;
+static ULONG STDMETHODCALLTYPE wait_add(void *t) { return InterlockedIncrement(&((Waiter *)t)->refs); }
+static ULONG STDMETHODCALLTYPE wait_release(void *t) {
+    Waiter *w = t;
+    LONG refs = InterlockedDecrement(&w->refs);
+    if (!refs) { CloseHandle(w->done); free(w); }
+    return refs;
+}
+static HRESULT STDMETHODCALLTYPE w_qi(void *t, REFIID i, void **o) { if (IsEqualGUID(i, &FX_IUnknown) || IsEqualGUID(i, &FX_IAgile) || IsEqualGUID(i, &FX_IDone)) { *o = t; wait_add(t); return S_OK; } *o = NULL; return E_NOINTERFACE; }
 static ULONG STDMETHODCALLTYPE w_ref(void *t) { (void)t; return 1; }
 static HRESULT STDMETHODCALLTYPE w_done(void *t, void *op) { (void)op; SetEvent(((Waiter *)t)->done); return S_OK; }
 static IAudioClient *hear(DWORD pid) {
-    static void *V[] = { w_qi, w_ref, w_ref, w_done };
+    static void *V[] = { w_qi, wait_add, wait_release, w_done };
     Waiter *w = calloc(1, sizeof *w); IAudioClient *c = NULL; if (!w) return NULL;
-    w->v = V; w->done = CreateEventW(NULL, TRUE, FALSE, NULL);
+    w->v = V; w->refs = 1; w->done = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!w->done) { free(w); return NULL; }
     AUDIOCLIENT_ACTIVATION_PARAMS a = { .ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK }; a.ProcessLoopbackParams.TargetProcessId = pid; a.ProcessLoopbackParams.ProcessLoopbackMode = PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE;
     PROPVARIANT p = {0}; p.vt = VT_BLOB; p.blob.cbSize = sizeof a; p.blob.pBlobData = (BYTE *)&a;
     IActivateAudioInterfaceAsyncOperation *op = NULL; IUnknown *u = NULL; HRESULT h = E_FAIL;
-    if (FAILED(ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &FX_IClient, &p, (IActivateAudioInterfaceCompletionHandler *)(void *)w, &op))) { CloseHandle(w->done); free(w); return NULL; }
-    if (WaitForSingleObject(w->done, 3000) != WAIT_OBJECT_0) return NULL; // still pending: `w` has to stay
-    if (SUCCEEDED(IActivateAudioInterfaceAsyncOperation_GetActivateResult(op, &h, &u)) && SUCCEEDED(h)) c = (IAudioClient *)(void *)u;
-    IActivateAudioInterfaceAsyncOperation_Release(op); CloseHandle(w->done); free(w); return c;
+    if (SUCCEEDED(ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &FX_IClient, &p, (IActivateAudioInterfaceCompletionHandler *)(void *)w, &op))) {
+        if (WaitForSingleObject(w->done, 3000) == WAIT_OBJECT_0 &&
+            SUCCEEDED(IActivateAudioInterfaceAsyncOperation_GetActivateResult(op, &h, &u)) && SUCCEEDED(h))
+            c = (IAudioClient *)(void *)u;
+        IActivateAudioInterfaceAsyncOperation_Release(op);
+    }
+    wait_release(w);
+    return c;
 }
 // How loud a quiet sound is says nothing about whether it was turned down, so ask Windows for each packet.
 static int all_low(Run *r) {
-    int ok = 1; float at; AcquireSRWLockShared(&r->lock);
-    for (int i = 0; i < r->vols; i++) if (SUCCEEDED(IChannelAudioVolume_GetChannelVolume(r->vol[i], 0, &at)) && at > DUCK * 1.02f) ok = 0;
+    int ok; float at; AcquireSRWLockShared(&r->lock);
+    ok = r->vols > 0;
+    for (int i = 0; i < r->vols; i++) if (FAILED(IChannelAudioVolume_GetChannelVolume(r->vol[i], 0, &at)) || !(at <= DUCK * 1.02f)) ok = 0;
     ReleaseSRWLockShared(&r->lock); return ok;
+}
+// Use a shorter shared period when the endpoint accepts our native float format.
+// Re-activate on failure: an unsuccessful initialization can leave a client unusable.
+static IAudioClient *render_client(IMMDevice *d, const WAVEFORMATEX *fmt) {
+    static const GUID client3 = {0x7ed4ee07,0x8e67,0x4cd4,{0x8c,0x1a,0x2b,0x7a,0x59,0x87,0xad,0x42}};
+    IAudioClient3 *fast = NULL;
+    if (SUCCEEDED(IMMDevice_Activate(d, &client3, CLSCTX_ALL, NULL, (void **)&fast))) {
+        UINT32 normal, step, min_frames, max_frames, capacity;
+        if (SUCCEEDED(IAudioClient3_GetSharedModeEnginePeriod(fast, fmt, &normal, &step, &min_frames, &max_frames)) &&
+            min_frames && min_frames <= normal &&
+            SUCCEEDED(IAudioClient3_InitializeSharedAudioStream(fast, 0, min_frames, fmt, NULL)) &&
+            // Capture wakes every 10 ms even when the render period is shorter.
+            SUCCEEDED(IAudioClient3_GetBufferSize(fast, &capacity)) && capacity >= RATE / 100)
+            return (IAudioClient *)fast;
+        IAudioClient3_Release(fast);
+    }
+    IAudioClient *out = NULL;
+    if (FAILED(IMMDevice_Activate(d, &FX_IClient, CLSCTX_ALL, NULL, (void **)&out))) return NULL;
+    if (FAILED(IAudioClient_Initialize(out, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 200000, 0, fmt, NULL))) {
+        IAudioClient_Release(out);
+        return NULL;
+    }
+    return out;
 }
 static DWORD WINAPI engine(void *arg) {
     Run *r = arg; const WAVEFORMATEX fmt = { WAVE_FORMAT_IEEE_FLOAT, 2, RATE, RATE * 8, 8, 32, 0 };
@@ -141,36 +201,70 @@ static DWORD WINAPI engine(void *arg) {
     float *ring = malloc(RING * 8), *tmp = malloc(RING * 8); UINT32 head = 0, held = 0; LONG rev = -1;
     Shape s = { .limit = 1, .gain = 1 / DUCK }; CoInitializeEx(NULL, COINIT_MULTITHREADED);
     if (!ring || !tmp || FAILED(CoCreateInstance(&FX_Enumerator, NULL, CLSCTX_ALL, &FX_IEnumerator, (void **)&en)) || FAILED(IMMDeviceEnumerator_GetDevice(en, r->out, &d))) goto end;
-    if (FAILED(IMMDevice_Activate(d, &FX_IClient, CLSCTX_ALL, NULL, (void **)&out)) || FAILED(IAudioClient_Initialize(out, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 600000, 0, &fmt, NULL))) goto end;
+    if (!(out = render_client(d, &fmt))) goto end;
     if (FAILED(IAudioClient_GetService(out, &FX_IRender, (void **)&ren)) || FAILED(IAudioClient_GetBufferSize(out, &room))) goto end;
-    if (!(in = hear(r->pid)) || FAILED(IAudioClient_Initialize(in, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, 200000, 0, &fmt, NULL))) goto end;
+    if (!(in = hear(r->pid)) || FAILED(IAudioClient_Initialize(in, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, 0, 0, &fmt, NULL))) goto end;
     if (FAILED(IAudioClient_SetEventHandle(in, ev)) || FAILED(IAudioClient_GetService(in, &FX_ICapture, (void **)&cap)) || FAILED(IAudioClient_Start(in)) || FAILED(IAudioClient_Start(out))) goto end;
-    mm = AvSetMmThreadCharacteristicsW(L"Audio", &task); InterlockedExchange(&r->ready, 1);
+    mm = AvSetMmThreadCharacteristicsW(L"Pro Audio", &task);
+    if (!mm) mm = AvSetMmThreadCharacteristicsW(L"Audio", &task);
+    InterlockedExchange(&r->ready, 1);
+    SetEvent(wake);
     ULONGLONG shut_until = 0;
     for (HANDLE w[2] = { r->stop, ev }; WaitForMultipleObjects(2, w, FALSE, 20) != WAIT_OBJECT_0;) {
-        EnterCriticalSection(&cs); Fx *f = fx_of(r->app); if (f && f->rev != rev) { rev = f->rev; tune(&s, f); } LeaveCriticalSection(&cs);
+        // Never wait behind a settings write on the capture thread.
+        if (TryEnterCriticalSection(&cs)) {
+            Fx *f = fx_of(r->app);
+            if (f && f->rev != rev) { rev = f->rev; tune(&s, f->band, f->boost, 1.0f / DUCK); }
+            LeaveCriticalSection(&cs);
+        }
         UINT32 n = 0, k; BYTE *b; DWORD fl; HRESULT h;
         while (SUCCEEDED(h = IAudioCaptureClient_GetNextPacketSize(cap, &n)) && n) {
             if (FAILED(h = IAudioCaptureClient_GetBuffer(cap, &b, &k, &fl, NULL, NULL))) break;
-            UINT32 m = k > RING ? RING : k; if (fl & AUDCLNT_BUFFERFLAGS_SILENT) memset(tmp, 0, m * 8); else memcpy(tmp, b, m * 8);
-            IAudioCaptureClient_ReleaseBuffer(cap, k);
+            UINT32 m = k > RING ? RING : k;
+            if (fl & AUDCLNT_BUFFERFLAGS_SILENT) memset(tmp, 0, m * 8);
+            else memcpy(tmp, b + (k - m) * 8, m * 8);
+            if (FAILED(IAudioCaptureClient_ReleaseBuffer(cap, k))) goto end;
             float peak = 0; for (UINT32 i = 0; i < m * 2; i++) { float v = fabsf(tmp[i]); if (v > peak) peak = v; }
             ULONGLONG now = GetTickCount64(); int raw = peak > RAW || !all_low(r); if (raw) shut_until = now + 150; // not turned down, so it is heard as it is
-            int open = r->ducked && now - r->ducked_at > 80 && now >= shut_until;
+            int open = rev >= 0 && r->ducked && r->verified == opened && now - r->ducked_at > 80 && now >= shut_until;
             if (!open) { memset(tmp, 0, m * 8); s.open = 0; if (raw) held = 0; } // also what led up to it, amplified but not played yet
             shape(&s, tmp, m, open);
-            if (held + m > RING) held = 0;
-            for (UINT32 i = 0; i < m; i++) { UINT32 at = (head + held + i) % RING; ring[at * 2] = tmp[i * 2]; ring[at * 2 + 1] = tmp[i * 2 + 1]; }
+            if (!open) { held = 0; continue; } // don't queue silence during the handoff
+            // Let queued silence drain at speech pauses. Keep filter tails.
+            if (!peak) {
+                UINT32 i = 0;
+                while (i < 2*m && fabsf(tmp[i]) < 1e-7f) i++;
+                if (i == 2*m) continue;
+            }
+            if (held + m > RING) {
+                head = (head + held + m - RING) % RING;
+                held = RING - m;
+            }
+            UINT32 at = (head + held) % RING, first = m < RING-at ? m : RING-at;
+            memcpy(ring + 2*at, tmp, first*8);
+            if (first < m) memcpy(ring, tmp + 2*first, (m-first)*8);
             held += m;
         }
         UINT32 pad; if (FAILED(h) || FAILED(IAudioClient_GetCurrentPadding(out, &pad))) goto end;
-        // The two clocks drift apart by a few samples a second; one frame here and there keeps them together.
-        if (held + pad > RATE * 45 / 1000) { UINT32 cut = held + pad > RATE * 90 / 1000 ? held + pad - RATE * 25 / 1000 : 1; if (cut > held) cut = held; head = (head + cut) % RING; held -= cut; }
-        if (!pad && held < RATE * 12 / 1000) continue; // starting or caught short: gather a little first
+        // Submit the first capture packet immediately. A fixed prefill adds a full
+        // engine period after every underrun and can leave a short sound stranded.
+        // Prefer a continuous signal to dropping samples during scheduling jitter.
+        // Bound the queue at two capture blocks after a stall.
+        const UINT32 target = RATE / 50;
+        if (held + pad > target) {
+            UINT32 cut = held + pad - target;
+            if (cut > held) cut = held;
+            head = (head + cut) % RING;
+            held -= cut;
+        }
+        if (pad > room) goto end;
         UINT32 go = room - pad < held ? room - pad : held; if (!go) continue;
         if (FAILED(IAudioRenderClient_GetBuffer(ren, go, &b))) goto end;
-        for (UINT32 i = 0; i < go; i++) { UINT32 at = (head + i) % RING; ((float *)b)[i * 2] = ring[at * 2]; ((float *)b)[i * 2 + 1] = ring[at * 2 + 1]; }
-        IAudioRenderClient_ReleaseBuffer(ren, go, 0); head = (head + go) % RING; held -= go;
+        UINT32 first = go < RING-head ? go : RING-head;
+        memcpy(b, ring + head*2, first*8);
+        if (first < go) memcpy(b + first*8, ring, (go-first)*8);
+        if (FAILED(IAudioRenderClient_ReleaseBuffer(ren, go, 0))) goto end;
+        head = (head + go) % RING; held -= go;
     }
 end:
     if (in) { IAudioClient_Stop(in); IAudioClient_Release(in); } if (out) { IAudioClient_Stop(out); IAudioClient_Release(out); }
@@ -182,7 +276,9 @@ end:
 // ---- the keeper: decides which programs are processed and holds their own volume down
 static HRESULT STDMETHODCALLTYPE n_qi(void *t, REFIID i, void **o) { if (IsEqualGUID(i, &FX_IUnknown) || IsEqualGUID(i, &FX_INotify)) { *o = t; return S_OK; } *o = NULL; return E_NOINTERFACE; }
 static HRESULT STDMETHODCALLTYPE n_new(void *t, void *c) {
-    (void)t; (void)c; InterlockedIncrement(&opened); for (int i = 0; i < MAX_RUN; i++) InterlockedExchange(&R[i].ducked, 0); // silent until the new stream is turned down too
+    // Pause until rechecked, without restarting the full ducking guard on
+    // unrelated sessions. A genuinely new loud channel still resets ducked.
+    (void)t; (void)c; InterlockedIncrement(&opened);
     SetEvent(wake); return S_OK;
 }
 static void *NV[] = { n_qi, w_ref, w_ref, n_new }; static void *notify = NV;
@@ -250,8 +346,24 @@ static void pass(IMMDeviceEnumerator *en, int stopping) {
             if (st != AudioSessionStateExpired && SUCCEEDED(IAudioSessionControl_QueryInterface(c, &FX_IControl2, (void **)&c2)) && SUCCEEDED(IAudioSessionControl2_GetProcessId(c2, &pid)) && pid && pid != me
                 && IAudioSessionControl2_IsSystemSoundsSession(c2) != S_OK && SUCCEEDED(IAudioSessionControl_QueryInterface(c, &FX_IChannels, (void **)&v)) && SUCCEEDED(IChannelAudioVolume_GetChannelVolume(v, 0, &at))) {
                 uint32_t app = audio_app(pid, file); int low = fabsf(at - DUCK) < DUCK / 100;
-                EnterCriticalSection(&cs); Fx *f = app ? fx_of(app) : NULL; int on = f && f->on && f->bad < 3 && !stopping; LeaveCriticalSection(&cs);
+                EnterCriticalSection(&cs);
+                Fx *f = app ? fx_of(app) : NULL;
+                int on = needs_processing(f) && !stopping;
+#ifdef ASH_EXPERIMENTAL_HOSTS
+                LONG64 settings = !stopping && f && f->on ? eq_pack(f->boost, f->band) : 0;
+#endif
+                LeaveCriticalSection(&cs);
                 Run *r = run_of(pid);
+#ifdef ASH_EXPERIMENTAL_HOSTS
+                if (publish_inline(pid, file, Dev[k].key, settings, !r && !low)) on = 0;
+                // Windows keeps inactive sessions on the old output after a
+                // browser moves. Those must not restart process-wide loopback.
+                if (on && !portable && st == AudioSessionStateInactive &&
+                    (!_wcsicmp(file, L"chrome") || !_wcsicmp(file, L"msedge"))) {
+                    wchar_t target[300];
+                    if (audio_route(pid, target) && _wcsicmp(target, Dev[k].key)) on = 0;
+                }
+#endif
                 if (!on) { if (low && !r) level(v, 1); } // left over from an app that was killed
                 else {
                     int had = 0; for (int j = 0; j < wn; j++) had |= want[j].pid == pid;
@@ -272,6 +384,7 @@ static void pass(IMMDeviceEnumerator *en, int stopping) {
         if (keep && !audio_route(R[i].pid, key)) wcscpy_s(key, 300, def);
         if (R[i].dead) { EnterCriticalSection(&cs); Fx *f = fx_of(R[i].app); if (f && GetTickCount64() - R[i].born < 5000) f->bad++; LeaveCriticalSection(&cs); halt(&R[i]); continue; }
         if (!keep || wcscmp(key, R[i].out)) { halt(&R[i]); if (keep) SetEvent(wake); continue; }
+        InterlockedExchange(&R[i].verified, seen);
         if (R[i].ready && !R[i].ducked && seen == opened) { R[i].ducked_at = GetTickCount64(); MemoryBarrier(); InterlockedExchange(&R[i].ducked, 1); }
     }
     for (int j = 0; j < wn; j++) if (!run_of(want[j].pid)) for (int i = 0; i < MAX_RUN; i++) if (!R[i].used) {

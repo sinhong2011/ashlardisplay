@@ -5,7 +5,6 @@ namespace ashlardisplay
 @derive(Copy, Eq) enum Page { Displays, Sound, Scenes, Plugin, Settings, News }
 
 enum Msg {
-    Tick
     Go { page: Page }
     Set { kind: i32, id: u32, field: i32, value: i32 }
     GoPlugin { id: u32 }
@@ -52,6 +51,8 @@ struct State {
     pictures: Vec<Picture> = []
     /// The window, for uploading pictures; 0 in tests.
     host: u64 = 0u64
+    /// Only animate page changes within an already painted window.
+    mounted: bool = false
     plugins: Vec<Plugin> = []
     offers: Vec<Offer> = []
     /// The plugin whose page is open.
@@ -275,14 +276,6 @@ fn refresh(mut s: State) needs { Native, ui.WindowHost } {
 
 fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { Native, ui.WindowHost } {
     match move msg {
-        .Tick => {
-            if s.host != 0u64 && !s.live && s.haul == 0u32 && s.revert <= 0 {
-                Native.wait_changes(page_index(s.page))
-            }
-            let seen = Native.get(PREF, 0u32, 5) == 1
-            if seen { refresh(mut s) }
-            cmds.after(std.time.millis(if seen { 500 } else { 1000 }), .Tick)
-        }
         .Go { page } => { s.page = page; s.open = 0; refresh(mut s) }
         .Set { kind, id, field, value } => {
             if kind == PREF && field == P_CITY {
@@ -389,8 +382,26 @@ fn window_session(mut s: State) -> bool needs { ui.WindowHost, Native } {
     }
     let w = ui.Scene.new<Msg>(980.0, 760.0)
     s.host = sh.host_handle()
-    ui.dispatch_with(mut w, mut s, Msg.Tick, draw, { mut s, move m, move c => handle(mut s, move m, move c) })
-    sh.run_with(mut w, mut s, 16u64, draw, { mut s, move m, move c => handle(mut s, move m, move c) })
+    // A recurring Cmds.after keeps Blood's display link armed even when
+    // nothing is moving. Let the host sleep until input or a snapshot check.
+    let empty = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+    let events = std.buf.filled<ui.engine.HostEvent>(32u64, empty)
+    let active = false
+    loop {
+        if !s.live && s.haul == 0u32 && Native.changes(page_index(s.page)) != 0 {
+            refresh(mut s)
+            w.invalidate()
+        }
+        let kind = w.step_host_with(s, mut sh, draw)
+        let moving = w.wants_frame_now()
+        if !(kind is ui.engine.FrameKind.Idle) || sh.has_pending_submit() || (active && !moving) {
+            let _ = sh.present(mut w, kind, moving)
+            s.mounted = true
+        }
+        active = moving
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0u64, 32u64)
+        if !sh.poll_inputs_with(if moving { 16u64 } else { 500u64 }, mut into, mut w, mut s, ui.OutlineText {}, draw, { mut s, move m, move c => handle(mut s, move m, move c) }) { break }
+    }
     Native.remember(page_index(s.page), s.pick, s.plugin, s.editing)
     Native.stash(0, s.typed_id, if s.naming { -1 } else { s.typed_item }, std.bytes.of_str(s.typed))
     Native.stash(1, s.app_edit, 0, std.bytes.of_str(s.app_text))

@@ -291,6 +291,24 @@ fn on_test(mut s: State, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     move c
 }
 
+test "restoring the display page and hovering a sidebar button settle without animation" {
+    let s = sample()
+    let w = ui.Scene.open<Msg>(512, 980.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert !w.wants_frame()
+    s.mounted = true
+    let button = ui.key("window").child("root").child("side").child("sound").child("action")
+    let r = w.rect_of(button) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    assert r.w > 0.0
+    w.input_with(mut s, .Move { x: r.x + 10.0, y: r.y + 10.0 }, draw, on_test)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.hovered() == button
+    assert !w.wants_frame()
+    w.input_with(mut s, .Move { x: r.x + 20.0, y: r.y + 10.0 }, draw, on_test)
+    assert w.step_with(s, mut sh, ui.OutlineText {}, draw) is .Idle
+}
+
 test "the sidebar opens every page" {
     let s = sample()
     let w = ui.Scene.open<Msg>(256, 900.0, 640.0)

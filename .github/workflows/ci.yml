@@ -46,6 +46,12 @@ jobs:
           clang -std=c23 tools/test-scenes.c -o .blood/test-scenes.exe -luser32 -lshell32
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./.blood/test-scenes.exe
+      - name: Test compact UI strip painting and hover invalidation
+        run: |
+          $ui = (Get-ChildItem .blood/pkgs/*/win/ui_win.h).Directory.FullName
+          clang -O2 -march=x86-64-v3 -std=c23 "-I$ui" "-I$ui/.." tools/test-compact.c -o .blood/test-compact.exe -luser32 -lgdi32
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./.blood/test-compact.exe
       - name: Check the package manifests
         run: |
           ./tools/check-packages.ps1 -Winget

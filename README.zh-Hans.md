@@ -11,7 +11,9 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Windows 11](https://img.shields.io/badge/Windows-11-0078D4)](#安装)
 
-[下载](https://github.com/sinhong2011/ashlardisplay/releases/latest) · [视频（28 秒）](docs/media/ashlardisplay.mp4) · [更新内容](docs/changelog/zh-Hans.md) · [参与开发](CONTRIBUTING.md) · [问题反馈](https://github.com/sinhong2011/ashlardisplay/issues)
+[![下载 Windows 版 (x64)](docs/media/download-windows.zh-Hans.svg)](https://github.com/sinhong2011/ashlardisplay/releases/latest/download/ashlardisplay.exe)
+
+[ARM64 和校验码](https://github.com/sinhong2011/ashlardisplay/releases/latest) · [视频（28 秒）](docs/media/ashlardisplay.mp4) · [更新内容](docs/changelog/zh-Hans.md) · [参与开发](CONTRIBUTING.md) · [问题反馈](https://github.com/sinhong2011/ashlardisplay/issues)
 
 [English](README.md) · [繁體中文](README.zh-Hant.md) · **简体中文**
 
@@ -19,7 +21,9 @@
 
 AshlarDisplay 以 [MIT 许可证](LICENSE) 免费开源。它把亮度、显示设置，以及每个应用的音量和输出，放在同一个小窗口里，常用控制则在系统托盘面板。插件可加入 LG TV 遥控和内存灯光。源代码、发行文件与问题跟踪都在 [GitHub](https://github.com/sinhong2011/ashlardisplay)。
 
-<p align="center"><a href="docs/media/ashlardisplay.mp4"><img src="docs/media/demo.gif" width="860" alt="预览：把屏幕调到全黑、把应用送到耳机、LG TV 与内存灯光"></a></p>
+<p align="center"><a href="docs/media/ashlardisplay.mp4"><img src="docs/media/demo.gif" width="960" alt="完整系统托盘面板、各显示器控制、声音、情景与 RGB 灯效"></a></p>
+
+<sub>演示画面使用示例应用程序和情景。</sub>
 
 ## 目录
 
@@ -56,6 +60,8 @@ AshlarDisplay 以 [MIT 许可证](LICENSE) 免费开源。它把亮度、显示�
 
 ### 情景
 
+![情景与日出日落设置](docs/media/scenes.png)
+
 把一切调到喜欢的样子，再存成“工作”或“电影”这样的名称。在情景页或系统托盘点一下，就能全部应用回来。
 
 - **会记住的项目。** 打开哪些屏幕、亮度、对比度、HDR、SDR 内容亮度与画面，还有正在使用的声音输出、音量、静音和插件提供的设置，例如电视电源和灯光颜色。
@@ -69,6 +75,8 @@ AshlarDisplay 以 [MIT 许可证](LICENSE) 免费开源。它把亮度、显示�
 
 点一下系统托盘图标，即可使用情景、亮度、HDR、声音、每个应用的音量与输出、电视和灯光。点两下则打开完整窗口。
 在面板的亮度或 SDR 内容亮度滑块上滚动鼠标滚轮，每格微调 1 个百分点。
+
+![四种托盘滚轮控制模式](docs/media/wheel.png)
 
 快捷键可在设置中打开：`Ctrl`+`Alt`+`Page Up` 或 `Page Down` 调整亮度，`Ctrl`+`Alt`+`M` 将声音静音。
 
@@ -103,7 +111,7 @@ Start-Process .\AshlarDisplay.exe -ArgumentList "--tray" -WindowStyle Hidden
 
 ### 插件
 
-![LG TV 与内存灯光插件](docs/media/plugins.png)
+![OpenRGB 内存灯效菜单](docs/media/effects.png)
 
 | 插件 | 提供 | 需要 |
 |---|---|---|
@@ -142,7 +150,7 @@ scoop install ashlardisplay
 3. 程序尚未签名，因此第一次运行时 Windows SmartScreen 可能会警告。若要核对下载文件，请把它的哈希值与同一发行版的 `SHA256SUMS.txt` 比较：
 
    ```powershell
-   Get-FileHash .\AshlarDisplay-*-win-*.exe
+   Get-FileHash .\ashlardisplay*.exe -Algorithm SHA256
    ```
 
 Scoop 更新程序时会保留已安装的插件。winget 升级后，若插件不见了，请再到设置里安装一次。

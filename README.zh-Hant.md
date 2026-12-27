@@ -11,7 +11,9 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Windows 11](https://img.shields.io/badge/Windows-11-0078D4)](#安裝)
 
-[下載](https://github.com/sinhong2011/ashlardisplay/releases/latest) · [影片（28 秒）](docs/media/ashlardisplay.mp4) · [更新內容](docs/changelog/zh-Hant.md) · [參與開發](CONTRIBUTING.md) · [問題回報](https://github.com/sinhong2011/ashlardisplay/issues)
+[![下載 Windows 版 (x64)](docs/media/download-windows.zh-Hant.svg)](https://github.com/sinhong2011/ashlardisplay/releases/latest/download/ashlardisplay.exe)
+
+[ARM64 與校驗碼](https://github.com/sinhong2011/ashlardisplay/releases/latest) · [影片（28 秒）](docs/media/ashlardisplay.mp4) · [更新內容](docs/changelog/zh-Hant.md) · [參與開發](CONTRIBUTING.md) · [問題回報](https://github.com/sinhong2011/ashlardisplay/issues)
 
 [English](README.md) · **繁體中文** · [简体中文](README.zh-Hans.md)
 
@@ -19,7 +21,9 @@
 
 AshlarDisplay 以 [MIT 授權](LICENSE) 免費開源。它把亮度、顯示設定，以及每個應用程式的音量和輸出，放在同一個小視窗裡，常用控制則在系統匣面板。外掛可加入 LG TV 遙控和記憶體燈光。原始碼、發行檔與問題追蹤都在 [GitHub](https://github.com/sinhong2011/ashlardisplay)。
 
-<p align="center"><a href="docs/media/ashlardisplay.mp4"><img src="docs/media/demo.gif" width="860" alt="預覽：把螢幕調到全黑、把應用程式送到耳機、LG TV 與記憶體燈光"></a></p>
+<p align="center"><a href="docs/media/ashlardisplay.mp4"><img src="docs/media/demo.gif" width="960" alt="完整系統匣面板、各螢幕控制、聲音、情境與 RGB 燈效"></a></p>
+
+<sub>示範畫面使用範例應用程式與情境。</sub>
 
 ## 目錄
 
@@ -56,6 +60,8 @@ AshlarDisplay 以 [MIT 授權](LICENSE) 免費開源。它把亮度、顯示設�
 
 ### 情境
 
+![情境與日出日落設定](docs/media/scenes.png)
+
 把一切調到喜歡的樣子，再存成「工作」或「電影」這樣的名稱。在情境頁或系統匣按一下，就能全部套用回來。
 
 - **會記住的項目。** 開啟哪些螢幕、亮度、對比、HDR、SDR 內容亮度與畫面，還有使用中的聲音輸出、音量、靜音和外掛提供的設定，例如電視電源和燈光顏色。
@@ -69,6 +75,8 @@ AshlarDisplay 以 [MIT 授權](LICENSE) 免費開源。它把亮度、顯示設�
 
 按一下系統匣圖示，即可使用情境、亮度、HDR、聲音、每個應用程式的音量與輸出、電視和燈光。按兩下則開啟完整視窗。
 在面板的亮度或 SDR 內容亮度滑桿上滾動滑鼠滾輪，每格微調 1 個百分點。
+
+![四種系統匣滾輪控制模式](docs/media/wheel.png)
 
 快速鍵可在設定中開啟：`Ctrl`+`Alt`+`Page Up` 或 `Page Down` 調整亮度，`Ctrl`+`Alt`+`M` 將聲音靜音。
 
@@ -103,7 +111,7 @@ Start-Process .\AshlarDisplay.exe -ArgumentList "--tray" -WindowStyle Hidden
 
 ### 外掛
 
-![LG TV 與記憶體燈光外掛](docs/media/plugins.png)
+![OpenRGB 記憶體燈效選單](docs/media/effects.png)
 
 | 外掛 | 提供 | 需要 |
 |---|---|---|
@@ -142,7 +150,7 @@ scoop install ashlardisplay
 3. 程式尚未簽署，因此第一次執行時 Windows SmartScreen 可能會警告。若要核對下載檔，請把它的雜湊值與同一發行版的 `SHA256SUMS.txt` 比較：
 
    ```powershell
-   Get-FileHash .\AshlarDisplay-*-win-*.exe
+   Get-FileHash .\ashlardisplay*.exe -Algorithm SHA256
    ```
 
 Scoop 更新程式時會保留已安裝的外掛。winget 升級後，若外掛不見了，請再到設定裡安裝一次。

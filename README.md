@@ -11,7 +11,9 @@ Your screens and sound, in one place. For Windows.
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Windows 11](https://img.shields.io/badge/Windows-11-0078D4)](#install)
 
-[Download](https://github.com/sinhong2011/ashlardisplay/releases/latest) · [Film (28 s)](docs/media/ashlardisplay.mp4) · [What's new](CHANGELOG.md) · [Contribute](CONTRIBUTING.md) · [Issues](https://github.com/sinhong2011/ashlardisplay/issues)
+[![Download for Windows (x64)](docs/media/download-windows.svg)](https://github.com/sinhong2011/ashlardisplay/releases/latest/download/ashlardisplay.exe)
+
+[ARM64 &amp; checksums](https://github.com/sinhong2011/ashlardisplay/releases/latest) · [Film (28 s)](docs/media/ashlardisplay.mp4) · [What's new](CHANGELOG.md) · [Contribute](CONTRIBUTING.md) · [Issues](https://github.com/sinhong2011/ashlardisplay/issues)
 
 **English** · [繁體中文](README.zh-Hant.md) · [简体中文](README.zh-Hans.md)
 
@@ -19,7 +21,9 @@ Your screens and sound, in one place. For Windows.
 
 AshlarDisplay is free and open source under the [MIT license](LICENSE). It puts brightness, display settings, and the volume and output of every app in one small window, with the everyday controls in a tray panel. Plugins add an LG TV remote and RAM lighting. The source, releases and issue tracker live on [GitHub](https://github.com/sinhong2011/ashlardisplay).
 
-<p align="center"><a href="docs/media/ashlardisplay.mp4"><img src="docs/media/demo.gif" width="860" alt="Preview: dimming a screen to black, sending an app to headphones, an LG TV and RAM lights"></a></p>
+<p align="center"><a href="docs/media/ashlardisplay.mp4"><img src="docs/media/demo.gif" width="960" alt="Full tray panel, per-display controls, sound, scenes and RGB lighting"></a></p>
+
+<sub>The demo uses sample apps and scenes.</sub>
 
 ## Contents
 
@@ -56,6 +60,8 @@ AshlarDisplay is free and open source under the [MIT license](LICENSE). It puts 
 
 ### Scenes
 
+![Scenes and sunrise settings](docs/media/scenes.png)
+
 Set everything the way you like it and keep it under a name, such as *Work* or *Movie*. One click on the Scenes page or in the tray brings it all back.
 
 - **What it remembers.** Which screens are on, brightness, SDR brightness in HDR, contrast and picture settings, plus the sound output, volume, mute and plugin settings such as TV power and light colours.
@@ -69,6 +75,8 @@ Enter a filename such as `vlc.exe` in the scene editor and save. After half a se
 
 Click the tray icon for scenes, brightness, HDR, sound, each app's volume and output, the TV and the lights. Double-click it for the full window.
 Scroll over either brightness slider in the panel to adjust it by one percentage point per notch.
+
+![Four tray wheel targeting modes](docs/media/wheel.png)
 
 Shortcuts can be turned on in Settings: `Ctrl`+`Alt`+`Page Up` or `Page Down` changes brightness, and `Ctrl`+`Alt`+`M` mutes sound.
 
@@ -103,7 +111,7 @@ Use `-MinReleasedPrivateMiB 50` to require a drop of at least 50 MiB in private 
 
 ### Plugins
 
-![LG TV and RAM lights plugins](docs/media/plugins.png)
+![RAM lighting effects in OpenRGB](docs/media/effects.png)
 
 | Plugin | Gives you | Needs |
 |---|---|---|
@@ -142,7 +150,7 @@ scoop install ashlardisplay
 3. The program is not code-signed, so Windows SmartScreen may warn the first time. To check the download, compare its hash with `SHA256SUMS.txt` from the same release:
 
    ```powershell
-   Get-FileHash .\AshlarDisplay-*-win-*.exe
+   Get-FileHash .\ashlardisplay*.exe -Algorithm SHA256
    ```
 
 Scoop keeps installed plugins when it updates the app. After a winget upgrade, install a missing plugin again from Settings.
@@ -180,7 +188,7 @@ git clone https://github.com/sinhong2011/ashlardisplay.git
 cd ashlardisplay
 blood pkg fetch
 blood test
-blood build ashlardisplay.main -o ashlardisplay.exe
+./tools/build-app.ps1
 plugins\lgtv\build.cmd
 plugins\ram\build.cmd
 ```
@@ -213,7 +221,11 @@ The default clone is `develop`. Released versions are on `main` and in [Releases
 | `native/window.c` | Window process lifetime and communication with the resident tray |
 | `packaging/scoop/`, `packaging/winget/` | The Scoop and winget manifests for the current release |
 
-Each native module has a worker thread and a locked snapshot. The idle window checks for changes every half second and wakes on input. Audio meters run only while the Sound page or tray panel is visible. The window uses WARP software rendering by default. Set `software_rendering=0` under `[app]` to prefer hardware acceleration on the next open.
+Each native module has a worker thread and a locked snapshot. The idle window checks for changes every half second and wakes on input. Audio meters run only while the Sound page or tray panel is visible.
+
+`tools/build-app.ps1` stages a local Blood workspace from the locked packages to include the compact Windows renderer. It keeps Blood's layout, input and DirectWrite text engine, repaints changed regions and reuses a strip of pixels up to 384 rows high. The shared package cache stays unchanged. A direct `blood build` uses Blood's stock renderer.
+
+For compatibility, set `software_rendering=0` under `[app]` to select Direct3D 12 or `software_rendering=1` for WARP. Remove that key to restore the compact renderer on the next open. Hiding the window releases the renderer in all modes.
 
 Run `./tools/measure-idle.ps1` against the running app to compare idle CPU, summed GPU engine counters, working set and private commit with the window open and hidden. This includes enabled plugins and leaves the app in the tray.
 
