@@ -69,10 +69,12 @@ Enter a filename such as `vlc.exe` in the scene editor and save. After half a se
 
 ### Tray panel
 
-![Four tray wheel targeting modes](docs/media/wheel.png)
+![Tray panel](docs/media/tray.png)
 
 Click the tray icon for scenes, brightness, HDR, sound, each app's volume and output, the TV and the lights. Double-click it for the full window.
 Scroll over either brightness slider in the panel to adjust it by one percentage point per notch.
+
+![Four tray wheel targeting modes](docs/media/wheel.png)
 
 Shortcuts can be turned on in Settings: `Ctrl`+`Alt`+`Page Up` or `Page Down` changes brightness, and `Ctrl`+`Alt`+`M` mutes sound.
 
