@@ -148,6 +148,15 @@ fn bar(mut v: ui.View<Msg>, live: bool, key: str, label: str, value: i32, w: f32
         v.on_key(.PageUp, ui.Mods {}, level_msg(kind, id, field, value + 10))
         v.on_key(.Home, ui.Mods {}, level_msg(kind, id, field, 0))
         v.on_key(.End, ui.Mods {}, level_msg(kind, id, field, 100))
+        if (kind == DISPLAY && field == D_VOL) || ((kind == DEVICE || kind == MIC || kind == APP) && field == A_VOL) {
+            v.on_input(|move e| {
+                if e.kind is .Wheel { dy, .. } && dy != 0.0 {
+                    // Blood's Windows host maps one upward detent to -24 points.
+                    return .Send(Msg.VolumeWheel { kind, id, delta: std.f32.round(dy * -5.0).to_i32() })
+                }
+                .Pass
+            })
+        }
         v.stack("visual", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(0.0, (BAR_HIT - BAR_H) / 2.0) }) { mut v =>
             v.decorative()
             let track = v.style(ui.Style { corners: .Capsule, bg: .Some(c_track()) })

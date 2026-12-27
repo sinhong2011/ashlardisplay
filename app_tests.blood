@@ -286,9 +286,48 @@ fn on_test(mut s: State, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Set { kind, id, field, value } => apply(mut s, kind, id, field, value)
         .Open { id, field } => opening(mut s, id, field)
         .Drag { kind, id, field, value, live } => { s.live = live; apply(mut s, kind, id, field, value) }
+        .VolumeWheel { kind, id, delta } => { let _ = volume_wheel(mut s, kind, id, delta) }
         _ => {}
     }
     move c
+}
+
+test "wheel over a volume track adjusts only that target and keeps the page in place" {
+    let s = sample()
+    s.page = .Sound
+    let w = ui.Scene.open<Msg>(512, 980.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let body = ui.key("window").child("root").child("p_sound").child("body")
+    let output = body.child("now").child("vol").child("bar")
+    let app = body.child("apps").child("a3").child("line").child("vol")
+    let r = w.rect_of(output) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let a = w.rect_of(app) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    assert r.w > 0.0 && a.w > 0.0
+    w.input_with(mut s, .Wheel { x: r.x + 12.0, y: r.y + 10.0, dy: -24.0 }, draw, on_test)
+    assert s.devices[0].vol == 31 && s.apps[0].vol == 80
+    w.input_with(mut s, .Wheel { x: a.x + 15.0, y: a.y + 10.0, dy: 48.0 }, draw, on_test)
+    assert s.devices[0].vol == 31 && s.apps[0].vol == 78
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert (w.rect_of(output) ?? r).y == r.y
+    w.input_with(mut s, .Wheel { x: r.x - 30.0, y: r.y + 10.0, dy: 24.0 }, draw, on_test)
+    assert s.devices[0].vol == 31 && s.apps[0].vol == 78
+}
+
+test "volume wheel isolates partial detents, respects mute and clamps at the endpoints" {
+    let s = sample()
+    s.devices[0].mute = true
+    assert volume_wheel(mut s, DEVICE, 1u32, 60) == -1
+    assert volume_wheel(mut s, MIC, 6u32, 60) == -1
+    assert volume_wheel(mut s, MIC, 6u32, 60) == 71
+    assert volume_wheel(mut s, DEVICE, 1u32, -120) == 29
+    assert s.devices[0].mute && s.mics[0].vol == 71
+    s.displays[0].vol = 99
+    let id = s.displays[0].id
+    assert volume_wheel(mut s, DISPLAY, id, 360) == 100
+    assert s.displays[0].vol == 100
+    assert volume_wheel(mut s, APP, 3u32, -12000) == 0
+    assert volume_wheel(mut s, APP, 3u32, -120) == -1
 }
 
 test "restoring the display page and hovering a sidebar button settle without animation" {

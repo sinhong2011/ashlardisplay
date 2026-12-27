@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.3 - 2026-12-27
+
+### Fixes
+
+- **The mouse wheel now works on volume sliders.** Hover over a volume slider in the main window or tray panel and scroll to adjust it by one percentage point per notch. This works for output devices, apps, microphones and supported monitor speakers. Scrolling elsewhere on the page still scrolls the page.
+
 ## 0.7.2 - 2026-12-27
 
 ### Highlights
