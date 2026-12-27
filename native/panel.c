@@ -628,14 +628,24 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (!pick.f) {
             POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) }; ScreenToClient(h, &pt);
             int i = at(pt.x, pt.y);
-            if (drag >= 0 || i < 0 || hits[i].what != H_SLIDER || hits[i].kind != K_DISPLAY ||
-                (hits[i].f != D_LEVEL && hits[i].f != D_SDR)) return 0;
-            static int wheel; static uint32_t last_id; static int last_field;
+            if (drag >= 0 || i < 0 || hits[i].what != H_SLIDER) return 0;
+            static int wheel, last_kind, last_field; static uint32_t last_id;
             Hit a = hits[i];
-            if (a.id != last_id || a.f != last_field) { wheel = 0; last_id = a.id; last_field = a.f; }
+            int audio = (a.kind == K_DEVICE || a.kind == K_MIC || a.kind == K_APP) && a.f == A_VOL;
+            if (!audio && !(a.kind == K_DISPLAY && (a.f == D_LEVEL || a.f == D_SDR || a.f == D_VOL))) return 0;
+            if (a.kind != last_kind || a.id != last_id || a.f != last_field) {
+                wheel = 0; last_kind = a.kind; last_id = a.id; last_field = a.f;
+            }
             wheel += GET_WHEEL_DELTA_WPARAM(wp);
             int steps = wheel / WHEEL_DELTA; wheel %= WHEEL_DELTA;
-            if (steps) { apply(a, display_get(a.id, a.f) + steps); InvalidateRect(h, NULL, FALSE); }
+            if (steps) {
+                int v = audio ? audio_get(a.kind, a.id, a.f) : display_get(a.id, a.f);
+                if (v < 0) return 0;
+                int next = v + steps;
+                if (next < 0) next = 0;
+                if (next > 100) next = 100;
+                if (next != v) { apply(a, next); InvalidateRect(h, NULL, FALSE); }
+            }
             return 0;
         }
         turn += GET_WHEEL_DELTA_WPARAM(wp); int by = turn / 40; turn -= by * 40; if (by) { scroll(-by); InvalidateRect(h, NULL, FALSE); } return 0;
