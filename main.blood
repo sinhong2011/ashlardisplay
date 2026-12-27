@@ -23,6 +23,7 @@ enum Msg {
     Hide
     /// A slider under the pointer; `live` until it is let go.
     Drag { kind: i32, id: u32, field: i32, value: i32, live: bool }
+    VolumeWheel { kind: i32, id: u32, delta: i32 }
     Pick { id: u32 }
     Open { id: u32, field: i32 }
     /// A display being dragged on the stage, by `dx`, `dy` points at `k` points per pixel.
@@ -45,6 +46,9 @@ struct State {
     put_x: i32 = 0
     put_y: i32 = 0
     live: bool = false
+    wheel_kind: i32 = -1
+    wheel_id: u32 = 0u32
+    wheel_delta: i32 = 0
     devices: Vec<Sound> = []
     apps: Vec<Sound> = []
     mics: Vec<Sound> = []
@@ -74,6 +78,38 @@ struct State {
     app_text: str = ""
     app_error: bool = false
     sure: bool = false
+}
+
+fn sound_volume(all: Vec<Sound>, id: u32) -> i32 {
+    for x in all { if x.id == id { return x.vol } }
+    -1
+}
+
+/// Keep partial detents on their original slider. Read the current value for
+/// every event, including consecutive events delivered before a repaint.
+fn volume_wheel(mut s: State, kind: i32, id: u32, delta: i32) -> i32 {
+    if s.live { return -1 }
+    if s.wheel_kind != kind || s.wheel_id != id {
+        s.wheel_kind = kind
+        s.wheel_id = id
+        s.wheel_delta = 0
+    }
+    s.wheel_delta += delta
+    let steps = s.wheel_delta / 120
+    s.wheel_delta -= steps * 120
+    if steps == 0 { return -1 }
+    let old = -1
+    if kind == DISPLAY {
+        for d in s.displays { if d.id == id { old = d.vol } }
+    } else if kind == DEVICE { old = sound_volume(s.devices, id) }
+    else if kind == APP { old = sound_volume(s.apps, id) }
+    else if kind == MIC { old = sound_volume(s.mics, id) }
+    if old < 0 { return -1 }
+    let next = old + steps
+    let value = if next < 0 { 0 } else if next > 100 { 100 } else { next }
+    if value == old { return -1 }
+    apply(mut s, kind, id, if kind == DISPLAY { D_VOL } else { A_VOL }, value)
+    value
 }
 
 fn set_sound(mut all: Vec<Sound>, id: u32, field: i32, value: i32) {
@@ -291,6 +327,10 @@ fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 Native.set(kind, id, field, value)
             }
             if (s.open == field || s.open == field + 1000) && s.open_id == id { s.open = 0 }
+        }
+        .VolumeWheel { kind, id, delta } => {
+            let value = volume_wheel(mut s, kind, id, delta)
+            if value >= 0 { Native.set(kind, id, if kind == DISPLAY { D_VOL } else { A_VOL }, value) }
         }
         .Drag { kind, id, field, value, live } => {
             s.live = live
