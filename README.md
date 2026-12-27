@@ -11,7 +11,9 @@ Your screens and sound, in one place. For Windows.
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Windows 11](https://img.shields.io/badge/Windows-11-0078D4)](#install)
 
-[Download](https://github.com/sinhong2011/ashlardisplay/releases/latest) · [Film (28 s)](docs/media/ashlardisplay.mp4) · [What's new](CHANGELOG.md) · [Contribute](CONTRIBUTING.md) · [Issues](https://github.com/sinhong2011/ashlardisplay/issues)
+[![Download for Windows (x64)](docs/media/download-windows.svg)](https://github.com/sinhong2011/ashlardisplay/releases/latest/download/ashlardisplay.exe)
+
+[ARM64 &amp; checksums](https://github.com/sinhong2011/ashlardisplay/releases/latest) · [Film (28 s)](docs/media/ashlardisplay.mp4) · [What's new](CHANGELOG.md) · [Contribute](CONTRIBUTING.md) · [Issues](https://github.com/sinhong2011/ashlardisplay/issues)
 
 **English** · [繁體中文](README.zh-Hant.md) · [简体中文](README.zh-Hans.md)
 
@@ -142,7 +144,7 @@ scoop install ashlardisplay
 3. The program is not code-signed, so Windows SmartScreen may warn the first time. To check the download, compare its hash with `SHA256SUMS.txt` from the same release:
 
    ```powershell
-   Get-FileHash .\AshlarDisplay-*-win-*.exe
+   Get-FileHash .\ashlardisplay*.exe -Algorithm SHA256
    ```
 
 Scoop keeps installed plugins when it updates the app. After a winget upgrade, install a missing plugin again from Settings.

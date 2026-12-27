@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="292" height="48" viewBox="0 0 292 48" role="img" aria-labelledby="title">
+  <title id="title">下載 Windows 版 (x64)</title>
+  <rect width="292" height="48" rx="10" fill="#135fc5"/>
+  <path d="M26 13v15m-6-6 6 6 6-6m-15 6v5h18v-5" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <g font-family="Segoe UI,Arial,sans-serif" font-weight="600" text-anchor="middle">
+    <text x="140" y="30" font-size="16" fill="white">下載 Windows 版</text>
+    <rect x="237" y="12" width="43" height="24" rx="6" fill="#eaf3ff"/>
+    <text x="258.5" y="29" font-size="14" fill="#124892">x64</text>
+  </g>
+</svg>

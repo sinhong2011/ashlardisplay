@@ -11,7 +11,9 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Windows 11](https://img.shields.io/badge/Windows-11-0078D4)](#安装)
 
-[下载](https://github.com/sinhong2011/ashlardisplay/releases/latest) · [视频（28 秒）](docs/media/ashlardisplay.mp4) · [更新内容](docs/changelog/zh-Hans.md) · [参与开发](CONTRIBUTING.md) · [问题反馈](https://github.com/sinhong2011/ashlardisplay/issues)
+[![下载 Windows 版 (x64)](docs/media/download-windows.zh-Hans.svg)](https://github.com/sinhong2011/ashlardisplay/releases/latest/download/ashlardisplay.exe)
+
+[ARM64 和校验码](https://github.com/sinhong2011/ashlardisplay/releases/latest) · [视频（28 秒）](docs/media/ashlardisplay.mp4) · [更新内容](docs/changelog/zh-Hans.md) · [参与开发](CONTRIBUTING.md) · [问题反馈](https://github.com/sinhong2011/ashlardisplay/issues)
 
 [English](README.md) · [繁體中文](README.zh-Hant.md) · **简体中文**
 
@@ -142,7 +144,7 @@ scoop install ashlardisplay
 3. 程序尚未签名，因此第一次运行时 Windows SmartScreen 可能会警告。若要核对下载文件，请把它的哈希值与同一发行版的 `SHA256SUMS.txt` 比较：
 
    ```powershell
-   Get-FileHash .\AshlarDisplay-*-win-*.exe
+   Get-FileHash .\ashlardisplay*.exe -Algorithm SHA256
    ```
 
 Scoop 更新程序时会保留已安装的插件。winget 升级后，若插件不见了，请再到设置里安装一次。

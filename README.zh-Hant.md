@@ -11,7 +11,9 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Windows 11](https://img.shields.io/badge/Windows-11-0078D4)](#安裝)
 
-[下載](https://github.com/sinhong2011/ashlardisplay/releases/latest) · [影片（28 秒）](docs/media/ashlardisplay.mp4) · [更新內容](docs/changelog/zh-Hant.md) · [參與開發](CONTRIBUTING.md) · [問題回報](https://github.com/sinhong2011/ashlardisplay/issues)
+[![下載 Windows 版 (x64)](docs/media/download-windows.zh-Hant.svg)](https://github.com/sinhong2011/ashlardisplay/releases/latest/download/ashlardisplay.exe)
+
+[ARM64 與校驗碼](https://github.com/sinhong2011/ashlardisplay/releases/latest) · [影片（28 秒）](docs/media/ashlardisplay.mp4) · [更新內容](docs/changelog/zh-Hant.md) · [參與開發](CONTRIBUTING.md) · [問題回報](https://github.com/sinhong2011/ashlardisplay/issues)
 
 [English](README.md) · **繁體中文** · [简体中文](README.zh-Hans.md)
 
@@ -142,7 +144,7 @@ scoop install ashlardisplay
 3. 程式尚未簽署，因此第一次執行時 Windows SmartScreen 可能會警告。若要核對下載檔，請把它的雜湊值與同一發行版的 `SHA256SUMS.txt` 比較：
 
    ```powershell
-   Get-FileHash .\AshlarDisplay-*-win-*.exe
+   Get-FileHash .\ashlardisplay*.exe -Algorithm SHA256
    ```
 
 Scoop 更新程式時會保留已安裝的外掛。winget 升級後，若外掛不見了，請再到設定裡安裝一次。
