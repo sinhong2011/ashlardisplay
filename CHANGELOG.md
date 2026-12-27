@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.1 - 2026-12-27
+
+### Fixes
+
+- **Update checks work again with more Windows proxy settings.** AshlarDisplay now handles loopback addresses and comma-separated proxy exceptions that could prevent it from reaching GitHub. If 0.7.0 cannot check for updates, quit it and replace the executable manually once. Keep your settings and plugins in place.
+
 ## 0.7.0 - 2026-12-27
 
 ### Highlights
