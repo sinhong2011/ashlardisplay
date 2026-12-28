@@ -4,6 +4,8 @@
 
 # AshlarDisplay
 
+[![BloodPkg](https://bloodpkg.org/badge/sinhong2011/ashlardisplay.svg)](https://bloodpkg.org/pkg/sinhong2011/ashlardisplay/)
+
 Your screens and sound, in one place. For Windows.
 
 [![CI](https://github.com/sinhong2011/ashlardisplay/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sinhong2011/ashlardisplay/actions/workflows/ci.yml)
