@@ -1,16 +1,16 @@
 {
-    "version": "0.7.1",
+    "version": "0.7.3",
     "description": "Your screens and sound, in one place. For Windows.",
     "homepage": "https://github.com/sinhong2011/ashlardisplay",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/sinhong2011/ashlardisplay/releases/download/v0.7.1/AshlarDisplay-0.7.1-win-x64.exe#/ashlardisplay.exe",
-            "hash": "3d9c4a2ee250d5c61e5dd9b2e9e7ed97cfa2c18be3818a5e077434f730e242fb"
+            "url": "https://github.com/sinhong2011/ashlardisplay/releases/download/v0.7.3/AshlarDisplay-0.7.3-win-x64.exe#/ashlardisplay.exe",
+            "hash": "56455867c691712073cfe68fb44179b92704349e84f9a81cb965d011eac2a47e"
         },
         "arm64": {
-            "url": "https://github.com/sinhong2011/ashlardisplay/releases/download/v0.7.1/AshlarDisplay-0.7.1-win-arm64.exe#/ashlardisplay.exe",
-            "hash": "8904143a0ac570c41afe70a83e0919139c81e8bc53eac92e51f3f08aa18ec51b"
+            "url": "https://github.com/sinhong2011/ashlardisplay/releases/download/v0.7.3/AshlarDisplay-0.7.3-win-arm64.exe#/ashlardisplay.exe",
+            "hash": "99b0b6c2185bd70d3517501d761d79c04522bd40d39a2887abe9a90ba9dc7c68"
         }
     },
     "bin": "ashlardisplay.exe",

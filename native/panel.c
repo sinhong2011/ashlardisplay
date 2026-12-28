@@ -702,5 +702,5 @@ void panel_open(HWND owner, UINT uid) {
     still = !motion; opened = still ? 1.0f : 0.0f; seat = y; shown_at = GetTickCount64(); eased_n = 0;
     SetLayeredWindowAttributes(win, 0, still ? 255 : 0, LWA_ALPHA);
     SetWindowPos(win, HWND_TOPMOST, x, y + (still ? 0 : (int)(14 * K)), w, t, SWP_SHOWWINDOW); SetTimer(win, 2, 10, NULL); SetForegroundWindow(win); SetTimer(win, 1, 400, NULL); InvalidateRect(win, NULL, FALSE);
-    audio_look();
+    audio_look(); display_look();
 }

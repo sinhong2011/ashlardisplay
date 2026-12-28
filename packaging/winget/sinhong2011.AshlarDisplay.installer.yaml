@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 PackageIdentifier: sinhong2011.AshlarDisplay
-PackageVersion: 0.7.1
+PackageVersion: 0.7.3
 InstallerLocale: en-US
 Platform:
 - Windows.Desktop
@@ -11,10 +11,10 @@ Commands:
 ReleaseDate: 2026-12-27
 Installers:
 - Architecture: x64
-  InstallerUrl: https://github.com/sinhong2011/ashlardisplay/releases/download/v0.7.1/AshlarDisplay-0.7.1-win-x64.exe
-  InstallerSha256: 3D9C4A2EE250D5C61E5DD9B2E9E7ED97CFA2C18BE3818A5E077434F730E242FB
+  InstallerUrl: https://github.com/sinhong2011/ashlardisplay/releases/download/v0.7.3/AshlarDisplay-0.7.3-win-x64.exe
+  InstallerSha256: 56455867C691712073CFE68FB44179B92704349E84F9A81CB965D011EAC2A47E
 - Architecture: arm64
-  InstallerUrl: https://github.com/sinhong2011/ashlardisplay/releases/download/v0.7.1/AshlarDisplay-0.7.1-win-arm64.exe
-  InstallerSha256: 8904143A0AC570C41AFE70A83E0919139C81E8BC53EAC92E51F3F08AA18EC51B
+  InstallerUrl: https://github.com/sinhong2011/ashlardisplay/releases/download/v0.7.3/AshlarDisplay-0.7.3-win-arm64.exe
+  InstallerSha256: 99B0B6C2185BD70D3517501D761D79C04522BD40D39A2887ABE9A90BA9DC7C68
 ManifestType: installer
 ManifestVersion: 1.28.0

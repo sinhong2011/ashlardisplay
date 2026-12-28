@@ -451,13 +451,29 @@ static void changed_layout(const Layout *before) {
     LeaveCriticalSection(&W.cs); SetEvent(W.wake);
 }
 static HANDLE thread;
+static volatile LONG inspect;
+void display_look(void) { InterlockedExchange(&inspect, 1); if (W.wake) SetEvent(W.wake); }
+
+// Physical monitor buttons don't send Windows notifications. Keep a slow
+// fallback for them, and refresh stale readings as soon as controls open.
+static DWORD display_delay(int waiting, int verify, int visible, int hdr, ULONGLONG age) {
+    if (waiting) return 250;
+    if (verify) return 400;
+    DWORD interval = visible ? 60000 : 300000;
+    DWORD left = age >= interval ? 0 : interval - (DWORD)age;
+    return visible && hdr && left > 5000 ? 5000 : left;
+}
 static DWORD WINAPI run(void *arg) {
     (void)arg;
+    SetThreadDescription(GetCurrentThread(), L"Ashlar.Display");
     static Disp d[MAX_D], was[MAX_D]; int n = 0, boot = 1; ULONGLONG last = 0;
     while (!g_stop) {
         ULONGLONG now = GetTickCount64();
+        int look = InterlockedExchange(&inspect, 0);
+        int visible = look || main_visible() || panel_visible();
         EnterCriticalSection(&W.cs);
-        int changed = rescan, need = rescan || now - last > 60000; rescan = 0;
+        int changed = rescan, need = rescan || now - last >= (visible ? 60000 : 300000);
+        rescan = 0;
         LeaveCriticalSection(&W.cs);
         if (need) {
             for (int i = 0; i < n; i++) if (d[i].has_phys) DestroyPhysicalMonitor(d[i].phys);
@@ -569,9 +585,14 @@ static DWORD WINAPI run(void *arg) {
         if (back || save || again) { Sleep(300); continue; } // let the screens settle before reading them
         // An HDR monitor can acknowledge a write without changing the backlight. Check once
         // after the drag settles, off the UI thread. Also pick up changes made in Settings.
-        int verify = 0;
-        for (int i = 0; i < n; i++) verify |= d[i].verify_bright;
-        if (WaitForSingleObject(W.wake, waiting ? 250 : verify ? 400 : 5000) == WAIT_TIMEOUT && !waiting && !g_stop) {
+        int verify = 0, hdr = 0;
+        for (int i = 0; i < n; i++) {
+            verify |= d[i].verify_bright;
+            hdr |= d[i].hdr && d[i].sdr >= 0;
+        }
+        DWORD delay = display_delay(waiting, verify, visible, hdr, GetTickCount64() - last);
+        if ((look && !waiting && !need && !verify && hdr) || WaitForSingleObject(W.wake, delay) == WAIT_TIMEOUT) {
+            if (waiting || g_stop) continue;
             int updated = 0;
             for (int i = 0; i < n; i++) {
                 if (d[i].verify_bright) {
@@ -579,7 +600,7 @@ static DWORD WINAPI run(void *arg) {
                     d[i].verify_bright = 0;
                     if (value >= 0) { d[i].bright = value; d[i].bmax = max; updated = 1; }
                 }
-                if (d[i].hdr && d[i].sdr >= 0) {
+                if ((look || main_visible() || panel_visible()) && d[i].hdr && d[i].sdr >= 0) {
                     int value = sdr_read(&d[i]);
                     if (value >= 0 && value != d[i].sdr) { d[i].sdr = value; updated = 1; }
                 }
