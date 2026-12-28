@@ -17,7 +17,7 @@
 enum { PK_COUNT = 0, PK_DATA = 1, PK_NAME = 50, PK_LIST_CHANGED = 100, PK_LEDS = 1050, PK_CUSTOM = 1100, PK_UPDATE_MODE = 1101 };
 
 enum { I_ON = 1, I_BRIGHT, I_COLOR, I_RESTORE, I_EFFECT, I_PALETTE, I_SPEED, I_REVERSE };
-static const AshHost *host; static HANDLE thread; static volatile LONG quit;
+static const AshHost *host; static HANDLE thread; static volatile LONG quit, rescan;
 static struct { CRITICAL_SECTION cs; HANDLE wake; } W; // state below, under W.cs
 static SOCKET line_to = INVALID_SOCKET;             // the open connection, so that `stop` can cut it
 static int unsaved;
@@ -59,21 +59,53 @@ static struct { uint32_t dev; int leds, orig_idx; uint8_t *orig_mode; size_t ori
 static int list_changed;
 enum { NO_SERVER, NO_RAM, READY };                  // status
 
-static int send_all(SOCKET s, const void *b, int n) { const char *p = b; while (n > 0) { int k = send(s, p, n, 0); if (k <= 0) return 0; p += k; n -= k; } return 1; }
-static int recv_all(SOCKET s, void *b, int n) { char *p = b; while (n > 0) { int k = recv(s, p, n, 0); if (k <= 0) return 0; p += k; n -= k; } return 1; }
+// WSAEventSelect makes the socket nonblocking. Wait only when a packet
+// actually needs more bytes or send buffer space, never on a periodic tick.
+static int ready(SOCKET s, int writing) {
+    if (WSAGetLastError() != WSAEWOULDBLOCK || quit) return 0;
+    fd_set fds; FD_ZERO(&fds); FD_SET(s, &fds);
+    struct timeval timeout = { 5, 0 };
+    return select(0, writing ? NULL : &fds, writing ? &fds : NULL, NULL, &timeout) == 1;
+}
+static int send_all(SOCKET s, const void *b, int n) {
+    const char *p = b;
+    while (n > 0) {
+        int k = send(s, p, n, 0);
+        if (k == SOCKET_ERROR && ready(s, 1)) continue;
+        if (k <= 0) return 0;
+        p += k; n -= k;
+    }
+    return 1;
+}
+static int recv_all(SOCKET s, void *b, int n) {
+    char *p = b;
+    while (n > 0) {
+        int k = recv(s, p, n, 0);
+        if (k == SOCKET_ERROR && ready(s, 0)) continue;
+        if (k <= 0) return 0;
+        p += k; n -= k;
+    }
+    return 1;
+}
 static int packet(SOCKET s, uint32_t dev, uint32_t id, const void *data, uint32_t n) {
     uint32_t h[4] = { 0x4247524fu, dev, id, n };    // "ORGB"
     return send_all(s, h, sizeof h) && (!n || send_all(s, data, (int)n));
 }
-// Waits for the reply `id`; the caller frees it. Other packets are notices we may skip.
+static uint8_t *receive(SOCKET s, uint32_t *id, uint32_t *n) {
+    uint32_t h[4];
+    if (!recv_all(s, h, sizeof h) || h[0] != 0x4247524fu || h[3] > (1u << 22)) return NULL;
+    uint8_t *b = malloc(h[3] + 1u); if (!b) return NULL;
+    if (h[3] && !recv_all(s, b, (int)h[3])) { free(b); return NULL; }
+    *id = h[2]; *n = h[3];
+    if (*id == PK_LIST_CHANGED) list_changed = 1;
+    return b;
+}
+// Notices can also arrive between a request and its reply.
 static uint8_t *reply(SOCKET s, uint32_t id, uint32_t *n) {
     for (int i = 0; i < 64; i++) {
-        uint32_t h[4];
-        if (!recv_all(s, h, sizeof h) || h[0] != 0x4247524fu || h[3] > (1u << 22)) return NULL;
-        uint8_t *b = malloc(h[3] + 1u); if (!b) return NULL;
-        if (h[3] && !recv_all(s, b, (int)h[3])) { free(b); return NULL; }
-        if (h[2] == id) { *n = h[3]; return b; }
-        if (h[2] == PK_LIST_CHANGED) list_changed = 1;
+        uint32_t got;
+        uint8_t *b = receive(s, &got, n);
+        if (!b || got == id) return b;
         free(b);
     }
     return NULL;
@@ -222,9 +254,8 @@ static int paint(SOCKET s) {
 
 static SOCKET dial(void) {
     SOCKADDR_IN a = { .sin_family = AF_INET, .sin_port = htons(RGB_PORT) }; a.sin_addr.S_un.S_addr = htonl(INADDR_LOOPBACK);
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); DWORD ms = 5000;
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) return s;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char *)&ms, sizeof ms); setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (char *)&ms, sizeof ms);
     if (connect(s, (SOCKADDR *)&a, sizeof a)) { closesocket(s); return INVALID_SOCKET; }
     return s;
 }
@@ -236,43 +267,84 @@ static void save(void) {
         keep(L"effect", f.effect); keep(L"palette", f.palette);
         keep(L"speed", f.speed); keep(L"reverse", f.reverse); }
 }
-static void rest(DWORD ms) {                        // settings are written once a dragged slider has been still for a moment
-    ULONGLONG end = GetTickCount64() + ms;
+// With a steady colour (or lights off) there is no deadline after the
+// last settings write. A disconnect, list change, edit or stop wakes us.
+static DWORD rest(HANDLE network, DWORD ms) {
+    HANDLE events[] = { W.wake, network };
+    ULONGLONG end = ms == INFINITE ? UINT64_MAX : GetTickCount64() + ms;
     for (;;) {
         EnterCriticalSection(&W.cs);
-        ULONGLONG due = unsaved ? save_at : end;
+        ULONGLONG due = unsaved ? save_at : UINT64_MAX;
         LeaveCriticalSection(&W.cs);
         ULONGLONG now = GetTickCount64();
-        if (now >= due) save();
-        if (now >= end || quit) return;
-        if (due <= now || due > end) due = end;
-        if (WaitForSingleObject(W.wake, (DWORD)(due - now)) != WAIT_TIMEOUT) return;
+        if (quit) return WAIT_OBJECT_0;
+        if (now >= due) { save(); continue; }
+        if (now >= end) return WAIT_TIMEOUT;
+        if (end < due) due = end;
+        DWORD delay = due == UINT64_MAX ? INFINITE : (DWORD)(due - now);
+        DWORD result = WaitForMultipleObjects(network ? 2 : 1, events, FALSE, delay);
+        if (result != WAIT_TIMEOUT) return result;
+    }
+}
+static int read_notice(SOCKET s, WSAEVENT network) {
+    WSANETWORKEVENTS ev = {0};
+    if (WSAEnumNetworkEvents(s, network, &ev) == SOCKET_ERROR ||
+        (ev.lNetworkEvents & FD_CLOSE) || ev.iErrorCode[FD_READ_BIT]) return 0;
+    // A synchronous scan may already have consumed the signalled reply.
+    u_long pending = 0;
+    if (ioctlsocket(s, FIONREAD, &pending) == SOCKET_ERROR) return 0;
+    if (!pending) return 1;
+    uint32_t id, n;
+    uint8_t *notice = receive(s, &id, &n);
+    if (!notice) return 0;
+    free(notice);
+    return 1;
+}
+static void connected(SOCKET s, WSAEVENT network) {
+    if (WSAEventSelect(s, network, FD_READ | FD_CLOSE) == SOCKET_ERROR ||
+        !packet(s, 0, PK_NAME, "AshlarDisplay", 14)) return;
+    list_changed = 1;
+    while (!quit) {
+        if (InterlockedExchange(&rescan, 0) || list_changed) {
+            list_changed = 0;
+            if (!scan(s)) return;
+            if (list_changed) continue;
+        }
+        if (!paint(s)) return;
+        // Unrelated notices must not accelerate or stall the animation.
+        ULONGLONG next = GetTickCount64() + 50;
+        while (!quit && !list_changed) {
+            ULONGLONG now = GetTickCount64();
+            if (moving && now >= next) break;
+            DWORD reason = rest(network, moving ? (DWORD)(next - now) : INFINITE);
+            if (reason == WAIT_FAILED) return;
+            if (reason != WAIT_OBJECT_0 + 1) break;
+            if (!read_notice(s, network)) return;
+        }
     }
 }
 static DWORD WINAPI run(void *arg) {
-    (void)arg;
+    WSAEVENT network = (WSAEVENT)arg;
+    SetThreadDescription(GetCurrentThread(), L"Ashlar.RAM lights");
+    DWORD retry = 1000;
     while (!quit) {
         SOCKET s = dial();
         if (s != INVALID_SOCKET) {
             EnterCriticalSection(&W.cs); line_to = s; LeaveCriticalSection(&W.cs);
-            ULONGLONG at = GetTickCount64();
-            int ok = !quit && packet(s, 0, PK_NAME, "AshlarDisplay", 14) && scan(s);
-            while (ok && !quit) {
-                ok = paint(s); rest(moving ? 50 : 1000);
-                u_long waiting = 0; ioctlsocket(s, FIONREAD, &waiting);
-                if (ok && !quit && (waiting || GetTickCount64() - at > 15000)) { // a notice arrived, or time to check the link
-                    uint32_t n; at = GetTickCount64(); list_changed = 0;
-                    uint8_t *b = packet(s, 0, PK_COUNT, NULL, 0) ? reply(s, PK_COUNT, &n) : NULL;
-                    ok = b != NULL; free(b);
-                    if (ok && (list_changed || !ram_n)) ok = scan(s);
-                }
-            }
+            WSAResetEvent(network);
+            if (!quit) connected(s, network);
+            retry = 1000;
             EnterCriticalSection(&W.cs); line_to = INVALID_SOCKET; LeaveCriticalSection(&W.cs); closesocket(s);
         }
         EnterCriticalSection(&W.cs); status = NO_SERVER; sticks = 0; LeaveCriticalSection(&W.cs);
-        if (!quit) rest(5000);
+        if (!quit && rest(NULL, retry) == WAIT_TIMEOUT) retry = retry < 15000 ? retry * 2 : 30000;
     }
+    WSACloseEvent(network);
     return 0;
+}
+
+static void event(int32_t what) {
+    if (what == ASH_EV_RESUME) { InterlockedExchange(&rescan, 1); SetEvent(W.wake); }
 }
 
 static int start(const AshHost *h) {
@@ -287,7 +359,14 @@ static int start(const AshHost *h) {
     if ((unsigned)style.effect >= _countof(effects)) style.effect = 0;
     if ((unsigned)style.palette >= _countof(palettes)) style.palette = 0;
     if ((unsigned)style.speed > 100) style.speed = 50;
-    return (thread = CreateThread(NULL, 0, run, NULL, 0, NULL)) != NULL;
+    WSAEVENT network = WSACreateEvent();
+    if (W.wake && network != WSA_INVALID_EVENT &&
+        (thread = CreateThread(NULL, 0, run, network, 0, NULL))) return 1;
+    if (network != WSA_INVALID_EVENT) WSACloseEvent(network);
+    if (W.wake) CloseHandle(W.wake);
+    DeleteCriticalSection(&W.cs);
+    WSACleanup();
+    return 0;
 }
 static int stop(uint32_t wait_ms) {
     InterlockedExchange(&quit, 1); save(); SetEvent(W.wake);
@@ -355,6 +434,6 @@ static void set(int32_t id, int32_t v) {
 }
 
 __declspec(dllexport) const AshPlugin *ash_plugin(uint32_t host_abi) {
-    static const AshPlugin me = { ASH_PLUGIN_ABI, "ramlights", "RAM lights", ASH_ICON_LIGHT, start, stop, items, set, NULL, NULL };
+    static const AshPlugin me = { ASH_PLUGIN_ABI, "ramlights", "RAM lights", ASH_ICON_LIGHT, start, stop, items, set, NULL, event };
     return host_abi == ASH_PLUGIN_ABI ? &me : NULL;
 }

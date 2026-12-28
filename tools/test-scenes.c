@@ -76,5 +76,12 @@ int main(void) {
     assert(execute(L"app brightness 101") == 2 && execute(L"app brightness +") == 2);
     assert(execute(L"app brightness 20 4294967297") == 2 && execute(L"app sdr 10") == 4);
     assert(execute(L"app input 17 all") == 2 && execute(L"app brightness 20 9") == 4);
+    pending_ev = 0;
+    SYSTEMTIME clock_sample = { .wSecond = 59, .wMilliseconds = 650 };
+    assert(schedule_delay(clock_sample) == INFINITE);
+    S[0].sched = 1;
+    assert(schedule_delay(clock_sample) == 350);
+    scene_event(SCN_EV_WAKE);
+    assert(schedule_delay(clock_sample) <= 1500);
     puts("Foreground scene and CLI tests passed");
 }
