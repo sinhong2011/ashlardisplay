@@ -5,7 +5,6 @@
 #include "ash_plugin.h"
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
-#include <winhttp.h>
 #include <wincrypt.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,7 +20,6 @@ static const AshHost *host; static volatile LONG quit; static HANDLE threads[2];
 static struct { CRITICAL_SECTION cs; HANDLE wake; } W; // state below, under W.cs
 static CRITICAL_SECTION tx;                         // serialises websocket sends
 static HANDLE cmd;                                  // wakes the command thread
-static HINTERNET ws;                                // live socket, under tx
 static wchar_t ip[48], key[128], pin[65], mac[18];
 static int status = TV_NONE, want_pair, want_find, follow;
 static char problem[160];                           // the TV's last error, shown on the TV page
@@ -100,9 +98,12 @@ static int private_ip(const wchar_t *s, IN_ADDR *out) {
     return b1 == 10 || (b1 == 172 && b2 >= 16 && b2 < 32) || (b1 == 192 && b2 == 168);
 }
 
+#include "tv_socket.h"
+static TvSocket *ws; // under tx; the receiver owns the lifetime
+
 static int send_text(const char *s) {
     EnterCriticalSection(&tx);
-    int ok = ws && WinHttpWebSocketSend(ws, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, (void *)s, (DWORD)strlen(s)) == NO_ERROR;
+    int ok = ws && tv_send(ws, s);
     LeaveCriticalSection(&tx); return ok;
 }
 static int request(const char *type, const char *id, const char *uri, const char *payload) {
@@ -258,37 +259,40 @@ static void on_message(const char *m) {
     LeaveCriticalSection(&W.cs);
 }
 
-typedef struct { HINTERNET s, c, r, sock; int result; } Link;
-static void hang_up(Link *l) { HINTERNET *h[] = { &l->sock, &l->r, &l->c, &l->s }; for (int i = 0; i < 4; i++) if (*h[i]) { WinHttpCloseHandle(*h[i]); *h[i] = NULL; } }
-static void dial(Link *l, const wchar_t *addr, const wchar_t *path, int pairing) {
-    *l = (Link){ .result = TV_OFFLINE };
-    DWORD flags = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
-    l->s = WinHttpOpen(L"AshlarDisplay", WINHTTP_ACCESS_TYPE_NO_PROXY, NULL, NULL, 0);
-    if (l->s) { WinHttpSetTimeouts(l->s, 3000, 3000, 5000, 8000); l->c = WinHttpConnect(l->s, addr, 3001, 0); }
-    HINTERNET r = l->r = l->c ? WinHttpOpenRequest(l->c, L"GET", path, NULL, NULL, NULL, WINHTTP_FLAG_SECURE) : NULL;
-    if (!r || !WinHttpSetOption(r, WINHTTP_OPTION_SECURITY_FLAGS, &flags, sizeof flags) || !WinHttpSetOption(r, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, NULL, 0)
-        || !WinHttpSendRequest(r, NULL, 0, NULL, 0, 0, 0) || !WinHttpReceiveResponse(r, NULL)) return;
-    // TVs use a self-signed certificate, so trust the one seen while pairing and no other.
-    PCCERT_CONTEXT cert = NULL; DWORD n = sizeof cert; wchar_t seen[65] = L"", known[65];
-    if (WinHttpQueryOption(r, WINHTTP_OPTION_SERVER_CERT_CONTEXT, &cert, &n) && cert) {
-        BYTE h[32]; DWORD hl = sizeof h;
-        if (CryptHashCertificate2(L"SHA256", 0, NULL, cert->pbCertEncoded, cert->cbCertEncoded, h, &hl) && hl == 32) hex(h, 32, seen);
-        CertFreeCertificateContext(cert);
-    }
+static TvSocket *dial_port(const wchar_t *addr, USHORT port, const char *path, int pairing, int *result) {
+    wchar_t seen[65], known[65];
+    TvSocket *s = tv_tls(addr, port, seen);
+    if (!s) return NULL;
     EnterCriticalSection(&W.cs);
-    if (pairing && seen[0]) wcscpy_s(pin, 65, seen);
     wcscpy_s(known, 65, pin);
     LeaveCriticalSection(&W.cs);
-    if (!seen[0] || wcscmp(seen, known)) { l->result = TV_CERT; return; }
+    // A new certificate is trusted only during explicit pairing.
+    if (!pairing && wcscmp(seen, known)) { *result = TV_CERT; tv_close(s); return NULL; }
+    if (!tv_upgrade(s, addr, port, path)) { tv_close(s); return NULL; }
+    EnterCriticalSection(&W.cs);
+    int stale = quit || wcscmp(addr, ip) || wcscmp(known, pin) || want_pair || want_find;
+    if (pairing && !stale) wcscpy_s(pin, 65, seen);
+    LeaveCriticalSection(&W.cs);
+    if (stale) { tv_close(s); return NULL; }
     if (pairing) cfg_set_text(L"pin", seen);
-    l->sock = WinHttpWebSocketCompleteUpgrade(r, 0);
+    return s;
 }
 
 static void session(const wchar_t *addr, int pairing) {
-    Link l; dial(&l, addr, L"/", pairing); HINTERNET sock = l.sock; int result = l.result;
+    int result = TV_OFFLINE;
+    TvSocket *sock = dial_port(addr, 3001, "/", pairing, &result);
     if (sock) {
-        DWORD forever = 0; WinHttpSetOption(sock, WINHTTP_OPTION_RECEIVE_TIMEOUT, &forever, sizeof forever);
-        EnterCriticalSection(&tx); ws = sock; l.sock = NULL; LeaveCriticalSection(&tx); // whoever clears `ws` closes it
+        // Publish under the same lock as drop. A change during the handshake
+        // must not leave the old connection waiting forever in recv.
+        EnterCriticalSection(&tx);
+        EnterCriticalSection(&W.cs);
+        int stale = quit || wcscmp(ip, addr) || want_pair || want_find || !pin[0];
+        if (!stale) ws = sock;
+        LeaveCriticalSection(&W.cs);
+        LeaveCriticalSection(&tx);
+        if (stale) { tv_close(sock); sock = NULL; }
+    }
+    if (sock) {
         char k[256] = ""; size_t cap = sizeof TV_MANIFEST_2 + 512; int more = pairing || wide; char *reg = malloc(cap);
         if (!pairing) { EnterCriticalSection(&W.cs); WideCharToMultiByte(CP_UTF8, 0, key, -1, k, sizeof k, NULL, NULL); LeaveCriticalSection(&W.cs); }
         if (reg) {
@@ -299,19 +303,13 @@ static void session(const wchar_t *addr, int pairing) {
             send_text(reg); SecureZeroMemory(reg, cap); free(reg);
         }
         learn_mac(addr);
-        size_t len = 0, size = 65536; char *buf = malloc(size);
-        while (buf && !quit) {
-            DWORD got = 0; WINHTTP_WEB_SOCKET_BUFFER_TYPE bt;
-            if (WinHttpWebSocketReceive(sock, buf + len, (DWORD)(size - len - 1), &got, &bt) != NO_ERROR || bt == WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE) break;
-            len += got;
-            if (bt == WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE) { if (len + 1 >= size) break; continue; }
-            buf[len] = 0; on_message(buf); len = 0;
-        }
+        size_t size = 65536; char *buf = malloc(size);
+        while (buf && !quit && tv_receive(sock, buf, size)) on_message(buf);
         free(buf);
-        EnterCriticalSection(&tx); if (ws) { WinHttpCloseHandle(ws); ws = NULL; } LeaveCriticalSection(&tx);
+        EnterCriticalSection(&tx); ws = NULL; LeaveCriticalSection(&tx);
+        tv_close(sock);
         EnterCriticalSection(&W.cs); if (status == TV_REFUSED) result = pairing && key[0] ? TV_OFFLINE : TV_REFUSED; LeaveCriticalSection(&W.cs); // an older pairing still counts
     }
-    hang_up(&l);
     EnterCriticalSection(&W.cs);
     status = result; vol = -1; backlight = -1; pad_path[0] = front[0] = mode[0] = 0; in_n = app_n = no_pad = 0;
     LeaveCriticalSection(&W.cs);
@@ -319,6 +317,7 @@ static void session(const wchar_t *addr, int pairing) {
 
 static DWORD WINAPI run(void *arg) {
     (void)arg;
+    SetThreadDescription(GetCurrentThread(), L"Ashlar.LG TV receive");
     while (!quit) {
         wchar_t addr[48]; int pair, look, paired, st;
         EnterCriticalSection(&W.cs);
@@ -331,30 +330,34 @@ static DWORD WINAPI run(void *arg) {
             continue;
         }
         // Reconnect by itself only to a TV that already approved this PC; pairing needs a click.
-        if (addr[0] && (pair || (paired && st != TV_REFUSED && st != TV_CERT))) { set_status(TV_CONNECTING); session(addr, pair); }
-        WaitForSingleObject(W.wake, 8000);
+        int connectable = addr[0] && (pair || (paired && st != TV_REFUSED && st != TV_CERT));
+        if (connectable) { set_status(TV_CONNECTING); session(addr, pair); }
+        // No retry can help until the user pairs, searches or edits the address.
+        WaitForSingleObject(W.wake, connectable ? 8000 : INFINITE);
     }
     return 0;
 }
 
-static void drop(void) { EnterCriticalSection(&tx); if (ws) { WinHttpCloseHandle(ws); ws = NULL; } LeaveCriticalSection(&tx); }
+static void drop(void) { EnterCriticalSection(&tx); if (ws) tv_interrupt(ws); LeaveCriticalSection(&tx); }
 
 // Remote buttons go over a second socket, opened with the first one pressed. Command thread only.
-static Link pad;
+static TvSocket *pad;
 static void press(int k) {
-    char b[64]; wchar_t addr[48], path[256]; int n = snprintf(b, sizeof b, "type:button\nname:%s\n\n", KEY[k].id);
+    char b[64], path[256]; wchar_t addr[48];
+    snprintf(b, sizeof b, "type:button\nname:%s\n\n", KEY[k].id);
     for (int i = 0; i < 2; i++) {
-        if (!pad.sock) {
-            EnterCriticalSection(&W.cs); wcscpy_s(addr, 48, ip); int ok = MultiByteToWideChar(CP_UTF8, 0, pad_path, -1, path, 256) > 1; LeaveCriticalSection(&W.cs);
-            if (!ok) return;
-            dial(&pad, addr, path, 0); if (!pad.sock) { hang_up(&pad); return; }
+        if (!pad) {
+            int result = TV_OFFLINE;
+            EnterCriticalSection(&W.cs); wcscpy_s(addr, 48, ip); strcpy_s(path, sizeof path, pad_path); LeaveCriticalSection(&W.cs);
+            if (!path[0] || !(pad = dial_port(addr, 3001, path, 0, &result))) return;
         }
-        if (WinHttpWebSocketSend(pad.sock, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, b, (DWORD)n) == NO_ERROR) return;
-        hang_up(&pad);                              // it had gone stale: once more
+        if (tv_send(pad, b)) return;
+        tv_close(pad); pad = NULL;
     }
 }
 static DWORD WINAPI run_cmd(void *arg) {
     (void)arg;
+    SetThreadDescription(GetCurrentThread(), L"Ashlar.LG TV commands");
     while (!quit) {
         WaitForSingleObject(cmd, INFINITE);
         for (;;) {
@@ -377,7 +380,7 @@ static DWORD WINAPI run_cmd(void *arg) {
             Sleep(60);     // a dragged slider sends its latest value, not each step
         }
     }
-    hang_up(&pad); return 0;
+    tv_close(pad); pad = NULL; return 0;
 }
 
 // ---- the plugin's calls ----------------------------------------------------------------------
@@ -502,7 +505,7 @@ static int set_text(int32_t f, const char *s) {
     int changed = wcscmp(t, ip) != 0; wcscpy_s(ip, 48, t);
     if (changed) { mac[0] = 0; status = TV_OFFLINE; }
     LeaveCriticalSection(&W.cs);
-    if (changed) { cfg_set_text(L"ip", t); cfg_set_text(L"mac", L""); drop(); }
+    if (changed) { cfg_set_text(L"ip", t); cfg_set_text(L"mac", L""); drop(); SetEvent(W.wake); }
     return 1;
 }
 static void event(int32_t what) {

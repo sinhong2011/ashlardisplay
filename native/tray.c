@@ -95,7 +95,7 @@ void tray_hide_main(void) {
 }
 void tray_bind(HWND window) {
     main_hwnd = window;
-    audio_look();
+    audio_look(); display_look();
     if (quitting) PostMessageW(window, WM_CLOSE, 0, 0);
     else if (pending_hide) PostMessageW(window, WM_HIDE_MAIN, 0, 0);
 }
@@ -346,7 +346,11 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (now != was) { was = now; hotkeys(h); }
         return 0;
     }
-    case WM_SETTINGCHANGE: if (lp && !wcscmp((const wchar_t *)lp, L"ImmersiveColorSet")) set_icon(0); return 0;
+    case WM_SETTINGCHANGE:
+        if (lp && !wcscmp((const wchar_t *)lp, L"ImmersiveColorSet")) set_icon(0);
+        if (lp && !wcscmp((const wchar_t *)lp, L"Display")) display_look();
+        return 0;
+    case WM_TIMECHANGE: scene_event(0); return 0;
     case WM_TIMER:
         if (wp == 4) { hover_icon(hovered); return 0; }
         if (wp == 5) { KillTimer(h, 5); if (foreground && GetForegroundWindow() != main_window()) scene_foreground(); return 0; }
@@ -359,7 +363,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DISPLAYCHANGE: dim_apply(); display_refresh(); SetTimer(h, 3, 900, NULL); return 0;
     case WM_POWERBROADCAST:
         if (wp == PBT_APMSUSPEND) plugin_event(ASH_EV_SUSPEND);
-        else if (wp == PBT_APMRESUMEAUTOMATIC) { plugin_event(ASH_EV_RESUME); scene_event(SCN_EV_WAKE); }
+        else if (wp == PBT_APMRESUMEAUTOMATIC) { audio_devices_changed(); display_refresh(); plugin_event(ASH_EV_RESUME); scene_event(SCN_EV_WAKE); }
         return TRUE;
     case WM_QUERYENDSESSION: return TRUE;
     case WM_ENDSESSION: if (wp) fx_stop(); if (wp && !(lp & ENDSESSION_LOGOFF)) plugin_event(ASH_EV_SHUTDOWN); return 0;

@@ -25,6 +25,8 @@ typedef struct { uint32_t id; wchar_t key[300]; wchar_t name[128]; int vol, mute
 typedef struct { int kind; uint32_t id; int vol, mute, def, out; } Want;
 
 static Worker W;
+static HANDLE worker, volume_event;
+static const GUID own_change = {0x8295d7ee,0xd68e,0x4989,{0x90,0xfa,0x04,0x43,0xc8,0x7c,0x15,0xd9}};
 static Item Dv[MAX_DEV], Ap[MAX_APP], Mi[MAX_DEV]; static int DN, AN, MN;
 static Item *list(int kind, int *n) { *n = kind == K_DEVICE ? DN : kind == K_MIC ? MN : AN; return kind == K_DEVICE ? Dv : kind == K_MIC ? Mi : Ap; }
 static Want Q[32]; static int QN;
@@ -226,8 +228,8 @@ static int scan_devices(IMMDeviceEnumerator *en, EDataFlow flow, Item *dv, const
         }
         if (SUCCEEDED(IMMDevice_Activate(d, &IID_IAudioEndpointVolume, CLSCTX_ALL, NULL, (void **)&ev))) {
             const Want *w = want_for(q, qn, kind, it.id);
-            if (w && w->vol >= 0) IAudioEndpointVolume_SetMasterVolumeLevelScalar(ev, (float)w->vol / 100.0f, NULL);
-            if (w && w->mute >= 0) IAudioEndpointVolume_SetMute(ev, w->mute, NULL);
+            if (w && w->vol >= 0) IAudioEndpointVolume_SetMasterVolumeLevelScalar(ev, (float)w->vol / 100.0f, &own_change);
+            if (w && w->mute >= 0) IAudioEndpointVolume_SetMute(ev, w->mute, &own_change);
             if (SUCCEEDED(IAudioEndpointVolume_GetMasterVolumeLevelScalar(ev, &vol))) it.vol = to_pct(vol);
             IAudioEndpointVolume_GetMute(ev, &mute); it.mute = mute != 0;
             IAudioEndpointVolume_Release(ev);
@@ -241,17 +243,105 @@ static int scan_devices(IMMDeviceEnumerator *en, EDataFlow flow, Item *dv, const
     return dn;
 }
 
+// Keep COM callbacks nonblocking. Both sinks have process lifetime. Rebind
+// the volume subscription on the worker whenever the default device changes.
+static const GUID unknown_iid = {0,0,0,{0xc0,0,0,0,0,0,0,0x46}};
+static const GUID device_iid = {0x7991eec9,0x7e89,0x4d85,{0x83,0x90,0x6c,0x70,0x3c,0xec,0x60,0xc0}};
+static const GUID volume_iid = {0x657804fa,0xd6ad,0x4496,{0x8a,0x60,0x35,0x27,0x52,0xaf,0x4f,0x89}};
+static volatile LONG devices_dirty;
+void audio_devices_changed(void) {
+    InterlockedExchange(&devices_dirty, 1);
+    audio_look();
+    fx_devices_changed();
+}
+static ULONG STDMETHODCALLTYPE dev_ref(IMMNotificationClient *p) { (void)p; return 1; }
+static HRESULT STDMETHODCALLTYPE dev_query(IMMNotificationClient *p, REFIID iid, void **out) {
+    *out = IsEqualGUID(iid, &unknown_iid) || IsEqualGUID(iid, &device_iid) ? p : NULL;
+    return *out ? S_OK : E_NOINTERFACE;
+}
+static HRESULT STDMETHODCALLTYPE dev_change(IMMNotificationClient *p, LPCWSTR id) {
+    (void)p; (void)id; audio_devices_changed(); return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE dev_state(IMMNotificationClient *p, LPCWSTR id, DWORD state) {
+    (void)state; return dev_change(p,id);
+}
+static HRESULT STDMETHODCALLTYPE dev_default(IMMNotificationClient *p, EDataFlow flow, ERole role, LPCWSTR id) {
+    (void)flow; return role == eMultimedia ? dev_change(p,id) : S_OK;
+}
+static HRESULT STDMETHODCALLTYPE dev_property(IMMNotificationClient *p, LPCWSTR id, const PROPERTYKEY key) {
+    (void)p; (void)id;
+    if ((key.pid == PKEY_Device_FriendlyName.pid && IsEqualGUID(&key.fmtid, &PKEY_Device_FriendlyName.fmtid)) ||
+        (key.pid == FORM_FACTOR.pid && IsEqualGUID(&key.fmtid, &FORM_FACTOR.fmtid))) audio_look();
+    return S_OK;
+}
+static IMMNotificationClientVtbl device_vt = { dev_query, dev_ref, dev_ref, dev_state, dev_change, dev_change, dev_default, dev_property };
+static IMMNotificationClient device_sink = { &device_vt };
+static ULONG STDMETHODCALLTYPE vol_ref(IAudioEndpointVolumeCallback *p) { (void)p; return 1; }
+static HRESULT STDMETHODCALLTYPE vol_query(IAudioEndpointVolumeCallback *p, REFIID iid, void **out) {
+    *out = IsEqualGUID(iid, &unknown_iid) || IsEqualGUID(iid, &volume_iid) ? p : NULL;
+    return *out ? S_OK : E_NOINTERFACE;
+}
+static HRESULT STDMETHODCALLTYPE vol_changed(IAudioEndpointVolumeCallback *p, PAUDIO_VOLUME_NOTIFICATION_DATA data) {
+    (void)p;
+    if (!data || !IsEqualGUID(&data->guidEventContext, &own_change)) SetEvent(volume_event);
+    return S_OK;
+}
+static IAudioEndpointVolumeCallbackVtbl volume_vt = { vol_query, vol_ref, vol_ref, vol_changed };
+static IAudioEndpointVolumeCallback volume_sink = { &volume_vt };
+static void unsubscribe(IAudioEndpointVolume **endpoint) {
+    if (!*endpoint) return;
+    IAudioEndpointVolume_UnregisterControlChangeNotify(*endpoint, &volume_sink);
+    IAudioEndpointVolume_Release(*endpoint);
+    *endpoint = NULL;
+}
+static int subscribe(IMMDeviceEnumerator *en, IAudioEndpointVolume **endpoint) {
+    IMMDevice *d = NULL;
+    unsubscribe(endpoint);
+    if (!volume_event) return 0;
+    HRESULT hr = IMMDeviceEnumerator_GetDefaultAudioEndpoint(en, eRender, eMultimedia, &d);
+    if (FAILED(hr)) return hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+    hr = IMMDevice_Activate(d, &IID_IAudioEndpointVolume, CLSCTX_ALL, NULL, (void **)endpoint);
+    IMMDevice_Release(d);
+    if (FAILED(hr)) return 0;
+    if (SUCCEEDED(IAudioEndpointVolume_RegisterControlChangeNotify(*endpoint, &volume_sink))) return 1;
+    IAudioEndpointVolume_Release(*endpoint); *endpoint = NULL; return 0;
+}
+
+// External volume keys only affect the default endpoint. Read it on the
+// worker, without opening every microphone or enumerating all app sessions.
+static int refresh_master(IAudioEndpointVolume *endpoint) {
+    float vol; BOOL mute;
+    if (!endpoint || FAILED(IAudioEndpointVolume_GetMasterVolumeLevelScalar(endpoint, &vol)) ||
+        FAILED(IAudioEndpointVolume_GetMute(endpoint, &mute))) return 0;
+    EnterCriticalSection(&W.cs);
+    if (!QN && !devices_dirty) for (int i = 0; i < DN; i++) if (Dv[i].def) {
+        Dv[i].vol = to_pct(vol);
+        Dv[i].mute = mute != 0;
+    }
+    LeaveCriticalSection(&W.cs);
+    return 1;
+}
+
 static volatile LONG watch;
 void audio_watch(int enabled) {
     if (InterlockedExchange(&watch, enabled) != enabled) audio_look();
 }
 static DWORD WINAPI run(void *arg) {
     (void)arg;
+    SetThreadDescription(GetCurrentThread(), L"Ashlar.Audio");
     if (FAILED(CoInitializeEx(NULL, COINIT_MULTITHREADED))) return 1;
     IMMDeviceEnumerator *en = NULL;
-    if (FAILED(CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &IID_IMMDeviceEnumerator, (void **)&en))) return 1;
+    if (FAILED(CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &IID_IMMDeviceEnumerator, (void **)&en))) { CoUninitialize(); return 1; }
     static Item dv[MAX_DEV], ap[MAX_APP], mi[MAX_DEV]; routes_open();
+    IAudioEndpointVolume *endpoint = NULL;
+    int listening = 0, subscribed = 0;
     while (!g_stop) {
+        if (!listening) {
+            listening = SUCCEEDED(IMMDeviceEnumerator_RegisterEndpointNotificationCallback(en, &device_sink));
+            if (!listening) fx_devices_changed();
+        }
+        if (InterlockedExchange(&devices_dirty, 0) || !subscribed || !listening)
+            subscribed = subscribe(en, &endpoint);
         Want q[32]; int qn;
         EnterCriticalSection(&W.cs); qn = QN; memcpy(q, Q, sizeof q); QN = 0; LeaveCriticalSection(&W.cs);
         for (int i = 0; i < qn; i++) if (q[i].kind != K_APP && q[i].def > 0) {
@@ -280,10 +370,19 @@ static DWORD WINAPI run(void *arg) {
         int more = QN;
         LeaveCriticalSection(&W.cs);
         if (more) continue;
-        if (!collect_peaks) { WaitForSingleObject(W.wake, 4000); continue; }
+        if (!collect_peaks) {
+            HANDLE events[] = { W.wake, volume_event };
+            DWORD delay = listening && subscribed && !main_visible() && !panel_visible() ? INFINITE : 4000;
+            while (!g_stop && WaitForMultipleObjects(volume_event ? 2 : 1, events, FALSE, delay) == WAIT_OBJECT_0 + 1) {
+                if (!refresh_master(endpoint)) { subscribed = 0; break; }
+            }
+            continue;
+        }
         for (int i = 0; i < 10 && !g_stop; i++) { meters_read(); if (WaitForSingleObject(W.wake, 100) == WAIT_OBJECT_0) break; }
     }
     meters_drop();
+    unsubscribe(&endpoint);
+    if (listening) IMMDeviceEnumerator_UnregisterEndpointNotificationCallback(en, &device_sink);
     IMMDeviceEnumerator_Release(en);
     CoUninitialize();
     return 0;
@@ -292,8 +391,10 @@ static DWORD WINAPI run(void *arg) {
 void audio_start(void) {
     InitializeCriticalSection(&W.cs);
     W.wake = CreateEventW(NULL, FALSE, FALSE, NULL);
-    CloseHandle(CreateThread(NULL, 0, run, NULL, 0, NULL));
+    volume_event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    worker = CreateThread(NULL, 0, run, NULL, 0, NULL);
 }
+void audio_stop(void) { audio_look(); if (worker) WaitForSingleObject(worker, 1500); }
 void audio_look(void) { if (W.wake) SetEvent(W.wake); } // someone opened the panel: do not wait for the next round
 static Item *item(int kind, uint32_t id) { int n; Item *a = list(kind, &n); int k = same_or_new(a, n, id); return k < 0 ? NULL : &a[k]; }
 int audio_count(int kind) { EnterCriticalSection(&W.cs); int n; list(kind, &n); LeaveCriticalSection(&W.cs); return n; }

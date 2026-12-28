@@ -50,6 +50,8 @@ typedef struct {
     SRWLOCK lock; IChannelAudioVolume *vol[8]; int vols; // its streams, for the engine to check
 } Run;
 static CRITICAL_SECTION cs; static HANDLE wake, keeper; static volatile LONG quit;
+static volatile LONG rebind;
+void fx_devices_changed(void) { InterlockedExchange(&rebind, 1); if (wake) SetEvent(wake); }
 static Fx F[MAX_FX]; static int FN;                 // under cs
 static volatile LONG opened;                         // counts new streams
 static Run R[MAX_RUN];                              // keeper thread; an engine thread only touches its own flags
@@ -283,6 +285,14 @@ static HRESULT STDMETHODCALLTYPE n_new(void *t, void *c) {
 }
 static void *NV[] = { n_qi, w_ref, w_ref, n_new }; static void *notify = NV;
 static struct { wchar_t key[300]; IAudioSessionManager2 *m; int seen; } Dev[24]; static int DevN;
+static int retry;
+static void detach_devices(void) {
+    while (DevN) {
+        IAudioSessionManager2 *m = Dev[--DevN].m;
+        IAudioSessionManager2_UnregisterSessionNotification(m, (IAudioSessionNotification *)(void *)&notify);
+        IAudioSessionManager2_Release(m);
+    }
+}
 static struct { DWORD pid; HANDLE proc; IChannelAudioVolume *v; } Low[64]; static int LowN; // what was turned down
 static void level(IChannelAudioVolume *v, float to) { UINT32 n = 0; IChannelAudioVolume_GetChannelCount(v, &n); for (UINT32 i = 0; i < n; i++) IChannelAudioVolume_SetChannelVolume(v, i, to, NULL); }
 static void lowered(Run *r, IChannelAudioVolume *v) {
@@ -316,15 +326,22 @@ static void devices(IMMDeviceEnumerator *en, wchar_t *def) {
     IMMDevice *d = NULL; IMMDeviceCollection *col = NULL; UINT n = 0; LPWSTR s; def[0] = 0;
     if (SUCCEEDED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(en, eRender, eMultimedia, &d))) { if (SUCCEEDED(IMMDevice_GetId(d, &s))) { wcsncpy_s(def, 300, s, _TRUNCATE); CoTaskMemFree(s); } IMMDevice_Release(d); }
     for (int i = 0; i < DevN; i++) Dev[i].seen = 0;
-    if (SUCCEEDED(IMMDeviceEnumerator_EnumAudioEndpoints(en, eRender, DEVICE_STATE_ACTIVE, &col))) IMMDeviceCollection_GetCount(col, &n);
+    if (SUCCEEDED(IMMDeviceEnumerator_EnumAudioEndpoints(en, eRender, DEVICE_STATE_ACTIVE, &col))) {
+        if (FAILED(IMMDeviceCollection_GetCount(col, &n))) retry = 1;
+    } else retry = 1;
     for (UINT i = 0; i < n; i++) {
-        if (FAILED(IMMDeviceCollection_Item(col, i, &d))) continue;
+        if (FAILED(IMMDeviceCollection_Item(col, i, &d))) { retry = 1; continue; }
         if (SUCCEEDED(IMMDevice_GetId(d, &s))) {
             int k = 0; while (k < DevN && wcscmp(Dev[k].key, s)) k++;
-            if (k == DevN && k < 24 && SUCCEEDED(IMMDevice_Activate(d, &FX_IManager2, CLSCTX_ALL, NULL, (void **)&Dev[k].m))) { wcsncpy_s(Dev[k].key, 300, s, _TRUNCATE); IAudioSessionManager2_RegisterSessionNotification(Dev[k].m, (IAudioSessionNotification *)(void *)&notify); DevN++; }
+            if (k == DevN && k < 24 && SUCCEEDED(IMMDevice_Activate(d, &FX_IManager2, CLSCTX_ALL, NULL, (void **)&Dev[k].m))) {
+                wcsncpy_s(Dev[k].key, 300, s, _TRUNCATE);
+                if (FAILED(IAudioSessionManager2_RegisterSessionNotification(Dev[k].m, (IAudioSessionNotification *)(void *)&notify))) retry = 1;
+                DevN++;
+            }
             if (k < DevN) Dev[k].seen = 1;
+            else retry = 1;
             CoTaskMemFree(s);
-        }
+        } else retry = 1;
         IMMDevice_Release(d);
     }
     if (col) IMMDeviceCollection_Release(col);
@@ -337,8 +354,9 @@ static void pass(IMMDeviceEnumerator *en, int stopping) {
     if (mending > 0) { mending--; mend(); }
     devices(en, def);
     for (int k = 0; k < DevN; k++) {
-        IAudioSessionEnumerator *e = NULL; int n = 0; if (FAILED(IAudioSessionManager2_GetSessionEnumerator(Dev[k].m, &e))) continue;
-        IAudioSessionEnumerator_GetCount(e, &n);
+        IAudioSessionEnumerator *e = NULL; int n = 0;
+        if (FAILED(IAudioSessionManager2_GetSessionEnumerator(Dev[k].m, &e))) { retry = 1; continue; }
+        if (FAILED(IAudioSessionEnumerator_GetCount(e, &n))) retry = 1;
         for (int i = 0; i < n; i++) {
             IAudioSessionControl *c = NULL; IAudioSessionControl2 *c2 = NULL; IChannelAudioVolume *v = NULL; AudioSessionState st = AudioSessionStateExpired; DWORD pid = 0; float at = 1;
             if (FAILED(IAudioSessionEnumerator_GetSession(e, i, &c))) continue;
@@ -389,17 +407,30 @@ static void pass(IMMDeviceEnumerator *en, int stopping) {
     }
     for (int j = 0; j < wn; j++) if (!run_of(want[j].pid)) for (int i = 0; i < MAX_RUN; i++) if (!R[i].used) {
         Run *r = &R[i]; *r = (Run){ .used = 1, .app = want[j].app, .pid = want[j].pid, .born = GetTickCount64() }; if (!audio_route(r->pid, r->out)) wcscpy_s(r->out, 300, def);
-        r->stop = CreateEventW(NULL, TRUE, FALSE, NULL); r->thread = CreateThread(NULL, 0, engine, r, 0, NULL); if (!r->thread) { CloseHandle(r->stop); *r = (Run){0}; }
+        r->stop = CreateEventW(NULL, TRUE, FALSE, NULL); r->thread = CreateThread(NULL, 0, engine, r, 0, NULL); if (!r->thread) { CloseHandle(r->stop); *r = (Run){0}; retry = 1; }
         break;
     }
 }
 static DWORD WINAPI keep(void *arg) {
-    (void)arg; IMMDeviceEnumerator *en = NULL; CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    if (FAILED(CoCreateInstance(&FX_Enumerator, NULL, CLSCTX_ALL, &FX_IEnumerator, (void **)&en))) return 1;
-    while (!quit) { pass(en, 0); int fresh = 0; for (int i = 0; i < MAX_RUN; i++) fresh |= R[i].used && !R[i].ducked; WaitForSingleObject(wake, fresh ? 60 : 1000); }
+    (void)arg; IMMDeviceEnumerator *en = NULL;
+    SetThreadDescription(GetCurrentThread(), L"Ashlar.EQ");
+    if (FAILED(CoInitializeEx(NULL, COINIT_MULTITHREADED))) return 1;
+    if (FAILED(CoCreateInstance(&FX_Enumerator, NULL, CLSCTX_ALL, &FX_IEnumerator, (void **)&en))) { CoUninitialize(); return 1; }
+    while (!quit) {
+        if (InterlockedExchange(&rebind, 0) || retry) detach_devices();
+        retry = 0;
+        pass(en, 0);
+        // New sessions, device changes and EQ edits signal wake. Keep the
+        // watchdog while processing or restoring channels, even with the UI hidden.
+        DWORD delay = (retry || mending || LowN) ? 1000 : INFINITE;
+        for (int i = 0; i < MAX_RUN; i++) if (R[i].used) {
+            delay = R[i].ducked ? 1000 : 60;
+            if (!R[i].ducked) break;
+        }
+        WaitForSingleObject(wake, delay);
+    }
     pass(en, 1); raise_all(0); mend();
-    for (int i = 0; i < DevN; i++) { IAudioSessionManager2_UnregisterSessionNotification(Dev[i].m, (IAudioSessionNotification *)(void *)&notify); IAudioSessionManager2_Release(Dev[i].m); }
-    DevN = 0; IMMDeviceEnumerator_Release(en); return 0;
+    detach_devices(); IMMDeviceEnumerator_Release(en); CoUninitialize(); return 0;
 }
 void fx_start(void) { wake = CreateEventW(NULL, FALSE, FALSE, NULL); keeper = CreateThread(NULL, 0, keep, NULL, 0, NULL); }
 void fx_init(void) { InitializeCriticalSection(&cs); }
