@@ -51,13 +51,13 @@ jobs:
           clang -std=c23 -O2 -Inative tools/test-ram.c -o .blood/test-ram.exe -lws2_32
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./.blood/test-ram.exe
-        - name: Test pinned LG TV WebSocket on loopback
-          run: |
-            clang -std=c23 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE -D_CRT_SECURE_NO_WARNINGS -Inative tools/test-tv.c -o .blood/test-tv.exe -lwebsocket -lsecur32 -lws2_32 -liphlpapi -lcrypt32
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=localhost -days 1 -keyout .blood/test-tv-key.pem -out .blood/test-tv.pem
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            python tools/test-tv.py .blood/test-tv.exe .blood/test-tv.pem .blood/test-tv-key.pem
+      - name: Test pinned LG TV WebSocket on loopback
+        run: |
+          clang -std=c23 -O2 -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE -D_CRT_SECURE_NO_WARNINGS -Inative tools/test-tv.c -o .blood/test-tv.exe -lwebsocket -lsecur32 -lws2_32 -liphlpapi -lcrypt32
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=localhost -days 1 -keyout .blood/test-tv-key.pem -out .blood/test-tv.pem
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tools/test-tv.py .blood/test-tv.exe .blood/test-tv.pem .blood/test-tv-key.pem
       - name: Test compact UI strip painting and hover invalidation
         run: |
           $ui = (Get-ChildItem .blood/pkgs/*/win/ui_win.h).Directory.FullName
