@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.4 - 2026-12-28
+
+### Highlights
+
+- **AshlarDisplay wakes up less often in the tray.** Display, audio and scene controls now wait for more changes to be reported by Windows. Active EQ and scheduled scenes still run when needed.
+- **RAM lights and LG TV do less work when idle.** RAM lights listens for OpenRGB changes while the lights are off or showing a static color. An idle LG TV connection no longer wakes a Windows worker every four seconds. The built-in updater updates both plugins if you have them installed.
+
 ## 0.7.3 - 2026-12-27
 
 ### Fixes

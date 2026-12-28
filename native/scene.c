@@ -155,12 +155,11 @@ void scene_sun_times(int *sunrise, int *sunset) {
     *sunrise = sri; *sunset = ssi;
 }
 
-static int check_schedule(void) {                   // lock held; returns scene index to apply, or -1
+static int check_schedule(SYSTEMTIME st) {         // lock held; returns scene index to apply, or -1
     if (pending_ev && GetTickCount64() - ev_at >= 1500) {
         int ev = pending_ev; pending_ev = 0;
         for (int i = 0; i < MAX_S; i++) if (S[i].used && (S[i].events & ev)) return i;
     }
-    SYSTEMTIME st; GetLocalTime(&st);
     int now_min = st.wHour * 60 + st.wMinute;
     int day_key = st.wYear * 1000 + day_of_year(&st);
     int sr = -1, ss = -1, sun_ok = 0;
@@ -182,15 +181,27 @@ static int check_schedule(void) {                   // lock held; returns scene 
     return -1;
 }
 
+static DWORD schedule_delay(SYSTEMTIME st) {        // same clock sample as check_schedule
+    if (pending_ev) {
+        ULONGLONG age = GetTickCount64() - ev_at;
+        return age >= 1500 ? 0 : 1500 - (DWORD)age;
+    }
+    for (int i = 0; i < MAX_S; i++) if (S[i].used && S[i].sched) {
+        return 60000 - 1000 * st.wSecond - st.wMilliseconds;
+    }
+    return INFINITE;
+}
 static DWORD WINAPI run(void *arg) {
     (void)arg; static Scene s;
+    SetThreadDescription(GetCurrentThread(), L"Ashlar.Scenes");
     while (!g_stop) {
         AcquireSRWLockExclusive(&lock);
-        if (want < 0) want = check_schedule();
+        SYSTEMTIME st; GetLocalTime(&st);
+        if (want < 0) want = check_schedule(st);
         int i = want; want = -1;
         if (i >= 0) { s = S[i]; if (!s.used) i = -1; }
         busy = i;
-        int wait_ms = pending_ev ? 500 : 15000;
+        DWORD wait_ms = schedule_delay(st);
         ReleaseSRWLockExclusive(&lock);
         if (i < 0) { WaitForSingleObject(wake, (DWORD)wait_ms); continue; }
         int missed = run_one(&s);
@@ -257,7 +268,7 @@ void scene_set(uint32_t id, int f, int v) {
     }
     ReleaseSRWLockExclusive(&lock);
     if (hk_changed) tray_prefs_changed();
-    if (f == SCN_APPLY && wake) SetEvent(wake);
+    if (wake && (f == SCN_APPLY || f == SCN_SCHED || f == SCN_TIME || f == SCN_DELETE)) SetEvent(wake);
 }
 void scene_name(uint32_t id, wchar_t *out, size_t cap) { out[0] = 0; if (id < 1 || id > MAX_S) return; AcquireSRWLockShared(&lock); wcsncpy_s(out, cap, S[id - 1].name, _TRUNCATE); ReleaseSRWLockShared(&lock); }
 void scene_app(uint32_t id, wchar_t *out, size_t cap) {

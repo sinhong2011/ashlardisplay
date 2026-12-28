@@ -101,7 +101,7 @@ void ash_start(void) {
     WSADATA wd; WSAStartup(MAKEWORD(2, 2), &wd);
     tray_init(); display_start(); fx_init(); audio_start(); fx_start(); tray_start(); plugin_start(); scene_start(); update_start();
 }
-void ash_stop(void) { InterlockedExchange(&g_stop, 1); update_stop(); scene_stop(); fx_stop(); display_stop(); plugin_stop(); tray_stop(); cfg_flush(); }
+void ash_stop(void) { InterlockedExchange(&g_stop, 1); update_stop(); scene_stop(); fx_stop(); audio_stop(); display_stop(); plugin_stop(); tray_stop(); cfg_flush(); }
 
 int32_t ash_count(int32_t kind) {
     if (kind == K_DISPLAY) return display_count();

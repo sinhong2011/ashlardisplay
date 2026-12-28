@@ -18,12 +18,19 @@ void cfg_set_int(const wchar_t *key, int value) {
 void dim_set(uint32_t id, const wchar_t *gdi, int value) { dim[id] = value; }
 void dim_moved(uint32_t id, const wchar_t *gdi) {}
 void tray_level_changed(void) {}
+int main_visible(void) { return 0; }
+int panel_visible(void) { return 0; }
 volatile LONG g_stop;
 void scene_event(int event) { abort(); }
 uint32_t ash_hash(const wchar_t *s) { abort(); }
 int ash_utf8(const wchar_t *w, uint8_t *out, size_t cap) { abort(); }
 
 int main(void) {
+    assert(display_delay(0,0,0,1,0) == 300000);
+    assert(display_delay(0,0,1,1,0) == 5000);
+    assert(display_delay(0,0,1,0,59000) == 1000);
+    assert(display_delay(1,0,0,0,0) == 250);
+    assert(display_delay(0,1,0,0,0) == 400);
     InitializeCriticalSection(&W.cs);
     W.wake = CreateEventW(NULL, FALSE, FALSE, NULL);
     N = 3;
