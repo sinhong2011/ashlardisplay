@@ -27,6 +27,7 @@ extern service Native {
     /// Renames a scene, or keeps the current setup as a new one when `id` is 0. The id, or 0 when refused.
     fn scene(id: u32, icon: i32, name: [u8]) -> u32 = "ash_ui_scene"
     fn scene_app(id: u32, app: [u8]) -> i32 = "ash_ui_scene_app"
+    fn rename_display(id: u32, name: [u8]) -> i32 = "ash_ui_rename_display"
     fn plugin_text(id: u32, item: i32, text: [u8]) -> i32 = "ash_ui_plugin_text"
 }
 
@@ -63,6 +64,8 @@ const D_VOL: i32 = 28
 const D_MUTE: i32 = 29
 const D_RATIO: i32 = 30
 const D_CURVE: i32 = 31
+const D_MODEL: i32 = 32
+const D_IDENTIFY: i32 = 33
 const D_INPUT_AT: i32 = 400
 const A_VOL: i32 = 0
 const A_MUTE: i32 = 1
@@ -100,6 +103,10 @@ const P_NUMBER: i32 = 26
 const P_WHEEL: i32 = 27
 const P_TRAY_MODE: i32 = 28
 const P_TRAY_TARGET: i32 = 29
+const P_OSD: i32 = 30
+const P_PANEL_ORDER: i32 = 31
+const P_PANEL_HIDDEN: i32 = 32
+const P_PANEL_FOLDED: i32 = 33
 // How a download goes, and what to ask of the updater.
 const UP_CHECK: i32 = 1
 const UP_FOUND: i32 = 3
@@ -131,6 +138,7 @@ const IT_COLOR: i32 = 11
 struct Display {
     id: u32
     name: str
+    model: str = ""
     w: i32 = 0
     h: i32 = 0
     hz: i32 = 0
@@ -179,6 +187,8 @@ struct Prefs {
     allow_zero: bool = false
     tray_number: bool = true, tray_wheel: bool = true
     tray_mode: i32 = 0, tray_target: i32 = 0
+    osd: bool = true
+    panel_order: i32 = 12345, panel_hidden: i32 = 0, panel_folded: i32 = 0
     lang_pick: i32 = 0, lang: dracula.Locale = .En, update: i32 = 0, update_pct: i32 = 0, update_auto: bool = false
     version: str = "", newer: str = ""
     bri_step: i32 = 10, vol_step: i32 = 5
@@ -206,6 +216,7 @@ fn read_displays() -> Vec<Display> needs { Native } {
         all.push(Display {
             id
             name: read_text(DISPLAY, id, 0)
+            model: read_text(DISPLAY, id, D_MODEL)
             w: Native.get(DISPLAY, id, 0)
             h: Native.get(DISPLAY, id, 1)
             hz: Native.get(DISPLAY, id, D_HZ)
@@ -334,6 +345,10 @@ fn read_prefs() -> Prefs needs { Native } {
         tray_wheel: Native.get(PREF, 0u32, P_WHEEL) == 1
         tray_mode: Native.get(PREF, 0u32, P_TRAY_MODE)
         tray_target: Native.get(PREF, 0u32, P_TRAY_TARGET)
+        osd: Native.get(PREF, 0u32, P_OSD) == 1
+        panel_order: Native.get(PREF, 0u32, P_PANEL_ORDER)
+        panel_hidden: Native.get(PREF, 0u32, P_PANEL_HIDDEN)
+        panel_folded: Native.get(PREF, 0u32, P_PANEL_FOLDED)
         mica: Native.get(PREF, 0u32, 4) == 1
         lang_pick: Native.get(PREF, 0u32, P_LANG)
         lang: native_locale(Native.get(PREF, 0u32, P_LANG_NOW))

@@ -16,13 +16,14 @@ const SCN_SCHED: i32 = 11
 const SCN_TIME: i32 = 12
 const SCN_EVENTS: i32 = 13
 const SCN_APP: i32 = 14
+const SCN_RESTORE: i32 = 15
 const SCN_EV_CONNECT: i32 = 1
 const SCN_EV_WAKE: i32 = 2
 const P_CITY: i32 = 24
 const MAX_SCENES: u64 = 8u64
 
 /// `have` and `skip` are made of 1 displays, 2 sound, 4 plugins. `missed` counts what could not be set last time.
-struct Scene { id: u32, name: str, icon: i32 = 6, active: bool = false, busy: bool = false, missed: i32 = 0, have: i32 = 0, skip: i32 = 0, hotkey: i32 = 0, sched: i32 = 0, time_val: i32 = 1320, events: i32 = 0, app: str = "" }
+struct Scene { id: u32, name: str, icon: i32 = 6, active: bool = false, busy: bool = false, missed: i32 = 0, have: i32 = 0, skip: i32 = 0, hotkey: i32 = 0, sched: i32 = 0, time_val: i32 = 1320, events: i32 = 0, app: str = "", restore: bool = false }
 
 fn read_scenes() -> Vec<Scene> needs { Native } {
     let all: Vec<Scene> = []
@@ -43,6 +44,7 @@ fn read_scenes() -> Vec<Scene> needs { Native } {
             time_val: Native.get(SCENE, id, SCN_TIME)
             events: Native.get(SCENE, id, SCN_EVENTS)
             app: read_text(SCENE, id, SCN_APP)
+            restore: Native.get(SCENE, id, SCN_RESTORE) == 1
         })
     }
     all
@@ -62,6 +64,7 @@ fn apply_scene(mut s: State, id: u32, field: i32, value: i32) {
         }
         if field == SCN_TIME { x.time_val = value }
         if field == SCN_EVENTS { x.events = value }
+        if field == SCN_RESTORE { x.restore = value == 1 }
         if field == SCN_STORE { x.active = true; x.missed = 0 }
     }
     if field == SCN_DELETE {
@@ -195,6 +198,11 @@ fn scene_edit(s: State, mut v: ui.View<Msg>, x: Scene) {
         edit_box(mut v, "exe", tr(l, "App filename"), if editing_app { s.app_text.clone() } else { x.app.clone() }, 152.0) { move text => Msg.AppText { id: x.id, text: move text } }
         push(mut v, "save", tr(l, "Save"), .Plain, .Hug, Msg.AppSave { id: x.id })
     }
+    if x.app != "" {
+        line(mut v, "restore", .Refresh, tr(l, "Restore when the app closes"), tr(l, "Switching windows keeps this scene. Choosing another scene cancels the restore.")) { mut v =>
+            toggle(mut v, "on", tr(l, "Restore when the app closes"), x.restore, Msg.Set { kind: SCENE, id: x.id, field: SCN_RESTORE, value: flag(!x.restore) })
+        }
+    }
     rule(mut v, "r_foreground")
     line(mut v, "sched", .Clock, tr(l, "Auto schedule"), tr(l, "Switch to this scene automatically.")) { mut v =>
         segments(mut v, "set", [tr(l, "Off"), tr(l, "Time"), tr(l, "Sunrise"), tr(l, "Sunset")], [0i32, 1i32, 2i32, 3i32], 74.0, x.sched, SCENE, x.id, SCN_SCHED)
@@ -253,24 +261,27 @@ fn scenes_page(s: State, mut v: ui.View<Msg>) {
         }
         if s.refused && s.naming && s.typed_id == x.id { v.col("bad${x.id}", ui.Box { style: enter(s, mut v, .Popup) }) { mut v => say(mut v, "text", tr(l, "Use a name of 1 to 31 characters."), 12.5, F_TEXT, c_bad()) } }
     }
-    if s.scenes.len() >= MAX_SCENES { note(mut v, "full", tr(l, "Eight scenes is the most. Delete one to add another.")); return }
-    section(mut v, "s_new", tr(l, "New scene"))
-    group(mut v, "new") { mut v =>
-        line(mut v, "make", .Star, tr(l, "Keep the current setup"), tr(l, "Displays, sound, and the plugins that are on.")) { mut v =>
-            name_field(s, mut v, 0u32, "", 150.0)
-            push(mut v, "save", tr(l, "Save"), .Main, .Hug, Msg.SceneSave { id: 0u32, icon: 6i32 })
-        }
-        // Common names, one click each, until they are taken.
-        v.row("ideas", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: ROW_PAD + 34.0, top: 0.0, right: ROW_PAD, bottom: 14.0 } }) { mut v =>
-            for n in 0i32..4i32 {
-                let word = tr(l, scene_word(n))
-                let taken = false
-                for x in s.scenes { if x.name == word { taken = true } }
-                if !taken { push(mut v, "idea${n}", word, .Plain, .Hug, Msg.SceneNew { icon: n, name: word.clone() }) }
+    if s.scenes.len() >= MAX_SCENES {
+        note(mut v, "full", tr(l, "Eight scenes is the most. Delete one to add another."))
+    } else {
+        section(mut v, "s_new", tr(l, "New scene"))
+        group(mut v, "new") { mut v =>
+            line(mut v, "make", .Star, tr(l, "Keep the current setup"), tr(l, "Displays, sound, and the plugins that are on.")) { mut v =>
+                name_field(s, mut v, 0u32, "", 150.0)
+                push(mut v, "save", tr(l, "Save"), .Main, .Hug, Msg.SceneSave { id: 0u32, icon: 6i32 })
+            }
+            // Common names, one click each, until they are taken.
+            v.row("ideas", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: ROW_PAD + 34.0, top: 0.0, right: ROW_PAD, bottom: 14.0 } }) { mut v =>
+                for n in 0i32..4i32 {
+                    let word = tr(l, scene_word(n))
+                    let taken = false
+                    for x in s.scenes { if x.name == word { taken = true } }
+                    if !taken { push(mut v, "idea${n}", word, .Plain, .Hug, Msg.SceneNew { icon: n, name: word.clone() }) }
+                }
             }
         }
+        if s.refused && s.naming && s.typed_id == 0u32 { say(mut v, "bad", tr(l, "Use a name of 1 to 31 characters."), 12.5, F_TEXT, c_bad()) }
     }
-    if s.refused && s.naming && s.typed_id == 0u32 { say(mut v, "bad", tr(l, "Use a name of 1 to 31 characters."), 12.5, F_TEXT, c_bad()) }
     section(mut v, "s_sun", tr(l, "Sunrise and sunset"))
     group(mut v, "sun") { mut v =>
         let sun_info = if s.prefs.sunrise >= 0 && s.prefs.sunset >= 0 { dracula.format_text(tr(l, "Sunrise {0} · Sunset {1}"), [fmt_time(s.prefs.sunrise), fmt_time(s.prefs.sunset)]) } else { "" }

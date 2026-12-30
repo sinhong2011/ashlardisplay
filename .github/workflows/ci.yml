@@ -46,6 +46,10 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./.blood/test-brightness.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          clang -std=c23 tools/test-osd.c -o .blood/test-osd.exe -luser32 -lgdi32
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./.blood/test-osd.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           clang -std=c23 tools/test-scenes.c -o .blood/test-scenes.exe -luser32 -lshell32
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./.blood/test-scenes.exe
@@ -73,6 +77,11 @@ jobs:
           clang -std=c23 -DNOMINMAX -DUNICODE -D_UNICODE -DCOBJMACROS -D_CRT_SECURE_NO_WARNINGS tools/test-panel-motion.c @sources -o .blood/test-panel-motion.exe -luser32 -lgdi32 -lshell32 -lole32 -ldxva2 -lws2_32 -ladvapi32 -lgdiplus -ldwmapi -ld2d1 -lruntimeobject -lshlwapi -lversion -lmmdevapi -lavrt -lwinhttp -lbcrypt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./.blood/test-panel-motion.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $sources = (Get-ChildItem native/*.c | Where-Object Name -ne 'tray.c').FullName
+          clang -std=c23 -DNOMINMAX -DUNICODE -D_UNICODE -DCOBJMACROS -D_CRT_SECURE_NO_WARNINGS tools/test-dimming.c @sources -o .blood/test-dimming.exe -luser32 -lgdi32 -lshell32 -lole32 -ldxva2 -lws2_32 -ladvapi32 -lgdiplus -ldwmapi -ld2d1 -lruntimeobject -lshlwapi -lversion -lmmdevapi -lavrt -lwinhttp -lbcrypt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./.blood/test-dimming.exe
       - name: Check the package manifests
         run: |
           ./tools/check-packages.ps1 -Winget

@@ -15,6 +15,7 @@ typedef struct { R x, y; } GpPt;
 #define GP(ret, name, ...) __declspec(dllimport) int __stdcall name(__VA_ARGS__);
 GP(int, GdiplusStartup, ULONG_PTR *, const GpInput *, void *)
 GP(int, GdipCreateFromHDC, HDC, Gp **) GP(int, GdipDeleteGraphics, Gp *) GP(int, GdipSetSmoothingMode, Gp *, int) GP(int, GdipFlush, Gp *, int)
+GP(int, GdipTranslateWorldTransform, Gp *, R, R, int)
 GP(int, GdipCreateSolidFill, DWORD, Gp **) GP(int, GdipDeleteBrush, Gp *) GP(int, GdipCreateLineBrush, const GpPt *, const GpPt *, DWORD, DWORD, int, Gp **)
 GP(int, GdipCreatePath, int, Gp **) GP(int, GdipAddPathArc, Gp *, R, R, R, R, R, R) GP(int, GdipClosePathFigure, Gp *) GP(int, GdipDeletePath, Gp *)
 GP(int, GdipFillPath, Gp *, Gp *, Gp *) GP(int, GdipDrawPath, Gp *, Gp *, Gp *) GP(int, GdipDrawLine, Gp *, Gp *, R, R, R, R)
@@ -105,8 +106,8 @@ HICON icon_tray(int px, int level) {
 HICON icon_app(int px) { gp_init(); return icon(px, 1, 0); }
 
 // ---- panel
-enum { H_SLIDER, H_TOGGLE, H_BUTTON, H_OPEN, H_QUIT, H_MENU, H_MORE, H_BACK, H_CHOICE };
-typedef struct { RECT r; int what, kind, f, v; uint32_t id; } Hit;
+enum { H_SLIDER, H_TOGGLE, H_BUTTON, H_OPEN, H_QUIT, H_MENU, H_MORE, H_BACK, H_CHOICE, H_FOLD };
+typedef struct { RECT r; int what, kind, f, v; uint32_t id; int track_y; } Hit;
 static HWND win; static Hit hits[128]; static int hn, hot = -1, focus = -1, drag = -1, drag_v, keys;
 static Hit held_slider;
 static R K; static int dry, Y; static Gp *G; static ULONGLONG closed_at; static uint32_t open_id; static int tall = 1000; // room on the screen, in points
@@ -170,7 +171,7 @@ static void text_out(HDC dc, const RECT *r) {       // every label at once, over
 
 static void box(R x, R y, R w, R h, R r, DWORD c) { if (!dry) fill(G, x * K, y * K, w * K, h * K, r * K, c); }
 static int hit(int x, int y, int w, int h, Hit a) {
-    if (hn == 64) return -1;
+    if (hn == (int)_countof(hits)) return -1;
     a.r = (RECT){ (int)(x * K), (int)(y * K), (int)((x + w) * K), (int)((y + h) * K) };
     if (!dry && keys && focus == hn) outline(G, a.r.left + 1.0f, a.r.top + 1.0f, a.r.right - a.r.left - 2.0f, a.r.bottom - a.r.top - 2.0f, 8 * K, 2 * K, 0xffffffff);
     hits[hn] = a; return hn++;
@@ -230,9 +231,9 @@ static DWORD blend(DWORD a, DWORD b, float t) {
     DWORD o = 0xff000000u; for (int s = 0; s < 24; s += 8) { float x = (float)(a >> s & 255), y = (float)(b >> s & 255); o |= (DWORD)(x + (y - x) * t + 0.5f) << s; } return o;
 }
 // Cards: the dry pass measures each one, the real pass draws its background first.
-static int card_h[16], card_n, card_y;
+static int card_h[32], card_n, card_y;
 static void card_on(void) {
-    card_y = Y; if (card_n == 16) card_n = 15;
+    card_y = Y; if (card_n >= (int)_countof(card_h)) card_n = (int)_countof(card_h) - 1;
     int h = card_h[card_n]; if (!dry && h > 0) box(PAD, Y, W_PT - 2 * PAD, h, 11, C_CARD);
     Y += 6;
 }
@@ -267,21 +268,28 @@ static void head(const wchar_t *sign, const wchar_t *name, int on, int kind, uin
     }
     Y += 36;
 }
-// `mute` is the field its icon switches, or -1; `muted` says that switch is off.
-static void slider(const wchar_t *sign, int v, int muted, DWORD tint, int kind, uint32_t id, int f, int mute) {
-    if (drag == hn) v = drag_v;
-    v = v < 0 ? 0 : v > 100 ? 100 : v;
+static void slider_track(int y, int v, int muted, DWORD tint, R part) {
     wchar_t num[8]; swprintf_s(num, 8, L"%d%%", v);
-    int x = EDGE + 32, w = ROOM - 32 - 46, y = Y + 6;
+    int x = EDGE + 32, w = ROOM - 32 - 46;
     text(F_SMALL, C_TEXT, W_PT - EDGE - 44, y, 44, 24, 2, num);
-    R part = ease(key_of(kind, id, f), v / 100.0f); if (drag == hn) { part = v / 100.0f; ease_set(key_of(kind, id, f), part); }
     R go = (w - 16) * part;
     box(x, y + 4, w, 16, 8, C_WELL); box(x, y + 4, go + 16, 16, 8, muted ? 0xff747985 : tint);
     for (int i = 0; i <= 10; i++) box(x + 7 + (w - 16) * i / 10.0f, y + 11, 2, 2, 1, i / 10.0f <= part ? 0xffe2e4e8 : 0xff7d828d);
     box(x + go + 2, y + 6, 12, 12, 6, muted ? 0xffc4c7ce : 0xffffffff);
+}
+// `mute` is the field its icon switches, or -1; `muted` says that switch is off.
+static void slider(const wchar_t *sign, int v, int muted, DWORD tint, int kind, uint32_t id, int f, int mute) {
+    int held = drag == hn && held_slider.kind == kind && held_slider.id == id && held_slider.f == f;
+    if (held) v = drag_v;
+    v = v < 0 ? 0 : v > 100 ? 100 : v;
+    int x = EDGE + 32, w = ROOM - 32 - 46, y = Y + 6;
+    R part = v / 100.0f;
+    if (held) ease_set(key_of(kind, id, f), part);
+    else part = ease(key_of(kind, id, f), part);
+    slider_track(y, v, muted, tint, part);
     int sdr = kind == K_DISPLAY && f == D_SDR;
     if (sdr) hint(x, y - 2, w, 28, L"SDR content brightness", NULL);
-    hit(x, y - 2, w, 28, (Hit){ .what = H_SLIDER, .kind = kind, .id = id, .f = f, .v = v });
+    hit(x, y - 2, w, 28, (Hit){ .what = H_SLIDER, .kind = kind, .id = id, .f = f, .v = v, .track_y = y });
     if (mute >= 0) {                                // blue while on, like the switches
         R on = ease(key_of(kind, id, f) ^ 0x5a5a0000u, muted ? 0.0f : 1.0f); DWORD bg = blend(0xff3a3d44, 0xff2c4f94, on);
         box(EDGE - 4, y - 2, 28, 28, 14, blend(bg, 0xffffffff, 0.14f * hover()));
@@ -353,8 +361,8 @@ static void name_of(int kind, uint32_t id, wchar_t *out) {
 }
 // The sound output named after this screen, as Windows does over HDMI; 0 when unsure.
 static uint32_t sound_of(uint32_t display) {
-    wchar_t a[201], b[201]; int same = 0; uint32_t found = 0; name_of(K_DISPLAY, display, a);
-    for (int i = 0, n = display_count(); i < n; i++) { name_of(K_DISPLAY, display_id(i), b); same += !wcscmp(a, b); }
+    wchar_t a[201], b[201]; int same = 0; uint32_t found = 0; display_model(display, a);
+    for (int i = 0, n = display_count(); i < n; i++) { display_model(display_id(i), b); same += !wcscmp(a, b); }
     for (int i = 0, n = audio_count(K_DEVICE); same == 1 && i < n && !found; i++) { uint32_t id = audio_id(K_DEVICE, i); if (id) { name_of(K_DEVICE, id, b); if (!wcscmp(a, b)) found = id; } }
     return found;
 }
@@ -473,16 +481,20 @@ static void choices(void) {
     }
     card_off(); Y += PAD - 8;
 }
-static void layout(void) {
-    wchar_t s[201], t[64], u[32]; hn = card_n = 0; Y = PAD; int left = display_get(0, D_REVERT), live = 0, joined = 0;
-    if (pick.f && (pick.kind == K_SCENE ? scene_count() > 0 : pick.kind == K_DEVICE ? audio_count(K_DEVICE) > 0 : pick.kind == K_APP ? audio_get(K_APP, pick.id, A_OUT) >= 0 : display_get(pick.id, D_ON) == 1)) { choices(); return; }
-    pick.f = 0;
-    if (left > 0) {
-        card_on(); swprintf_s(s, 201, tr(L"Keep this layout? Going back in %d s"), left); head(L"\xE7BA", s, -1, 0, 0, 0, NULL); Y += 2;
-        push(EDGE, (ROOM - 8) / 2, L"Go back", 0, (Hit){ .what = H_BUTTON, .kind = K_DISPLAY, .f = D_KEEP, .v = 0 });
-        push(EDGE + (ROOM + 8) / 2, (ROOM - 8) / 2, L"Keep", 1, (Hit){ .what = H_BUTTON, .kind = K_DISPLAY, .f = D_KEEP, .v = 1 }); Y += 36; card_off();
+// Digits 1..5 correspond to scenes, displays, sound, apps and plugins.
+static int valid_order(int value) {
+    int seen = 0;
+    for (int v = value; v > 0; v /= 10) {
+        int part = v % 10;
+        if (part < 1 || part > 5 || (seen & (1 << part))) return 12345;
+        seen |= 1 << part;
     }
-    scenes_card();
+    return seen == 62 ? value : 12345;
+}
+int panel_order(void) { return valid_order(cfg_int(L"panel_order", 12345)); }
+
+static void displays_section(void) {
+    wchar_t s[201], t[64], u[32]; int live = 0;
     for (int i = 0, n = display_count(); i < n; i++) live += display_get(display_id(i), D_ON) == 1;
     for (int i = 0, n = display_count(); i < n && i < 6; i++) {
         uint32_t id = display_id(i); if (!id) continue;
@@ -493,7 +505,7 @@ static void layout(void) {
         int sdr = display_get(id, D_SDR);
         if (sdr >= 0 && display_get(id, D_HDR) == 1) slider(L"SDR", sdr, 0, C_FILL, K_DISPLAY, id, D_SDR, -1);
         uint32_t snd = sound_of(id); if (snd) { int at = wide(F_BOLD, s), most = display_get(id, D_HDR_OK) == 1 ? ROOM - 124 : ROOM - 32; if (at > most - 20) at = most - 20; bars(EDGE + 32 + at + 8, was + 24, audio_get(K_DEVICE, snd, A_LEVEL)); }
-        int plays = snd && audio_get(K_DEVICE, snd, A_DEFAULT) == 1, quiet = snd && audio_get(K_DEVICE, snd, A_MUTE) == 1; joined |= plays;
+        int plays = snd && audio_get(K_DEVICE, snd, A_DEFAULT) == 1, quiet = snd && audio_get(K_DEVICE, snd, A_MUTE) == 1;
         if (plays) slider(quiet ? L"\xE74F" : L"\xE767", audio_get(K_DEVICE, snd, A_VOL), quiet, C_FILL, K_DEVICE, snd, A_VOL, A_MUTE);
         int open = open_id == id, size = display_get(id, D_RES), y = Y;
         if (open) {
@@ -514,7 +526,10 @@ static void layout(void) {
         text(F_SMALL, C_SOFT, EDGE + 32, y, 220, 30, 0, open ? tr(L"Show less") : t); text(F_MINI, C_SOFT, W_PT - EDGE - 16, y, 16, 30, 2, open ? L"\xE70E" : L"\xE70D");
         hit(PAD + 5, y, W_PT - 2 * PAD - 10, 30, (Hit){ .what = H_MORE, .id = id }); Y = y + 28; card_off();
     }
-    uint32_t mic = 0, out = out_main(); int apps = audio_count(K_APP); if (apps > 12) apps = 12;
+}
+static void sound_section(uint32_t out, int joined, int apps) {
+    wchar_t s[201];
+    uint32_t mic = 0;
     for (int i = 0, n = audio_count(K_MIC); i < n && !mic; i++) if (audio_get(K_MIC, audio_id(K_MIC, i), A_DEFAULT) == 1) mic = audio_id(K_MIC, i);
     if (out || mic || apps) {
         card_on();
@@ -533,6 +548,10 @@ static void layout(void) {
         }
         card_off();
     }
+}
+static void apps_section(int apps) {
+    wchar_t s[201], t[64];
+    uint32_t out = out_main();
     if (apps) {
         // As many as this screen has room for below the other cards.
         int room = (tall - 640) / 36, few = room < 2 ? 2 : room > 3 ? 3 : room, open = open_id == APPS; if (room < 4) room = 4;
@@ -553,11 +572,79 @@ static void layout(void) {
         }
         card_off();
     }
-    for (int i = 0, n = plugin_count(); i < n; i++) if (plugin_get(plugin_id(i), PL_STATE) == PLUG_ON) plugin_card(plugin_id(i));
+}
+
+static int unfolded, panel_scroll, overflow, confirming;
+static void sections(void) {
+    static const wchar_t *names[] = { L"Scenes", L"Displays", L"Sound", L"Apps", L"Plugins" };
+    int order = panel_order(), hidden = cfg_int(L"panel_hidden", 0);
+    int folded = cfg_int(L"panel_folded", 0), closed = folded & ~unfolded;
+    int apps = audio_count(K_APP); if (apps > 12) apps = 12;
+    int plugins = 0;
+    for (int i = 0; i < plugin_count(); i++) plugins |= plugin_get(plugin_id(i), PL_STATE) == PLUG_ON;
+    int available[] = { scene_count(), display_count(), audio_count(K_DEVICE) + audio_count(K_MIC), apps, plugins };
+    for (int place = 10000; place; place /= 10) {
+        int index = order / place % 10 - 1, bit = 1 << index;
+        if (!available[index] || (hidden & bit)) continue;
+        if (folded & bit) {
+            card_on();
+            row(closed & bit ? L"\xE70D" : L"\xE70E", names[index], (Hit){ .what = H_FOLD, .v = bit });
+            card_off();
+            if (closed & bit) continue;
+        }
+        switch (bit) {
+        case 1: scenes_card(); break;
+        case 2: displays_section(); break;
+        case 4: {
+            // Output controls follow the monitor when its card is visible,
+            // independent of section order.
+            uint32_t out = out_main();
+            int joined = 0;
+            if (out && !((hidden | closed) & 2)) {
+                for (int i = 0; i < display_count() && i < 6; i++) {
+                    uint32_t id = display_id(i);
+                    if (display_get(id, D_ON) == 1 && sound_of(id) == out) { joined = 1; break; }
+                }
+            }
+            sound_section(out, joined, apps);
+            break;
+        }
+        case 8: apps_section(apps); break;
+        case 16:
+            for (int i = 0; i < plugin_count(); i++) {
+                uint32_t id = plugin_id(i);
+                if (plugin_get(id, PL_STATE) == PLUG_ON) plugin_card(id);
+            }
+            break;
+        }
+    }
+}
+static void layout(void) {
+    wchar_t s[201]; hn = card_n = 0; Y = PAD; int left = display_get(0, D_REVERT);
+    if (pick.f && (pick.kind == K_SCENE ? scene_count() > 0 : pick.kind == K_DEVICE ? audio_count(K_DEVICE) > 0 : pick.kind == K_APP ? audio_get(K_APP, pick.id, A_OUT) >= 0 : display_get(pick.id, D_ON) == 1)) { choices(); return; }
+    pick.f = 0;
+    if (left && !confirming) panel_scroll = 0;
+    confirming = left > 0;
+    Y -= panel_scroll;
+    if (left > 0) {
+        card_on(); swprintf_s(s, 201, tr(L"Keep this layout? Going back in %d s"), left); head(L"\xE7BA", s, -1, 0, 0, 0, NULL); Y += 2;
+        push(EDGE, (ROOM - 8) / 2, L"Go back", 0, (Hit){ .what = H_BUTTON, .kind = K_DISPLAY, .f = D_KEEP, .v = 0 });
+        push(EDGE + (ROOM + 8) / 2, (ROOM - 8) / 2, L"Keep", 1, (Hit){ .what = H_BUTTON, .kind = K_DISPLAY, .f = D_KEEP, .v = 1 }); Y += 36; card_off();
+    }
+    sections();
     lit(PAD, Y, W_PT - 2 * PAD - 44, 36); text(F_SIGN, C_SOFT, EDGE - 2, Y, 24, 36, 1, L"\xE8A7"); text(F_BODY, C_TEXT, EDGE + 32, Y, 200, 36, 0, tr(L"Open AshlarDisplay"));
     hit(PAD, Y, W_PT - 2 * PAD - 44, 36, (Hit){ .what = H_OPEN });
     lit(W_PT - PAD - 40, Y, 40, 36); text(F_SIGN, C_SOFT, W_PT - PAD - 40, Y, 40, 36, 1, L"\xE7E8"); hint(W_PT - PAD - 40, Y, 40, 36, L"Quit AshlarDisplay", NULL); hit(W_PT - PAD - 40, Y, 40, 36, (Hit){ .what = H_QUIT });
     Y += 36 + PAD - 2;
+    // A tall configuration must still leave every section reachable.
+    int total = Y + panel_scroll, limit = tall > 120 ? tall - 20 : 100;
+    overflow = total > limit ? total - limit : 0;
+    if (panel_scroll > overflow) panel_scroll = overflow;
+    Y = total - overflow;
+    if (overflow) {
+        int height = limit * limit / total;
+        box(W_PT - 6, panel_scroll * (limit - height) / overflow, 3, height, 1, C_SOFT);
+    }
 }
 static void place(HWND h) {                         // keeps the bottom edge still when the height changes
     static int last; RECT r; GetWindowRect(h, &r);
@@ -591,8 +678,49 @@ static void step(HWND h) {                          // one animation frame
     } else if (drag < 0) place(h);
     InvalidateRect(h, NULL, FALSE); UpdateWindow(h); frame_done(h);
 }
+static int current_slider(void) {
+    if (drag < 0 || drag >= hn) return 0;
+    Hit a = hits[drag];
+    return a.what == H_SLIDER && a.kind == held_slider.kind && a.id == held_slider.id && a.f == held_slider.f;
+}
+static int brightness_slider(Hit a) {
+    return a.kind == K_DISPLAY && (a.f == D_LEVEL || a.f == D_SDR);
+}
+static RECT track_rect(Hit a) {
+    RECT r = a.r;
+    r.left -= 1;
+    r.right = (LONG)((W_PT - EDGE) * K) + 1;
+    return r;
+}
+// Use the last layout for a drag. A larger invalidation (including resize,
+// sync, mute state or a timer) always goes through the full painter.
+static int paint_track(HDC dc, RECT dirty) {
+    if (!current_slider() || !brightness_slider(held_slider) || IsRectEmpty(&dirty)) return 0;
+    Hit a = hits[drag];
+    RECT r = track_rect(a);
+    if (!EqualRect(&dirty, &r)) return 0;
+    int w = r.right - r.left, h = r.bottom - r.top;
+    HDC buf = CreateCompatibleDC(dc);
+    HBITMAP bitmap = CreateCompatibleBitmap(dc, w, h);
+    if (!buf || !bitmap) { if (buf) DeleteDC(buf); if (bitmap) DeleteObject(bitmap); return 0; }
+    HGDIOBJ old = SelectObject(buf, bitmap);
+    RECT local = {0, 0, w, h};
+    SetDCBrushColor(buf, RGB(0x2b, 0x2d, 0x32));
+    FillRect(buf, &local, GetStockObject(DC_BRUSH));
+    said_n = 0;
+    GdipCreateFromHDC(buf, &G); GdipSetSmoothingMode(G, 4);
+    GdipTranslateWorldTransform(G, (R)-r.left, (R)-r.top, 0);
+    slider_track(a.track_y, drag_v, a.f == D_LEVEL && drag_v == 0, C_FILL, drag_v / 100.0f);
+    GdipFlush(G, 1); GdipDeleteGraphics(G);
+    OffsetRect(&said[0].r, -r.left, -r.top);
+    text_out(buf, &local);
+    BitBlt(dc, r.left, r.top, w, h, buf, 0, 0, SRCCOPY);
+    SelectObject(buf, old); DeleteObject(bitmap); DeleteDC(buf);
+    return 1;
+}
 static void paint(HWND h) {
     PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); RECT c; GetClientRect(h, &c);
+    if (paint_track(dc, ps.rcPaint)) { EndPaint(h, &ps); return; }
     HDC D = CreateCompatibleDC(dc); HBITMAP b = CreateCompatibleBitmap(dc, c.right, c.bottom); HGDIOBJ o = SelectObject(D, b);
     HBRUSH bg = CreateSolidBrush(RGB(0x1c, 0x1d, 0x20)); FillRect(D, &c, bg); DeleteObject(bg);
     dry = 1; layout(); dry = 0; said_n = 0; *tip = 0; dancing = 0; // measures the cards
@@ -611,10 +739,17 @@ static void apply(Hit a, int v) {
 static void slide(int x) {
     // An HDR change can remove a row mid-drag. Never send its value to the next slider.
     Hit a = held_slider;
-    if (drag >= hn || hits[drag].what != H_SLIDER || hits[drag].kind != a.kind || hits[drag].id != a.id || hits[drag].f != a.f) return;
+    if (!current_slider()) return;
     R w = a.r.right - a.r.left - 16 * K; int v = (int)((x - a.r.left - 8 * K) * 100 / w + 0.5f);
     if (a.kind == K_DISPLAY && a.f == D_LEVEL && v < 1 && !display_allow_zero()) v = 1;
-    v = v < 0 ? 0 : v > 100 ? 100 : v; if (v != drag_v) { drag_v = v; apply(a, v); InvalidateRect(win, NULL, FALSE); }
+    v = v < 0 ? 0 : v > 100 ? 100 : v;
+    if (v == drag_v) return;
+    int local = brightness_slider(a) && (a.f == D_SDR || (!cfg_int(L"sync", 0) && v > 0 && drag_v > 0));
+    drag_v = v;
+    apply(a, v);
+    if (brightness_slider(a)) ease_set(key_of(a.kind, a.id, a.f), v / 100.0f);
+    RECT r = track_rect(hits[drag]);
+    InvalidateRect(win, local ? &r : NULL, FALSE);
 }
 static void hide(void) { if (IsWindowVisible(win)) { closed_at = GetTickCount64(); drag = -1; KillTimer(win, 1); KillTimer(win, 2); KillTimer(win, 3); KillTimer(win, 4); animating = moving = 0; ShowWindow(win, SW_HIDE); release_fonts(); } }
 static void choose(Hit a) {                         // opens the list with the current value in view
@@ -634,6 +769,7 @@ static void act(int i) {
         else if (pick.kind == K_DEVICE) { if ((to = out_at(a.v))) audio_set(K_DEVICE, to, A_DEFAULT, 1); } else display_set(pick.id, pick.f, a.v);
         back(); return;
     }
+    if (a.what == H_FOLD) { unfolded ^= a.v; clear_hover(); step(win); return; }
     if (a.what == H_MORE) { open_id = open_id == a.id ? 0 : a.id; clear_hover(); step(win); return; }
     if (a.what == H_OPEN) { hide(); tray_show_main(); } else if (a.what == H_QUIT) { hide(); tray_quit(); }
     else if (a.what != H_SLIDER) { apply(a, a.v); step(win); }
@@ -663,7 +799,16 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (!pick.f) {
             POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) }; ScreenToClient(h, &pt);
             int i = at(pt.x, pt.y);
-            if (drag >= 0 || i < 0 || hits[i].what != H_SLIDER) return 0;
+            if (drag >= 0) return 0;
+            if (i < 0 || hits[i].what != H_SLIDER) {
+                if (overflow) {
+                    panel_scroll -= GET_WHEEL_DELTA_WPARAM(wp) * 54 / WHEEL_DELTA;
+                    if (panel_scroll < 0) panel_scroll = 0;
+                    if (panel_scroll > overflow) panel_scroll = overflow;
+                    clear_hover(); InvalidateRect(h, NULL, FALSE);
+                }
+                return 0;
+            }
             static int wheel, last_kind, last_field; static uint32_t last_id;
             Hit a = hits[i];
             int audio = (a.kind == K_DEVICE || a.kind == K_MIC || a.kind == K_APP) && a.f == A_VOL;
@@ -686,7 +831,12 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         turn += GET_WHEEL_DELTA_WPARAM(wp); int by = turn / 40; turn -= by * 40; if (by) { scroll(-by); InvalidateRect(h, NULL, FALSE); } return 0;
     }
     case WM_MOUSELEAVE: hot = -1; InvalidateRect(h, NULL, FALSE); return 0;
-    case WM_LBUTTONUP: if (drag >= 0) { drag = -1; ReleaseCapture(); InvalidateRect(h, NULL, FALSE); } else { int i = at(x, y); if (i >= 0) act(i); } return 0;
+    case WM_LBUTTONUP:
+        if (drag >= 0) {
+            if (brightness_slider(held_slider)) slide(x);
+            drag = -1; ReleaseCapture(); InvalidateRect(h, NULL, FALSE);
+        } else { int i = at(x, y); if (i >= 0) act(i); }
+        return 0;
     case WM_CAPTURECHANGED: drag = -1; return 0;
     case WM_SETCURSOR: SetCursor(LoadCursorW(NULL, hot >= 0 ? IDC_HAND : IDC_ARROW)); return TRUE;
     case WM_KEYDOWN: {
@@ -700,6 +850,13 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (wp == VK_DOWN || wp == VK_UP || wp == VK_TAB) {
             int back = wp == VK_UP || (wp == VK_TAB && GetKeyState(VK_SHIFT) < 0);
             focus = hn ? !keys ? (back ? hn - 1 : 0) : (focus + (back ? hn - 1 : 1)) % hn : -1; keys = 1;
+            if (!pick.f && overflow && focus >= 0) {
+                RECT r = hits[focus].r;
+                if (r.top < 0) panel_scroll += (int)(r.top / K) - PAD;
+                else if (r.bottom > (tall - 20) * K) panel_scroll += (int)(r.bottom / K) - (tall - 20) + PAD;
+                if (panel_scroll < 0) panel_scroll = 0;
+                if (panel_scroll > overflow) panel_scroll = overflow;
+            }
         } else if (keys && focus >= 0 && focus < hn) {
             Hit a = hits[focus];
             if (step && a.what == H_SLIDER) { int v = a.v + step; apply(a, v < 0 ? 0 : v > 100 ? 100 : v); }
@@ -729,7 +886,7 @@ void panel_open(HWND owner, UINT uid) {
     p = (POINT){ (a.left + a.right) / 2, (a.top + a.bottom) / 2 };
     MONITORINFO mi = { .cbSize = sizeof mi }; GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mi); RECT k = mi.rcWork;
     SetWindowPos(win, NULL, k.left + 1, k.top + 1, 1, 1, SWP_NOZORDER | SWP_NOACTIVATE); // takes on that monitor's scale
-    int dpi = (int)GetDpiForWindow(win); K = dpi / 96.0f; fonts(); pick.f = 0; clear_hover(); focus = drag = -1; keys = 0; tall = (int)((k.bottom - k.top) / K);
+    int dpi = (int)GetDpiForWindow(win); K = dpi / 96.0f; fonts(); pick.f = 0; panel_scroll = unfolded = 0; clear_hover(); focus = drag = -1; keys = 0; tall = (int)((k.bottom - k.top) / K);
     dry = 1; layout(); dry = 0;
     int w = (int)(W_PT * K), t = (int)(Y * K), gap = (int)(10 * K), x = p.x - w / 2;
     if (x > k.right - w - gap) x = k.right - w - gap; if (x < k.left + gap) x = k.left + gap;

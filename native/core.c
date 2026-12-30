@@ -137,6 +137,10 @@ int32_t ash_get(int32_t kind, uint32_t id, int32_t f) {
         if (f == P_ALLOW_ZERO) return display_allow_zero();
         if (f == P_TRAY_MODE) return tray_mode();
         if (f == P_TRAY_TARGET) return cfg_int(L"tray_target", 0);
+        if (f == P_OSD) return cfg_int(L"osd", 1);
+        if (f == P_PANEL_ORDER) return panel_order();
+        if (f == P_PANEL_HIDDEN) return cfg_int(L"panel_hidden", 0) & 31;
+        if (f == P_PANEL_FOLDED) return cfg_int(L"panel_folded", 0) & 31;
         if (f == P_NUMBER) return cfg_int(L"tray_number", 1);
         if (f == P_WHEEL) return cfg_int(L"tray_wheel", 1);
         if (f == P_UPDATE_AUTO || f == P_UPDATE || f == P_UPDATE_PCT || f == P_NOTES) return update_get(f);
@@ -166,7 +170,7 @@ int32_t ash_notes(uint8_t *out, size_t cap) { return update_notes(out, cap); }
 int32_t ash_picture(uint32_t app, uint8_t *out, size_t cap) { return pic_get(app, out, cap); }
 void ash_set(int32_t kind, uint32_t id, int32_t f, int32_t v) {
     switch (kind) {
-    case K_DISPLAY: display_set(id, f, v); break;
+    case K_DISPLAY: if (f == D_IDENTIFY) tray_identify(); else display_set(id, f, v); break;
     case K_DEVICE: case K_APP: case K_MIC: audio_set(kind, id, f, v); break;
     case K_PLUGIN:
         if (f >= PL_ITEM_AT) plugin_set(id, f - PL_ITEM_AT, v);
@@ -179,6 +183,10 @@ void ash_set(int32_t kind, uint32_t id, int32_t f, int32_t v) {
         else if (f == P_LANG) lang_set(v);
         else if (f == P_SYNC) cfg_set_int(L"sync", v != 0);
         else if (f == P_ALLOW_ZERO) display_set_allow_zero(v);
+        else if (f == P_OSD) cfg_set_int(L"osd", v != 0);
+        else if (f == P_PANEL_ORDER) cfg_set_int(L"panel_order", v);
+        else if (f == P_PANEL_HIDDEN) cfg_set_int(L"panel_hidden", v & 31);
+        else if (f == P_PANEL_FOLDED) cfg_set_int(L"panel_folded", v & 31);
         else if (f == P_TRAY_MODE) tray_select(v, 0);
         else if (f == P_TRAY_TARGET && v > 0) tray_select(1, (uint32_t)v);
         else if (f == P_NUMBER || f == P_WHEEL) { cfg_set_int(f == P_NUMBER ? L"tray_number" : L"tray_wheel", v != 0); tray_prefs_changed(); }
@@ -199,6 +207,7 @@ void ash_set(int32_t kind, uint32_t id, int32_t f, int32_t v) {
 }
 // Writes UTF-8 without a terminator and returns its length.
 int32_t ash_text(int32_t kind, uint32_t id, int32_t f, uint8_t *out, size_t cap) {
+    if (kind == K_DISPLAY && f == D_MODEL) { wchar_t name[80]; display_model(id, name); return ash_utf8(name, out, cap); }
     if (kind == K_DISPLAY) return display_text(id, out, cap);
     if (kind == K_DEVICE || kind == K_APP || kind == K_MIC) return audio_text(kind, id, out, cap);
     if (kind == K_PREF || kind == K_SHOP) { wchar_t w[24]; if (kind == K_SHOP) shop_name(id, w, 24); else update_text(f, w, 24); return ash_utf8(w, out, cap); }

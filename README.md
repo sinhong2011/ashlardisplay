@@ -41,6 +41,8 @@ AshlarDisplay is free and open source under the [MIT license](LICENSE). It puts 
 
 ![Displays page](docs/media/displays.png)
 
+Use **Identify** to show matching numbers and names on each active display for three seconds. **Rename** gives a display a local name. Clear the field and save to use the original model again.
+
 - **Brightness.** The minimum is 1%. Turn on *Allow 0% brightness* in Settings to dim to black and enable the blackout button.
 - **HDR.** The main slider dims the desktop across its full range. *SDR brightness* adjusts Windows' SDR content separately when available. Its 0% is the lowest white level. For monitors that report a hardware brightness control, look under *Picture* for *Monitor (DDC/CI)*.
 - **Modes.** Resolution, refresh rate, scale, rotation, HDR, mirroring, and which screens are on. A risky change goes back by itself after 15 seconds unless you keep it.
@@ -52,6 +54,8 @@ AshlarDisplay is free and open source under the [MIT license](LICENSE). It puts 
 ### Sound
 
 ![Sound page](docs/media/sound.png)
+
+Select **EQ** in the app’s volume row to adjust boost and the five bands. Closing the controls leaves processing on. The Sound page lists all Windows outputs, including HDMI.
 
 - **Each app** has its own volume, mute and output device.
 - **Boost and equaliser** for the apps you choose: up to 300%, five bands and ready-made settings. No driver to install.
@@ -69,9 +73,13 @@ Set everything the way you like it and keep it under a name, such as *Work* or *
 
 Enter a filename such as `vlc.exe` in the scene editor and save. After half a second in the foreground the app triggers its scene once. Each scene takes one unique filename. Clear the field and save to remove the rule. Other apps leave the current settings in place. Only the executable name is matched, locally.
 
+To return to the previous setup, turn on **Restore when the app closes** after saving an app rule. Switching windows keeps the scene. If several temporary scenes overlap, closing the latest app returns to the last one still running. A manual or scheduled scene takes precedence. Leave AshlarDisplay running in the tray for automatic restoration.
+
 ### Tray panel
 
 ![Tray panel](docs/media/tray.png)
+
+In **Settings → Tray panel**, reorder sections with the arrows, hide them, or set them to start collapsed. Click a collapsed heading to expand it for this visit. Scroll outside sliders to reach more controls. **Show on-screen controls** toggles the brief feedback for brightness and volume shortcuts and the tray icon wheel.
 
 Click the tray icon for scenes, brightness, HDR, sound, each app's volume and output, the TV and the lights. Double-click it for the full window.
 Scroll over either brightness slider in the panel to adjust it by one percentage point per notch.

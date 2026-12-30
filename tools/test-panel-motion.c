@@ -8,6 +8,12 @@
 #include <stdio.h>
 
 static int visible = 1, arms, stops, reject;
+static int level, changes, partial, synced;
+static int invalidate(const RECT *r) { partial = r != NULL; return 1; }
+#define InvalidateRect(h,r,clear) invalidate(r)
+#define display_set(id,f,v) (level = (v), ++changes)
+#define display_allow_zero() 0
+#define cfg_int(key,fallback) (!wcscmp(key, L"sync") ? synced : (fallback))
 #define IsWindowVisible(h) visible
 #define SetTimer(h,id,dt,cb) (++arms, !reject)
 #define KillTimer(h,id) (++stops)
@@ -18,7 +24,49 @@ static int visible = 1, arms, stops, reject;
 extern bool ash_tray_text(const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t);
 #define LABEL(s) (const uint8_t *)(s), sizeof(s) - 1
 
+// Compare the strip painter against drawing the same track directly into
+// a full-sized panel, including the text and antialiasing at fractional DPI.
+static int check_strip(float scale, int value) {
+    K = scale;
+    fonts();
+    int y = 67, w = (int)(W_PT * K), h = (int)(110 * K);
+    BITMAPINFO info = {.bmiHeader = {.biSize = sizeof(BITMAPINFOHEADER), .biWidth = w, .biHeight = -h,
+        .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB}};
+    HDC dc = CreateCompatibleDC(NULL);
+    DWORD *pixels;
+    HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, (void **)&pixels, NULL, 0);
+    CHECK(dc && bitmap);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    RECT panel = {0, 0, w, h};
+    SetDCBrushColor(dc, RGB(0x2b, 0x2d, 0x32));
+    FillRect(dc, &panel, GetStockObject(DC_BRUSH));
+    hn = said_n = 0; drag = 0; drag_v = value;
+    held_slider = (Hit){.what = H_SLIDER, .kind = K_DISPLAY, .id = 7, .f = D_LEVEL};
+    Y = y - 6;
+    GdipCreateFromHDC(dc, &G); GdipSetSmoothingMode(G, 4);
+    slider(L"", value, 0, C_FILL, K_DISPLAY, 7, D_LEVEL, -1);
+    GdipDeleteGraphics(G);
+    text_out(dc, &panel); GdiFlush();
+    size_t size = w * h * sizeof(DWORD);
+    DWORD *reference = malloc(size);
+    CHECK(reference);
+    memcpy(reference, pixels, size);
+    RECT strip = track_rect(hits[0]);
+    CHECK(!paint_track(dc, panel));
+    FillRect(dc, &strip, GetStockObject(BLACK_BRUSH));
+    CHECK(paint_track(dc, strip));
+    GdiFlush();
+    for (int i = 0; i < w * h; ++i) CHECK(((pixels[i] ^ reference[i]) & 0xffffff) == 0);
+    free(reference);
+    SelectObject(dc, old); DeleteObject(bitmap); DeleteDC(dc);
+    return 0;
+}
+
 int main(void) {
+    CHECK(valid_order(54321) == 54321 && valid_order(51234) == 51234);
+    CHECK(valid_order(12245) == 12345 && valid_order(-12345) == 12345);
+    CHECK(valid_order(0) == 12345 && valid_order(123456) == 12345);
+    CHECK(valid_order(4132) == 12345 && valid_order(12340) == 12345);
     wchar_t input[32];
     CHECK(ash_tray_text(LABEL("Input %d"), LABEL("輸入 %d"), LABEL("输入 %d")));
     CHECK(ash_tray_text(LABEL("Sound"), LABEL("聲音"), LABEL("声音")));
@@ -78,6 +126,38 @@ int main(void) {
     hot = hn; CHECK(hover() == 1 && !moving);
     hot = -1; CHECK(hover() == 0 && !moving);
     CHECK(ease(1, 0.1f) == 0.1f && !moving);
+    // A rapid drag repaints the track and percentage. A missing or replaced
+    // slider must never receive the previous display's last pointer position.
+    K = 1.5f;
+    hn = 1;
+    drag = 0;
+    held_slider = hits[0] = (Hit){ .r = {81, 90, 414, 132}, .what = H_SLIDER, .kind = K_DISPLAY, .id = 7, .f = D_LEVEL };
+    drag_v = 20;
+    RECT area = track_rect(held_slider);
+    CHECK(area.left == 80 && area.right == 484 && area.top == 90 && area.bottom == 132);
+    slide(248);
+    CHECK(level == 50 && changes == 1 && partial);
+    slide(248);
+    CHECK(changes == 1);
+    slide(-100);
+    CHECK(level == 1 && changes == 2 && partial);
+    synced = 1;
+    slide(500);
+    CHECK(level == 100 && changes == 3 && !partial);
+    hits[0].f = D_SDR;
+    slide(248);
+    CHECK(level == 100 && changes == 3);
+    held_slider = hits[0];
+    slide(93);
+    CHECK(level == 0 && changes == 4 && partial);
+    hn = 0;
+    slide(248);
+    CHECK(changes == 4);
+    printf("ok: brightness drag, sync, stale rows, clamping and partial repaint at 150%% DPI\n");
+    gp_init();
+    CHECK(!check_strip(1, 9) && !check_strip(1.25f, 55) && !check_strip(1.5f, 100) && !check_strip(2, 1));
+    release_fonts();
+    puts("ok: tray strip matches full paint at 100%, 125%, 150% and 200% DPI");
     printf("ok: idle, dry pass, slider frames, hover reversal, menu reset, timers, hidden window, reduced motion\n");
     return 0;
 }
