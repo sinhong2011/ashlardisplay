@@ -270,7 +270,8 @@ fn display_controls(s: State, mut v: ui.View<Msg>, d: Display) {
         }
         if d.hdr && d.sdr >= 0 {
             rule(mut v, "r_sdr")
-            slide_row(mut v, s.live, "sdr", .Hdr, tr(l, "SDR brightness"), "${d.sdr}%", d.sdr, c_fill(), DISPLAY, d.id, D_SDR)
+            let sdr = if s.sdr_id == d.id && s.sdr_preview >= 0 { s.sdr_preview } else { d.sdr }
+            slide_row(mut v, s.live, "sdr", .Hdr, tr(l, "SDR brightness"), "${sdr}%", sdr, c_fill(), DISPLAY, d.id, D_SDR)
         }
         // This display advertises VCP 0x12 even when its HDR preset ignores it.
         let locked_contrast = d.hdr && (model_name(d) == "VG279QM" || model_name(d) == "ASUS VG279QM")

@@ -35,6 +35,7 @@ priv fn adjust(mut s: Levels, move msg: AdjustMsg, move cmds: ui.Cmds<AdjustMsg>
             .Set(x) => s.value = x
             .Wheel(dy) => s.wheel += dy
             .Drag { value, live } => { s.value = value; s.live = live }
+            .Cancel(value) => { s.value = value; s.live = false }
         }
     }
     cmds

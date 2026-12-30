@@ -8,7 +8,8 @@
 #include <stdio.h>
 
 static int visible = 1, arms, stops, reject;
-static int level, changes, partial, synced;
+static int level, changes, partial, synced, last_field;
+static uint32_t last_id;
 static int remaining, app_level, invalidations;
 static const wchar_t *scene_label = L"Work";
 #define display_get(id,f) ((f) == D_REVERT ? remaining : 0)
@@ -26,7 +27,9 @@ static int invalidate(const RECT *r) { ++invalidations; partial = r != NULL; ret
 #define InvalidateRect(h,r,clear) invalidate(r)
 #define UpdateWindow(h) abort()
 #define SetWindowPos(...) abort()
-#define display_set(id,f,v) (level = (v), ++changes)
+#define display_set(id,f,v) (last_id = (id), last_field = (f), level = (v), ++changes)
+#define SetCapture(h) ((void)0)
+#define ReleaseCapture() ((void)0)
 #define display_allow_zero() 0
 #define cfg_int(key,fallback) (!wcscmp(key, L"sync") ? synced : (fallback))
 #define IsWindowVisible(h) visible
@@ -74,7 +77,7 @@ static int check_label_fonts(float scale) {
 
 // Compare the strip painter against drawing the same track directly into
 // a full-sized panel, including the text and antialiasing at fractional DPI.
-static int check_strip(float scale, int value) {
+static int check_strip(float scale, int value, int field) {
     K = scale;
     fonts();
     int y = 67, w = (int)(W_PT * K), h = (int)(110 * K);
@@ -89,10 +92,10 @@ static int check_strip(float scale, int value) {
     SetDCBrushColor(dc, RGB(0x2b, 0x2d, 0x32));
     FillRect(dc, &panel, GetStockObject(DC_BRUSH));
     hn = said_n = 0; drag = 0; drag_v = value;
-    held_slider = (Hit){.what = H_SLIDER, .kind = K_DISPLAY, .id = 7, .f = D_LEVEL};
+    held_slider = (Hit){.what = H_SLIDER, .kind = K_DISPLAY, .id = 7, .f = field};
     Y = y - 6;
     GdipCreateFromHDC(dc, &G); GdipSetSmoothingMode(G, 4);
-    slider(L"", value, 0, C_FILL, K_DISPLAY, 7, D_LEVEL, -1);
+    slider(field == D_SDR ? L"SDR" : L"", value, 0, C_FILL, K_DISPLAY, 7, field, -1);
     GdipDeleteGraphics(G);
     text_out(dc, &panel); GdiFlush();
     size_t size = w * h * sizeof(DWORD);
@@ -223,15 +226,51 @@ int main(void) {
     hits[0].f = D_SDR;
     slide(248);
     CHECK(level == 100 && changes == 3);
-    held_slider = hits[0];
-    slide(93);
-    CHECK(level == 0 && changes == 4 && partial);
-    hn = 0;
-    slide(248);
-    CHECK(changes == 4);
     printf("ok: brightness drag, sync, stale rows, clamping and partial repaint at 150%% DPI\n");
+    // Count requests at the tray boundary. A queue that merges rapid writes
+    // must not mask the cost of sending intermediate SDR values to Windows.
+    drag = -1;
+    hits[0].v = 20;
+    changes = 0;
+    proc(NULL, WM_LBUTTONDOWN, 0, MAKELPARAM(248, 100));
+    CHECK(drag == 0 && drag_v == 50 && partial && changes == 0);
+    for (int i = 0; i < 1000; ++i) {
+        proc(NULL, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(i % 2 ? 93 : 402, 100));
+        CHECK(drag_v == (i % 2 ? 0 : 100) && partial && changes == 0);
+    }
+    // Release can land beyond the last mouse move.
+    proc(NULL, WM_LBUTTONUP, 0, MAKELPARAM(248, 100));
+    CHECK(drag == -1 && changes == 1 && level == 50 && last_id == 7 && last_field == D_SDR);
+    hits[0].v = 50;
+    proc(NULL, WM_LBUTTONDOWN, 0, MAKELPARAM(93, 100));
+    CHECK(drag_v == 0 && changes == 1);
+    proc(NULL, WM_LBUTTONUP, 0, MAKELPARAM(93, 100));
+    CHECK(level == 0 && changes == 2);
+    // Returning to the initial position, changing displays or losing capture
+    // must discard the preview. A fresh drag still works after cancellation.
+    hits[0].v = 0;
+    proc(NULL, WM_LBUTTONDOWN, 0, MAKELPARAM(248, 100));
+    proc(NULL, WM_LBUTTONUP, 0, MAKELPARAM(93, 100));
+    CHECK(changes == 2);
+    proc(NULL, WM_LBUTTONDOWN, 0, MAKELPARAM(248, 100));
+    hits[0].id = 8;
+    proc(NULL, WM_LBUTTONUP, 0, MAKELPARAM(248, 100));
+    CHECK(changes == 2);
+    proc(NULL, WM_LBUTTONDOWN, 0, MAKELPARAM(248, 100));
+    int before = invalidations;
+    proc(NULL, WM_CAPTURECHANGED, 0, 0);
+    CHECK(drag == -1 && changes == 2 && invalidations > before);
+    proc(NULL, WM_LBUTTONDOWN, 0, MAKELPARAM(248, 100));
+    proc(NULL, WM_LBUTTONUP, 0, MAKELPARAM(500, 100));
+    CHECK(changes == 3 && level == 100 && last_id == 8);
+    proc(NULL, WM_LBUTTONDOWN, 0, MAKELPARAM(248, 100));
+    hn = 0;
+    proc(NULL, WM_LBUTTONUP, 0, MAKELPARAM(248, 100));
+    CHECK(changes == 3);
+    puts("ok: 1000 SDR drag moves, no intermediate writes, one final value, cancellation and stale rows");
     gp_init();
-    CHECK(!check_strip(1, 9) && !check_strip(1.25f, 55) && !check_strip(1.5f, 100) && !check_strip(2, 1));
+    CHECK(!check_strip(1, 9, D_LEVEL) && !check_strip(1.25f, 55, D_LEVEL) && !check_strip(1.5f, 100, D_LEVEL) && !check_strip(2, 1, D_LEVEL));
+    CHECK(!check_strip(1, 0, D_SDR) && !check_strip(1.25f, 55, D_SDR) && !check_strip(1.5f, 100, D_SDR) && !check_strip(2, 1, D_SDR));
     release_fonts();
     puts("ok: tray strip matches full paint at 100%, 125%, 150% and 200% DPI");
     printf("ok: idle, dry pass, slider frames, hover reversal, menu reset, timers, hidden window, reduced motion\n");
