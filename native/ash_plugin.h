@@ -3,7 +3,9 @@
 // their own and, for the flagged ones, in the tray panel. A plugin runs with the app's full rights.
 #pragma once
 #include <stdint.h>
-#include <wchar.h>
+// Only wchar_t is needed here. Pulling in the UCRT wide I/O header also
+// brings inline assembly into every source and prevents Blood object reuse.
+#include <stddef.h>
 
 #define ASH_PLUGIN_ABI 1u
 

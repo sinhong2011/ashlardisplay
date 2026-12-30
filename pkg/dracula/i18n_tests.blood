@@ -1,0 +1,37 @@
+namespace dracula
+
+test "i18n resolves script, region and common system locale spellings" {
+    for tag in ["", "en-US", "C.UTF-8", "fr-CA", "zhang", "ja-Hant"] {
+        assert locale(tag) == .En
+    }
+    for tag in ["zh-TW", " zh_hK.UTF-8 ", "zh-MO", "zh-Hant-CN", "yue", "zh-CHT"] {
+        assert locale(tag) == .ZhHant
+    }
+    for tag in ["zh", "zh-CN", "zh_SG@calendar=chinese", "ZH-HANS-HK", "zh-CHS", "yue-Hans"] {
+        assert locale(tag) == .ZhHans
+    }
+    assert locale("zh-u-ca-hant") == .ZhHans
+    assert locale("zh-TW-x-hans") == .ZhHant
+    assert locale_tag(.En) == "en"
+    assert locale_tag(.ZhHant) == "zh-Hant"
+    assert locale_tag(.ZhHans) == "zh-Hans"
+}
+
+test "i18n selects labels independently and falls back to English per label" {
+    assert tr(.ZhHant, "Settings", "設定", "设置") == "設定"
+    assert tr(.ZhHans, "Settings", "設定", "设置") == "设置"
+    assert tr(.En, "Settings", "設定", "设置") == "Settings"
+    assert tr(.ZhHant, "Open", "", "打开") == "Open"
+    assert tr(.ZhHans, "Open", "開啟", "") == "Open"
+}
+
+test "i18n formatting supports reordered, repeated and literal fields" {
+    let label = tr(locale("zh-HK"), "{0} of {1}", "共 {1} 項，第 {0} 項", "")
+    assert format_text(label, ["2", "9"]) == "共 9 項，第 2 項"
+    assert format_text("{{{1}}} {0} / {0}", ["{1}", "🗂️"]) == "{🗂️} {1} / {1}"
+    assert format_text("中文{{0}}：{0}{1}", ["甲", "乙"]) == "中文{0}：甲乙"
+    assert format_text("{}", []) == "{}"
+    assert format_text("a{0}b", [""]) == "ab"
+    assert format_text("{99} {name} {0} {1", ["✓"]) == "{99} {name} ✓ {1"
+    assert format_text("{18446744073709551616}", []) == "{18446744073709551616}"
+}

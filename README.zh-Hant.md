@@ -124,7 +124,7 @@ Start-Process .\AshlarDisplay.exe -ArgumentList "--tray" -WindowStyle Hidden
 
 ![程式的英文、繁體中文與簡體中文介面](docs/media/languages.png)
 
-English、繁體中文和简体中文。除非你在設定中另選語言，程式會跟隨 Windows。對應的更新內容在 [CHANGELOG.md](CHANGELOG.md)、[docs/changelog/zh-Hant.md](docs/changelog/zh-Hant.md) 和 [docs/changelog/zh-Hans.md](docs/changelog/zh-Hans.md)。
+在「設定 → 一般 → 語言」可選 English、繁體中文、简体中文或「跟隨 Windows」。程式會記住選擇，視窗、系統匣面板和通知會立即套用。對應的更新內容在 [CHANGELOG.md](CHANGELOG.md)、[docs/changelog/zh-Hant.md](docs/changelog/zh-Hant.md) 和 [docs/changelog/zh-Hans.md](docs/changelog/zh-Hans.md)。
 
 ## 安裝
 
@@ -181,13 +181,13 @@ Scoop 更新程式時會保留已安裝的外掛。winget 升級後，若外掛�
 
 ## 自行建置
 
-你需要 [Blood](https://blood-lang.org/) 0.0.22、Clang，以及含 Windows SDK 的 Visual Studio C++ 工具。請使用 Developer prompt，或在使用者環境變數 `INCLUDE` 與 `LIB` 設定它們的路徑。ARM64 建置還需要 Visual Studio 的 ARM64 C++ 工具。
+你需要 [Blood](https://blood-lang.org/) 0.0.26、Clang，以及含 Windows SDK 的 Visual Studio C++ 工具。請使用 Developer prompt，或在使用者環境變數 `INCLUDE` 與 `LIB` 設定它們的路徑。ARM64 建置還需要 Visual Studio 的 ARM64 C++ 工具。
 
 ```powershell
 git clone https://github.com/sinhong2011/ashlardisplay.git
 cd ashlardisplay
 blood pkg fetch
-blood test
+blood test --engine native
 blood build ashlardisplay.main -o ashlardisplay.exe
 plugins\lgtv\build.cmd
 plugins\ram\build.cmd
@@ -233,7 +233,7 @@ plugins\ram\build.cmd
 
 ### 翻譯
 
-文字在 `lang.blood`（視窗）、`native/lang.c`（系統匣）、`plugins/lgtv/tv_text.h` 和 `plugins/ram/ram_text.h`。中文使用微軟正黑體 UI 或微軟雅黑 UI，字母與數字使用 Segoe UI（`native/font.c`）。若更改發行說明或本頁內容，請一併更新 [CHANGELOG.md](CHANGELOG.md)、`docs/changelog/` 裡的兩個檔案、[README.md](README.md)、[README.zh-Hant.md](README.zh-Hant.md) 和 [README.zh-Hans.md](README.zh-Hans.md)。
+視窗和系統匣共用 `lang.blood` 中的 Dracula 譯文。`native/lang.c` 在常駐程序保留副本，關閉視窗後仍能顯示翻譯。外掛的文字在 `plugins/lgtv/tv_text.h` 和 `plugins/ram/ram_text.h`。中文使用微軟正黑體 UI 或微軟雅黑 UI，字母與數字使用 Segoe UI（`native/font.c`）。若更改發行說明或本頁內容，請一併更新 [CHANGELOG.md](CHANGELOG.md)、`docs/changelog/` 裡的兩個檔案、[README.md](README.md)、[README.zh-Hant.md](README.zh-Hant.md) 和 [README.zh-Hans.md](README.zh-Hans.md)。
 
 ## 參與開發
 

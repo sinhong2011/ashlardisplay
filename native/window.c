@@ -181,18 +181,23 @@ static int changed(int page) {
 int32_t ash_changes(uint32_t page) {
     static ULONGLONG next, reconcile;
     static uint32_t last_page;
+    static BOOL last_motion = TRUE;
     ULONGLONG now = GetTickCount64();
     if (page == last_page && now < next) return 0;
     next = now + 500;
     if (WaitForSingleObject(owner, 0) != WAIT_TIMEOUT) ExitProcess(2);
     if (!main_visible()) return 0;
     int changed = call(UI_CHANGED, (int)page, 0, 0, 0, 0);
+    BOOL motion = TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &motion, 0);
+    changed |= motion != last_motion;
+    last_motion = motion;
     last_page = page;
     // Always read the first snapshot in a new child, even when the resident
     // retained the same fingerprint. Reconcile untracked labels periodically.
     if (!changed && now < reconcile) return 0;
     reconcile = now + 60000;
-    return 1;
+    return motion ? 1 : -1;
 }
 
 static int serve(Exchange *x, DWORD child, int *hidden) {

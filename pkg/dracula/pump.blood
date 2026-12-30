@@ -1,0 +1,146 @@
+namespace dracula
+
+/// A shortcut candidate or a wheel observation after Blood routed one host event.
+/// Wheel values use the native content direction in points, as in Bloodwarden.
+@derive(Copy, Eq)
+pub enum PumpEvent {
+    None
+    Shortcut { pub code: i32, pub mods: u32 }
+    Scroll { pub dx: f32, pub dy: f32 }
+}
+
+/// Some native hosts arbitrate shortcuts after the scene has seen the key.
+/// Neither policy forwards keys during IME composition.
+@derive(Copy, Eq)
+pub enum ShortcutPolicy { Unhandled, IncludeHandled }
+
+/// Per-window scratch space for apps that need their own desktop loop.
+pub struct Pump {
+    priv events: buf<ui.engine.HostEvent>
+    priv composing: bool = false
+    priv hidden: bool = false
+    priv shortcuts: ShortcutPolicy = .Unhandled
+    pub event: PumpEvent = .None
+}
+
+priv fn blank_host_event() -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0 }
+}
+
+/// By default Blood handles up to 32 events per poll. Ordered mode reads one
+/// event at a time so a shortcut cannot overtake a paste or an IME commit.
+pub fn Pump.new(ordered: bool = false) -> Pump {
+    let count = if ordered { 1u64 } else { 32u64 }
+    Pump { events: std.buf.filled<ui.engine.HostEvent>(count, blank_host_event()) }
+}
+
+/// Drain one input at a time so the app can synchronize selection, then
+/// inspect pump.event before the next key, scroll, paste or commit.
+pub fn Pump.ordered(shortcuts: ShortcutPolicy = .Unhandled) -> Pump {
+    let pump = Pump.new(true)
+    pump.shortcuts = shortcuts
+    pump
+}
+
+/// Desired visibility and maximum time before the next app-owned check.
+/// Set raise for a tray Show request even when the window is already visible.
+@derive(Copy)
+pub struct Turn {
+    pub hidden: bool = false
+    pub raise: bool = false
+    pub idle_ms: u64 = 500
+}
+
+/// One pass through a retained desktop window. A transition to hidden first
+/// mounts the app's hidden view, then releases unused scene storage once.
+/// Use present and poll separately for custom work between drawing and submit.
+@inline
+pub fn Pump.turn<A, Msg: std.Clone + std.Storable>(
+    mut pump: Pump, mut win: ui.Window, mut scene: ui.Scene<Msg>, mut app: A,
+    draw: |A, mut ui.View<Msg>| -> () from { draw },
+    on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { scene, on },
+    options: Turn = Turn {},
+) -> bool needs { ui.WindowHost } {
+    let hiding = options.hidden && !pump.hidden
+    if options.hidden != pump.hidden || (options.raise && !options.hidden) {
+        win.set_visible(!options.hidden)
+        scene.invalidate()
+    }
+    let kind = scene.step_host_with(app, mut win, draw)
+    if hiding { scene.trim() }
+    let _ = pump.present(mut win, mut scene, kind, options.hidden)
+    pump.poll(mut win, mut scene, mut app, draw, on, options.idle_ms)
+}
+
+/// Call after the final step_host_with, including any focus/scroll restoration.
+/// The caller manages visibility and invalidates the scene when showing it.
+/// Returns true when a submit was attempted, including the last animation frame.
+pub fn Pump.present<Msg>(
+    mut pump: Pump, mut win: ui.Window, mut scene: ui.Scene<Msg>,
+    kind: ui.engine.FrameKind, hidden: bool = false,
+) -> bool needs { ui.WindowHost } {
+    pump.hidden = hidden
+    if hidden { return false }
+    let moving = scene.wants_frame_now()
+    if kind is .Idle && !win.has_pending_submit() && !win.needs_active_disarm(moving) { return false }
+    let _ = win.present(mut scene, kind, moving)
+    true
+}
+
+priv fn pump_wait(moving: bool, idle_ms: u64, deadline: Option<u64>, now_ns: u64) -> u64 {
+    let limit = if moving && idle_ms > 16u64 { 16u64 } else { idle_ms }
+    if deadline is .Some(due) { return ui.Wakeup.wait_ms(.At { deadline_ns: due }, now_ns, limit) }
+    limit
+}
+
+priv fn pump_event(mut composing: bool, ev: ui.engine.HostEvent, handled: bool) -> PumpEvent {
+    if ev.kind == ui.engine.EV_PREEDIT { composing = ev.mods != 0u32 }
+    if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_BLUR { composing = false }
+    if ev.kind == ui.engine.EV_KEY && ev.a > 0 && !composing && !handled {
+        return .Shortcut { code: ev.a, mods: ev.mods }
+    }
+    if ev.kind == ui.engine.EV_SCROLL {
+        return .Scroll { dx: ev.a.to_f32() / 16.0, dy: ev.b.to_f32() / 16.0 }
+    }
+    .None
+}
+
+/// Classify a single event after routing. Also usable when replaying events
+/// from a custom host. Standard polling invokes this automatically.
+pub fn Pump.observe(mut pump: Pump, ev: ui.engine.HostEvent, handled: bool) -> PumpEvent {
+    pump_event(mut pump.composing, ev, handled && pump.shortcuts is .Unhandled)
+}
+
+/// Poll after present. idle_ms bounds the delay before the next native state
+/// check. Hidden windows still run Cmds.after timers without a display link.
+/// Inspect pump.event only after a successful ordered poll.
+@inline
+pub fn Pump.poll<A, Msg: std.Clone + std.Storable>(
+    mut pump: Pump, mut win: ui.Window, mut scene: ui.Scene<Msg>, mut app: A,
+    draw: |A, mut ui.View<Msg>| -> () from { draw },
+    on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { scene, on },
+    idle_ms: u64 = 500u64,
+) -> bool needs { ui.WindowHost } {
+    pump.event = .None
+    let now = ui.WindowHost.now_ns()
+    if scene.now_ns == 0 { scene.rebase_clock(now) }
+    let wait = pump_wait(!pump.hidden && scene.wants_frame_now(), idle_ms, scene.next_deadline_ns(), now)
+    let count = std.buf.len(pump.events)
+    pump.events[0] = blank_host_event()
+    let keep = {
+        let into = std.buf.slice_mut<ui.engine.HostEvent>(mut pump.events, 0u64, count)
+        win.poll_inputs_with(wait, mut into, mut scene, mut app, ui.OutlineText {}, draw, on)
+    }
+    if !keep { return false }
+    let ev = pump.events[0]
+    if count == 1 { pump.event = pump.observe(ev, scene.key_handled) }
+    // Host input advances the scene clock. When the poll timed out instead,
+    // deliver due timers ourselves, without racing queued edits.
+    if ev.kind == 0u32 && scene.next_deadline_ns() is .Some(due) {
+        let after = ui.WindowHost.now_ns()
+        if after >= due && after >= scene.now_ns {
+            scene.input_with(mut app, .Tick { now_ns: after }, draw, on)
+        }
+    }
+    !scene.quit
+}

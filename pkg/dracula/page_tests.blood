@@ -1,0 +1,21 @@
+namespace dracula
+
+test "a removed final row cannot leave the page out of range" {
+    let last = Page.at(7, 6, 6)
+    assert last.start == 6 && last.end == 7 && last.number == 2 && last.count == 2
+    assert last.previous == .Some(0) && last.next is .None
+    let first = Page.at(6, 6, last.start)
+    assert first.start == 0 && first.end == 6 && first.count == 1
+    assert first.previous is .None && first.next is .None
+    let middle = Page.at(15, 6, 11)
+    assert middle.previous == .Some(0) && middle.next == .Some(12)
+}
+
+test "empty and extreme page inputs have bounded ranges" {
+    let empty = Page.at(0, 0, 1)
+    assert empty.start == 0 && empty.end == 0 && empty.count == 0 && empty.number == 0
+    let max = 18446744073709551615u64
+    let page = Page.at(max, 0, max)
+    assert page.end == max && page.number == max && page.next is .None
+    assert Page.at(max, max, max).count == 1
+}

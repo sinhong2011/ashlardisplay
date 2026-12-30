@@ -197,8 +197,13 @@ test "a screen with sound draws its volume" {
     let w = ui.Scene.open<Msg>(512, 980.0, 760.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-    s.page = .Sound
+    let body = ui.key("window").child("root").child("p_displays").child("body")
+    let volume = body.child("d7").child("light").index(2u64).child("vol").child("bar")
+    assert w.rect_of(volume) != .None
+    let sound = ui.key("window").child("root").child("side").child("sound").child("action")
+    assert dracula.testing.click(mut w, mut s, sound, draw, on_test)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert s.page == .Sound && w.rect_of(volume) == .None
 }
 
 test "synced brightness moves every display that is on" {
@@ -281,8 +286,11 @@ test "the main display is adjusted until another is picked" {
 
 fn on_test(mut s: State, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match move m {
-        .Go { page } => s.page = page
-        .GoPlugin { id } => { s.page = .Plugin; s.plugin = id }
+        .Go { page } => navigate(mut s, page)
+        .GoPlugin { id } => { navigate(mut s, .Plugin); s.plugin = id }
+        .SceneEdit { id } => editing(mut s, id)
+        .SceneText { id, text } => naming(mut s, id, move text)
+        .Type { id, item, text } => typing(mut s, id, item, move text)
         .Set { kind, id, field, value } => apply(mut s, kind, id, field, value)
         .Open { id, field } => opening(mut s, id, field)
         .Drag { kind, id, field, value, live } => { s.live = live; apply(mut s, kind, id, field, value) }
@@ -330,7 +338,7 @@ test "volume wheel isolates partial detents, respects mute and clamps at the end
     assert volume_wheel(mut s, APP, 3u32, -120) == -1
 }
 
-test "restoring the display page and hovering a sidebar button settle without animation" {
+test "restore is immediate and the sidebar stops animating after hover" {
     let s = sample()
     let w = ui.Scene.open<Msg>(512, 980.0, 760.0)
     let sh = ui.FakeShell {}
@@ -343,6 +351,9 @@ test "restoring the display page and hovering a sidebar button settle without an
     w.input_with(mut s, .Move { x: r.x + 10.0, y: r.y + 10.0 }, draw, on_test)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     assert w.hovered() == button
+    assert w.wants_frame_now()
+    w.input_with(mut s, .Tick { now_ns: 1000000000u64 }, draw, on_test)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     assert !w.wants_frame()
     w.input_with(mut s, .Move { x: r.x + 20.0, y: r.y + 10.0 }, draw, on_test)
     assert w.step_with(s, mut sh, ui.OutlineText {}, draw) is .Idle
@@ -480,7 +491,7 @@ test "boost and equaliser are off until chosen, and presets set every band" {
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     assert w.rect_of(row.child("top")) != .None
-    assert w.rect_of(row.child("boost")) == .None
+    assert w.rect_of(row.child("bands").child("boost")) == .None
     w.input_with(mut s, .Activate { id: row.child("top").child("fx").child("action") }, draw, on_test)
     assert s.apps[0].fx
     apply(mut s, APP, 3u32, A_PRESET, 1)
@@ -489,8 +500,8 @@ test "boost and equaliser are off until chosen, and presets set every band" {
     let on = ui.Scene.open<Msg>(1024, 980.0, 1200.0)
     let _ = on.step_with(s, mut sh, ui.OutlineText {}, draw)
     assert on.rect_of(row.child("top")) != .None
-    assert on.rect_of(row.child("presets")) != .None
-    assert on.rect_of(row.child("boost")) != .None
+    assert on.rect_of(row.child("bands").child("presets")) != .None
+    assert on.rect_of(row.child("bands").child("boost")) != .None
     assert decibels(100) == "+12 dB" && decibels(50) == "0 dB" && decibels(0) == "-12 dB"
 }
 
@@ -507,8 +518,71 @@ test "text follows the chosen language, and names stay as they are" {
     assert s.prefs.lang_pick == 2 && tr(s.prefs.lang, "Displays") == "顯示器"
     apply(mut s, PREF, 0u32, P_LANG, 3)
     assert tr(s.prefs.lang, "Displays") == "显示器"
-    assert tr(2, "LG TV SSCR2") == "LG TV SSCR2"
-    assert fill(fill(tr(1, "{} at {} Hz"), "A"), "60") == "A，60 Hz"
+    assert tr(.ZhHans, "LG TV SSCR2") == "LG TV SSCR2"
+    assert dracula.format_text(tr(.ZhHant, "{0} at {1} Hz"), ["A", "60"]) == "A，60 Hz"
+}
+
+test "language selection keeps scene names, drafts and formatting values literal" {
+    let s = sample()
+    s.scenes = [Scene { id: 7u32, name: "Sound" }]
+    s.typed = "東京 {0}"
+    for (choice, tag, word, input) in [(3i32, "zh-CN", "设置", "输入 38"), (2i32, "zh-HK", "設定", "輸入 38"), (1i32, "en-US", "Settings", "Input 38")] {
+        apply(mut s, PREF, 0u32, P_LANG, choice)
+        assert s.prefs.lang == dracula.locale(tag)
+        assert tr(s.prefs.lang, "Settings") == word
+        assert input_name(38, s.prefs.lang) == input
+        assert s.scenes[0].name == "Sound" && s.typed == "東京 {0}"
+    }
+    assert native_locale(-1) == .En
+    assert dracula.format_text(tr(.ZhHant, "{0} at {1} Hz"), ["{1}", "60"]) == "{1}，60 Hz"
+}
+
+test "activate the real language picker and render the five built-in pages" {
+    for choice in [2i32,3i32,1i32] {
+        let s = sample()
+        s.page = .Settings
+        s.prefs.lang = native_locale(choice % 3)
+        let field = ui.key("window").child("root").child("p_settings").child("body").child("prefs").child("lang").child("set")
+        let w = ui.Scene.open<Msg>(2048, 980.0, 1400.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, .Activate { id: field.child("trigger").child("action") }, draw, on_test)
+        assert s.open == P_LANG
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let item = field.child("drop").child("sheet").child("menu").child("items").index(choice.to_u64()).child("item")
+        assert w.rect_of(item) != .None
+        w.input_with(mut s, .Activate { id: item }, draw, on_test)
+        assert s.prefs.lang_pick == choice && s.prefs.lang == native_locale(choice - 1)
+        for page in [Page.Displays, Page.Sound, Page.Scenes, Page.Settings, Page.News] {
+            navigate(mut s, page)
+            w.invalidate()
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        }
+    }
+}
+
+test "tray captions and notification templates share the window catalogue" {
+    for key in tray_keys() {
+        assert tray_caption(.En, key) == key
+        for lang in [dracula.Locale.ZhHant, dracula.Locale.ZhHans] {
+            let label = tray_caption(lang, key)
+            assert label != "" && label != key && !label.contains("\u{200b}")
+            assert label.contains("%d") == key.contains("%d")
+            assert label.contains("%s") == key.contains("%s")
+        }
+    }
+    assert tray_caption(.ZhHant, "Open AshlarDisplay") == "開啟 AshlarDisplay"
+    assert tray_caption(.ZhHans, "Quit AshlarDisplay") == "退出 AshlarDisplay"
+    assert tray_caption(.ZhHans, "Unmute %s") == "取消 %s 静音"
+}
+
+@target(os: "windows")
+test "native tray accepts all translated captions and rejects unsafe format changes" {
+    provide { Native } {
+        assert install_tray_labels()
+        assert !Native.tray_text(std.bytes.of_str("Input %d"), std.bytes.of_str("輸入 %s"), std.bytes.of_str("输入 %d"))
+        assert !Native.tray_text(std.bytes.of_str("Empty"), [], std.bytes.of_str("空"))
+    }
 }
 
 test "an app shows its own icon, and a sign when it has none" {
@@ -606,11 +680,11 @@ test "the What's new page offers the update and goes back" {
 
 test "a scene says what it sets, and leaves out what is turned off" {
     let x = Scene { id: 1u32, name: "Movie", have: 7 }
-    assert scene_parts(0, x) == "Displays, Sound, Plugins"
+    assert scene_parts(.En, x) == "Displays, Sound, Plugins"
     x.skip = 2
-    assert scene_parts(0, x) == "Displays, Plugins"
+    assert scene_parts(.En, x) == "Displays, Plugins"
     x.skip = 7
-    assert scene_parts(0, x) == "Changes nothing"
+    assert scene_parts(.En, x) == "Changes nothing"
 }
 
 test "using a scene marks only that one as busy, and deleting removes it" {
@@ -732,9 +806,9 @@ test "custom shortcuts and step sizes update and render in Settings" {
     assert !s.prefs.tray_number && s.prefs.tray_wheel
     apply(mut s, PREF, 0u32, P_WHEEL, 0)
     assert !s.prefs.tray_wheel
-    assert w.rect_of(prefs.child("bstep")) != .None
-    assert w.rect_of(prefs.child("vstep")) != .None
-    assert w.rect_of(prefs.child("hk_vol_up")) != .None
+    assert w.rect_of(prefs.child("shortcuts").child("bstep")) != .None
+    assert w.rect_of(prefs.child("shortcuts").child("vstep")) != .None
+    assert w.rect_of(prefs.child("shortcuts").child("hk_vol_up")) != .None
 }
 
 test "scene auto-scheduling and shortcut appear in summary and editor" {
@@ -747,7 +821,7 @@ test "scene auto-scheduling and shortcut appear in summary and editor" {
     apply(mut s, SCENE, 1u32, SCN_EVENTS, SCN_EV_CONNECT + SCN_EV_WAKE)
     apply(mut s, SCENE, 1u32, SCN_HOTKEY, 3 * 65536 + 49)
     assert fmt_time(365) == "06:05"
-    assert scene_parts(0, s.scenes[0]) == "Displays · Sunset (-30 min) · On display connect · On wake · Ctrl+Alt+1"
+    assert scene_parts(.En, s.scenes[0]) == "Displays · Sunset (-30 min) · On display connect · On wake · Ctrl+Alt+1"
     apply(mut s, PREF, 0u32, P_CITY, 1)
     assert s.prefs.lat == 3568 && s.prefs.lon == 13969
     let w = ui.Scene.open<Msg>(1024, 980.0, 1400.0)
@@ -760,5 +834,5 @@ test "scene auto-scheduling and shortcut appear in summary and editor" {
     assert w.rect_of(more.child("ev_wake")) != .None
     assert w.rect_of(more.child("foreground")) != .None
     s.scenes[0].app = "vlc.exe"
-    assert scene_parts(0, s.scenes[0]).contains("vlc.exe")
+    assert scene_parts(.En, s.scenes[0]).contains("vlc.exe")
 }

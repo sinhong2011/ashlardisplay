@@ -1,4 +1,4 @@
-// AshlarDisplay's windowed renderer for Blood UI 0.0.22. The local build
+// AshlarDisplay's windowed renderer for Blood UI 0.0.26. The local build
 // includes this in shell_win.c only. Blood still owns the HWND, input, DPI,
 // accessibility, frame ordering, DirectWrite shaping and glyph atlas.
 //
@@ -39,7 +39,7 @@ typedef struct {
 } AshSurface;
 
 static AshSurface *ash_surface;
-static bool ash_compact(UiGpu *g) {
+static bool ash_compact(const UiGpu *g) {
     return g && g == (UiGpu *)ash_surface;
 }
 static void ash_drop_dib(AshSurface *s) {
@@ -140,16 +140,29 @@ static void ash_release(UiGpu *g, uint32_t id) {
     }
 }
 
+// On baseline x64 Clang lowers a direct half-to-float cast to __extendhfsf2,
+// which the MSVC runtime does not provide. Use Blood's binary16 decoder there.
+#if defined(__F16C__) || defined(__aarch64__)
+#define ASH_HALF(v, i) ((float)(v)[i])
+#else
+static inline float ash_half(const void *v, int i) {
+    uint16_t bits;
+    memcpy(&bits, (const uint8_t *)v + i * sizeof bits, sizeof bits);
+    return ui_f16_bits_to_f32(bits);
+}
+#define ASH_HALF(v, i) ash_half(&(v), i)
+#endif
+
 // Convert Blood's linear premultiplied colors once per primitive.
 static uint32_t ash_channel(float x) {
     x = fminf(1, fmaxf(0, x));
     return (uint32_t)(255 * (x <= .0031308f ? 12.92f * x : 1.055f * powf(x, 1 / 2.4f) - .055f) + .5f);
 }
 static uint32_t ash_ink(blood_f16x4 col) {
-    float a = col[3];
+    float a = ASH_HALF(col, 3);
     if (!(a > 0)) return 0;
-    return (uint32_t)(a * 255 + .5f) << 24 | ash_channel(col[0] / a) << 16 | ash_channel(col[1] / a) << 8 |
-           ash_channel(col[2] / a);
+    return (uint32_t)(a * 255 + .5f) << 24 | ash_channel(ASH_HALF(col, 0) / a) << 16 |
+           ash_channel(ASH_HALF(col, 1) / a) << 8 | ash_channel(ASH_HALF(col, 2) / a);
 }
 static inline uint32_t ash_over(uint32_t dst, uint32_t color, unsigned alpha) {
     if (alpha >= 255) return color | 0xff000000u;
@@ -175,7 +188,7 @@ static bool ash_clip(RECT *area, blood_f32x4 v, uint32_t flags, const ClipRect *
     return v[2] > 0 && v[3] > 0 && IntersectRect(area, area, &box);
 }
 static float ash_pad(const QuadInst *q, float scale) {
-    return q->shadow[3] > 0 ? 1 + (3 * (float)q->shadow[0] + fabsf(q->shadow[1])) * scale : 1;
+    return ASH_HALF(q->shadow, 3) > 0 ? 1 + (3 * ASH_HALF(q->shadow, 0) + fabsf(ASH_HALF(q->shadow, 1))) * scale : 1;
 }
 static void ash_span(uint32_t *p, int n, uint32_t ink) {
     unsigned a = ink >> 24;
@@ -198,13 +211,13 @@ static void ash_quad(AshSurface *s, RECT dirty, const QuadInst *q, uint32_t nc) 
     if (!IntersectRect(&box, &box, &dirty) || !ash_clip(&box, q->clip, q->flags, s->clips, nc, scale)) return;
     float w = q->rect[2] * scale * .5f, h = q->rect[3] * scale * .5f;
     if (!(w > 0 && h > 0)) return;
-    float cx = q->rect[0] * scale + w, cy = q->rect[1] * scale + h, bw = q->border[0] * scale;
-    float blur = q->shadow[0] * scale, dy = q->shadow[1] * scale, alpha = q->shadow[3] * 255;
+    float cx = q->rect[0] * scale + w, cy = q->rect[1] * scale + h, bw = ASH_HALF(q->border, 0) * scale;
+    float blur = ASH_HALF(q->shadow, 0) * scale, dy = ASH_HALF(q->shadow, 1) * scale, alpha = ASH_HALF(q->shadow, 3) * 255;
     uint32_t fill = ash_ink(q->fill), edge = ash_ink(q->second_ink);
     if (!fill && !edge && !alpha) return;
     float r[4], max_r = 0;
     for (int i = 0; i < 4; i++) {
-        r[i] = fminf(fminf(w, h), q->radii[i] * scale);
+        r[i] = fminf(fminf(w, h), ASH_HALF(q->radii, i) * scale);
         max_r = fmaxf(max_r, r[i]);
     }
     int x0 = (int)ceilf(cx - w + fmaxf(max_r, bw) + 1), x1 = (int)floorf(cx + w - fmaxf(max_r, bw) - 1);
@@ -248,30 +261,47 @@ static void ash_image(AshSurface *s, RECT dirty, const ImageInst *im, uint32_t n
     if (!src.rgba || !IntersectRect(&box, &r, &dirty) || !ash_clip(&box, im->clip, im->flags, s->clips, nc, s->scale))
         return;
     // App artwork always uses the full RGBA icon with a white tint.
+    float opacity = ASH_HALF(im->tint, 3);
     for (int y = box.top; y < box.bottom; y++) {
         int sy = (int)((y - r.top + .5f) * src.h / (r.bottom - r.top));
         for (int x = box.left; x < box.right; x++) {
             int sx = (int)((x - r.left + .5f) * src.w / (r.right - r.left));
             const uint8_t *b = src.rgba + 4 * (sy * src.w + sx);
             uint32_t *p = s->pixels + (size_t)(y - s->top) * s->width + x;
-            *p = ash_over(*p, b[0] << 16 | b[1] << 8 | b[2], (unsigned)(b[3] * (float)im->tint[3] + .5f));
+            *p = ash_over(*p, b[0] << 16 | b[1] << 8 | b[2], (unsigned)(b[3] * opacity + .5f));
         }
     }
 }
+// Sample only this glyph. During a transition its screen bounds can extend
+// beyond its unscaled atlas cell, whose neighbours belong to unrelated text.
+static inline float ash_sample(const uint8_t *cell, int w, int h, int x, int y) {
+    return (unsigned)x < (unsigned)w && (unsigned)y < (unsigned)h ? cell[y * UI_ATLAS_DIM + x] : 0;
+}
+static inline unsigned ash_coverage(const uint8_t *cell, int w, int h, float x, float y) {
+    int i = (int)floorf(x), j = (int)floorf(y);
+    float u = x - i, v = y - j;
+    float a = ash_sample(cell, w, h, i, j) * (1 - u) + ash_sample(cell, w, h, i + 1, j) * u;
+    float b = ash_sample(cell, w, h, i, j + 1) * (1 - u) + ash_sample(cell, w, h, i + 1, j + 1) * u;
+    return (unsigned)(a * (1 - v) + b * v + .5f);
+}
 static void ash_glyphs(AshSurface *s, RECT dirty, uint32_t start, uint32_t n) {
     const uint8_t *atlas = ui_text_atlas(s->text);
+    if (!atlas) return;
     uint32_t ink = 0;
     uint64_t prev = 0;
     for (uint32_t i = start; i < start + n; i++) {
         GlyphInst *g = &s->glyphs[i];
-        int x = (int)roundf(g->pos[0]), y = (int)roundf(g->pos[1]);
-        int w = (int)g->size[0], h = (int)g->size[1];
-        RECT box = {x, y, x + w, y + h};
+        float x = g->pos[0], y = g->pos[1], w = ASH_HALF(g->size, 0), h = ASH_HALF(g->size, 1);
+        if (!(w > 0 && h > 0)) continue;
+        RECT box = ash_rect((blood_f32x4){x, y, w, h}, 1, 0);
         if (!IntersectRect(&box, &box, &dirty)) continue;
         uint32_t slot = g->clip_ix & 65535u;
         if (slot >= s->total_clips || !ash_clip(&box, s->clips[slot].rect, 0, NULL, 0, s->scale)) continue;
-        int u = (int)(g->uv_pos[0] * UI_ATLAS_DIM), v = (int)(g->uv_pos[1] * UI_ATLAS_DIM);
-        if (u < 0 || v < 0 || u + w > UI_ATLAS_DIM || v + h > UI_ATLAS_DIM) continue;
+        int u = (int)(ASH_HALF(g->uv_pos, 0) * UI_ATLAS_DIM), v = (int)(ASH_HALF(g->uv_pos, 1) * UI_ATLAS_DIM);
+        int cols = (int)(ASH_HALF(g->uv_size, 0) * UI_ATLAS_DIM), rows = (int)(ASH_HALF(g->uv_size, 1) * UI_ATLAS_DIM);
+        if (u < 0 || v < 0 || cols <= 0 || rows <= 0 || u + cols > UI_ATLAS_DIM || v + rows > UI_ATLAS_DIM) continue;
+        const uint8_t *cell = atlas + v * UI_ATLAS_DIM + u;
+        bool aligned = w == cols && h == rows && x == floorf(x) && y == floorf(y);
         uint64_t packed;
         memcpy(&packed, &g->color, sizeof packed);
         if (packed != prev) {
@@ -280,14 +310,16 @@ static void ash_glyphs(AshSurface *s, RECT dirty, uint32_t start, uint32_t n) {
         }
         for (int j = box.top; j < box.bottom; j++) {
             uint32_t *p = s->pixels + (size_t)(j - s->top) * s->width;
-            const uint8_t *row = atlas + (v + j - y) * UI_ATLAS_DIM + u;
+            const uint8_t *row = aligned ? cell + (j - (int)y) * UI_ATLAS_DIM : NULL;
+            float sy = (j + .5f - y) * (rows / h) - .5f;
             for (int k = box.left; k < box.right; k++) {
-                unsigned a = row[k - x];
+                unsigned a = aligned ? row[k - (int)x] : ash_coverage(cell, cols, rows, (k + .5f - x) * (cols / w) - .5f, sy);
                 if (a) p[k] = ash_over(p[k], ink, (a * (ink >> 24) + 127) / 255);
             }
         }
     }
 }
+#undef ASH_HALF
 typedef struct {
     const void *data;
     size_t size;
@@ -461,6 +493,13 @@ static uint64_t ash_render(UiGpu *g, const QuadInst *q, uint32_t nq, const TriIn
 #define ui_gpu_frame_latency_handle(g) (ash_compact(g) ? NULL : ui_gpu_frame_latency_handle(g))
 #define ui_gpu_note_frame_latency_ready(g) (ash_compact(g) ? (void)0 : ui_gpu_note_frame_latency_ready(g))
 #define ui_gpu_set_icon_run_prefix(g, n) (ash_compact(g) ? (void)0 : ui_gpu_set_icon_run_prefix(g, n))
+#define ui_gpu_set_theme(g, t) (ash_compact(g) ? (void)0 : ui_gpu_set_theme(g, t))
+// Only a real D3D12 instance owns a swapchain, shader worker and locks.
+#define ui_gpu_swapchain(g) (ash_compact(g) ? NULL : ui_gpu_swapchain(g))
+#define ui_gpu_swapchain_gen(g) (ash_compact(g) ? 0uLL : ui_gpu_swapchain_gen(g))
+#define ui_gpu_set_shader_ready_cb(g, ...) (ash_compact(g) ? (void)0 : ui_gpu_set_shader_ready_cb(g, __VA_ARGS__))
+#define ui_gpu_reload_shaders_async(g, ...) (ash_compact(g) ? false : ui_gpu_reload_shaders_async(g, __VA_ARGS__))
+#define ui_gpu_shader_reload_status(g, ...) (ash_compact(g) ? 0uLL : ui_gpu_shader_reload_status(g, __VA_ARGS__))
 #define ui_gpu_debug_error_count(g) (ash_compact(g) ? 0 : ui_gpu_debug_error_count(g))
 #define ui_gpu_pending_fence(g, t) (ash_compact(g) ? 0 : ui_gpu_pending_fence(g, t))
 #define ui_gpu_save_png(g, path) (ash_compact(g) ? false : ui_gpu_save_png(g, path))

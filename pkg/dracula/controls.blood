@@ -1,0 +1,122 @@
+namespace dracula
+
+/// A determinate progress meter. Zero or negative totals draw an empty track.
+pub fn progress_ring<Msg>(
+    mut v: ui.View<Msg>, key: str, size: ui.Size, track: ui.Color, ink: ui.Color,
+    value: f32, total: f32 = 1.0, width: f32 = 3.0,
+) {
+    let limit = if total > 0.0 { total } else { 1.0f32 }
+    let current = if total > 0.0 { std.f32.clamp(value, 0.0, total) } else { 0.0f32 }
+    let mid = ui.canvas.Pt.new(size.w * 0.5, size.h * 0.5)
+    let r = std.f32.max(1.0, std.f32.min(mid.x, mid.y) - width)
+    v.canvas_static(key, size) { mut c =>
+        let start = -1.5707963f32
+        let sweep = 6.2831853f32
+        c.arc(mid, r, start, start + sweep, ui.canvas.StrokeStyle { ink: track, width })
+        if current > 0.0 {
+            c.arc(mid, r, start, start + sweep * (current / limit),
+                ui.canvas.StrokeStyle { ink, width, caps: ui.CAP_ROUND })
+        }
+    }
+    v.describe_range(current, 0.0, limit)
+}
+
+@derive(Copy)
+pub struct ToggleSpec {
+    pub on: ui.Color
+    pub off: ui.Color
+    pub thumb: ui.Color = ui.Color.from_rgb(0xffffff, 1.0)
+    pub size: ui.Size = ui.Size { w: 38.0, h: 22.0 }
+    /// The hit area can be taller than the track.
+    pub hit_height: f32 = 26.0
+    pub disabled: bool = false
+}
+
+/// For a switch whose title is drawn separately. The sole focus target and
+/// accessible name live on key.child("action"). The track is decorative.
+pub fn toggle<Msg>(
+    mut v: ui.View<Msg>, key: str, label: str, checked: bool, move action: Msg,
+    spec: ToggleSpec,
+) {
+    let h = std.f32.max(7.0, spec.size.h)
+    let w = std.f32.max(h, spec.size.w)
+    let thumb = h - 6.0
+    let owner = v.scope_id().child(key).child("action")
+    let track = v.style(transition(ui.Style {
+        bg: .Some(if checked { spec.on } else { spec.off }), corners: .Capsule, focus_for: owner
+    }, .Control))
+    let knob = v.style(transition(ui.Style {
+        bg: .Some(spec.thumb), corners: .Circle
+        shadow_blur: 2.0, shadow_alpha: 0.20, shadow_dy: 1.0
+    }, .Control))
+    let hit = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+    v.stack(key, ui.Box.fixed(w, std.f32.max(h, spec.hit_height))) { mut v =>
+        v.button_box("action", "", .Fill, .Fill, hit, move action)
+        v.describe_label(label)
+        v.describe_switch(checked)
+        if spec.disabled { v.describe(ui.DISABLED, "") }
+        v.row("rail", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            v.row("track", ui.Box {
+                w: .Fixed(w), h: .Fixed(h), style: track, pad: ui.Insets.all(3.0)
+                justify: if checked { .End } else { .Start }
+            }) { mut v =>
+                v.rect("thumb", ui.Box { w: .Fixed(thumb), h: .Fixed(thumb), style: knob })
+            }
+        }
+    }
+    if spec.disabled { v.describe(ui.DISABLED, "") }
+}
+
+@derive(Copy)
+pub enum Backdrop<Msg> { Passive, Dismiss(Msg), Dialog }
+
+/// Negative coordinates center the panel independently on each axis.
+@derive(Copy)
+pub struct PanelSpec {
+    pub x: f32 = -1.0
+    pub y: f32 = -1.0
+    pub scrollable: bool = false
+    pub scrim: ui.Color = ui.Color.from_rgb(0x080c16, 0.38)
+    pub shadow: f32 = 16.0
+}
+
+/// Draw inside a stack. Dismiss sends a message on outside clicks, Dialog
+/// blocks them. Disable covered sibling scopes separately for keyboard focus.
+/// The mounted panel ID is layer.child("position").child(key).
+@inline
+pub fn floating_panel<Msg>(
+    mut v: ui.View<Msg>, layer: str, key: str, box: ui.Box, spec: PanelSpec,
+    move backdrop: Backdrop<Msg>, body: |mut ui.View<Msg>| -> (),
+) {
+    let blocks = !(backdrop is .Passive)
+    let modal = backdrop is .Dialog
+    let shell = v.style(transition(ui.Style {
+        overlay: true, blocks_input: blocks, bg: if modal { .Some(spec.scrim) } else { .None }
+    }, .Popup, blocks))
+    v.stack(layer, ui.Box { h: .Fill, style: shell }) { mut v =>
+        if backdrop is .Dismiss(msg) {
+            v.rect("outside", ui.Box { h: .Fill })
+            v.on_click(move msg)
+            v.decorative()
+        }
+        let base = v.lookup_style(box.style)
+        let style = v.style(ui.Style {
+            overlay: true, blocks_input: blocks
+            shadow_blur: if blocks { spec.shadow } else { 0.0 }
+            shadow_dy: 4.0, shadow_alpha: 0.19
+            ..base
+        })
+        let panel = ui.Box { style, ..box }
+        v.col("position", ui.Box {
+            h: .Fill, pad: ui.Insets { left: std.f32.max(0.0, spec.x), top: std.f32.max(0.0, spec.y) }
+            align: if spec.x < 0.0 { .Center } else { .Start }
+            justify: if spec.y < 0.0 { .Center } else { .Start }
+        }) { mut v =>
+            let group = if spec.scrollable { v.open_scroll(key, panel) } else { v.open_col(key, panel) }
+            if modal { v.describe_dialog() }
+            body(mut v)
+            v.end(move group)
+        }
+    }
+}

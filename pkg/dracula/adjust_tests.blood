@@ -1,0 +1,114 @@
+namespace dracula
+
+@derive(Copy)
+priv struct Levels {
+    value: i32 = 50
+    live: bool = false
+    wheel: f32 = 0.0
+    mode: i32 = 5
+    rtl: bool = false
+}
+
+@derive(Copy)
+priv enum AdjustMsg { Slide(PercentChange), Mode(i32) }
+
+priv fn levels(s: Levels, mut v: ui.View<AdjustMsg>) {
+    let st = v.style(ui.Style { direction: if s.rtl { .RightToLeft } else { .LeftToRight } })
+    let p = palette(true)
+    v.col("settings", ui.Box { style: st, h: .Fill }) { mut v =>
+        for k in ["level", "volume"] {
+            let spec = PercentSpec { width: 218.0, track: p.line, fill: p.accent, wheel: k == "volume", ticks: .Some(p.muted) }
+            percent_slider(mut v, k, k, s.value, s.live, spec) { e => .Slide(e) }
+        }
+        let spec = SegmentSpec { cell: 64.0, track: p.line, text: p.ink }
+        segmented(mut v, "step", ["5%", "10%", "20%"], [5i32, 10i32, 20i32], s.mode, spec) { value => .Mode(value) }
+        segmented(mut v, "missing", ["5%"], [5i32, 10i32], s.mode, spec) { value => .Mode(value) }
+        let style = hover_style(mut v, "reset", ui.Style { bg: .Some(p.line), hover_bg: .Some(p.accent) })
+        v.button_box("reset", "Reset", .Fill, .Fixed(32.0), style, .Mode(5))
+    }
+}
+
+priv fn adjust(mut s: Levels, move msg: AdjustMsg, move cmds: ui.Cmds<AdjustMsg>) -> ui.Cmds<AdjustMsg> {
+    match msg {
+        .Mode(x) => s.mode = x
+        .Slide(change) => match change {
+            .Set(x) => s.value = x
+            .Wheel(dy) => s.wheel += dy
+            .Drag { value, live } => { s.value = value; s.live = live }
+        }
+    }
+    cmds
+}
+
+priv fn sample_levels(mut w: ui.Scene<AdjustMsg>, mut s: Levels, ms: u64) {
+    let sh = ui.FakeShell {}
+    w.input_with(mut s, .Tick { now_ns: ms * 1000000 }, levels, adjust)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, levels)
+}
+
+test "percent keys clamp and only a wheel-enabled track consumes wheel input" {
+    let s = Levels {}
+    let w = ui.Scene.open<AdjustMsg>(128, 218.0, 160.0)
+    sample_levels(mut w, mut s, 1)
+    let id = ui.key("settings").child("level").child("action")
+    assert w.a11y.speak(id).contains("level") && w.a11y.speak(id).contains("50")
+    w.input_with(mut s, .Focus { id }, levels, adjust)
+    w.input_with(mut s, .Key { key: .PageDown }, levels, adjust)
+    assert s.value == 40
+    w.input_with(mut s, .Key { key: .End }, levels, adjust)
+    w.input_with(mut s, .Key { key: .Right }, levels, adjust)
+    assert s.value == 100
+    w.input_with(mut s, .Key { key: .Home }, levels, adjust)
+    w.input_with(mut s, .Key { key: .Down }, levels, adjust)
+    assert s.value == 0
+    w.input_with(mut s, .Wheel { x: 70.0, y: 15.0, dy: 24.0 }, levels, adjust)
+    assert s.wheel == 0.0
+    w.input_with(mut s, .Wheel { x: 70.0, y: 45.0, dy: -12.5 }, levels, adjust)
+    assert s.wheel == -12.5
+}
+
+test "drag follows the pointer, clamps, releases and cancels in both directions" {
+    let knob = ui.key("settings").child("level").child("visual").child("knob_row").child("knob")
+    for rtl in [false, true] {
+        let s = Levels { rtl }
+        let w = ui.Scene.open<AdjustMsg>(128, 218.0, 160.0)
+        sample_levels(mut w, mut s, 1)
+        w.input_with(mut s, .Down { x: 59.0, y: 15.0 }, levels, adjust)
+        sample_levels(mut w, mut s, 5)
+        assert s.live && s.value == (if rtl { 75 } else { 25 })
+        let r = w.rect_of(knob) ?? ui.Rect.zero()
+        assert r.x == 52.0
+        w.input_with(mut s, .Move { x: 300.0, y: 15.0 }, levels, adjust)
+        w.input_with(mut s, .Up { x: 300.0, y: 15.0 }, levels, adjust)
+        assert !s.live && s.value == (if rtl { 0 } else { 100 })
+        w.input_with(mut s, .Down { x: 109.0, y: 15.0 }, levels, adjust)
+        w.input_with(mut s, .Cancel, levels, adjust)
+        assert !s.live && s.value == 50
+    }
+}
+
+test "segmented choices and hover ease to idle or snap on request" {
+    let key = ui.key("settings").child("step")
+    let thumb = key.child("thumb_row").child("thumb")
+    for pref in [ui.MotionPref.Full, ui.MotionPref.Instant] {
+        let s = Levels {}
+        let w = ui.Scene.open<AdjustMsg>(128, 218.0, 160.0)
+        w.prefer(pref)
+        sample_levels(mut w, mut s, 1)
+        assert w.rect_of(ui.key("settings").child("missing")) is .None
+        assert w.rect_of(thumb) is .Some(start) && start.x == 3.0
+        w.input_with(mut s, .Activate { id: key.child("set").child("c20") }, levels, adjust)
+        sample_levels(mut w, mut s, 10)
+        assert s.mode == 20
+        sample_levels(mut w, mut s, 60)
+        if pref is .Full { assert w.rect_of(thumb) is .Some(mid) && mid.x > 3.0 && mid.x < 131.0 }
+        else { assert w.rect_of(thumb) is .Some(done) && done.x == 131.0 }
+        sample_levels(mut w, mut s, 1000)
+        assert w.rect_of(thumb) is .Some(end) && end.x == 131.0 && !w.wants_frame_now()
+        w.input_with(mut s, .Move { x: 9.0, y: 105.0 }, levels, adjust)
+        sample_levels(mut w, mut s, 1010)
+        assert w.wants_frame_now() == (pref is .Full)
+        sample_levels(mut w, mut s, 2000)
+        assert !w.wants_frame_now()
+    }
+}

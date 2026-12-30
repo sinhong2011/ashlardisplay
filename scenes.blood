@@ -87,11 +87,11 @@ fn fmt_time(mins: i32) -> str {
     "${h}:${mn}"
 }
 /// Formats a sunrise/sunset offset in minutes.
-fn fmt_offset(l: i32, mins: i32) -> str {
+fn fmt_offset(l: dracula.Locale, mins: i32) -> str {
     if mins == 0 { return tr(l, "Exact time") }
-    if mins > 0 { fill(tr(l, "+{} min"), "${mins}") } else { fill(tr(l, "{} min"), "${mins}") }
+    if mins > 0 { fill(tr(l, "+{0} min"), "${mins}") } else { fill(tr(l, "{0} min"), "${mins}") }
 }
-fn city_names(l: i32) -> Vec<str> {
+fn city_names(l: dracula.Locale) -> Vec<str> {
     [tr(l, "Taipei"), tr(l, "Tokyo"), tr(l, "Hong Kong"), tr(l, "Shanghai"), tr(l, "Beijing"), tr(l, "Singapore"), tr(l, "Seoul"), tr(l, "Sydney"), tr(l, "London"), tr(l, "New York"), tr(l, "San Francisco")]
 }
 fn city_coords(ix: i32) -> (i32, i32) {
@@ -121,7 +121,7 @@ fn city_index(lat: i32, lon: i32) -> i32 {
 }
 
 /// What a scene sets, plus its active triggers and shortcut.
-fn scene_parts(l: i32, x: Scene) -> str {
+fn scene_parts(l: dracula.Locale, x: Scene) -> str {
     let out = ""
     for (bit, name) in [(1i32, "Displays"), (2i32, "Sound"), (4i32, "Plugins")] {
         if !has(x.have, bit) || has(x.skip, bit) { continue }
@@ -148,8 +148,8 @@ fn icon_choice(mut v: ui.View<Msg>, key: str, label: str, what: Ico, on: bool, m
     v.stack(key, ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 } }) { mut v =>
         let owner = v.scope_id().child("action")
         press(mut v, label, 9.0, ui.Color.clear(), move msg)
-        let t = ease(mut v, "on", on, ui.motion.SNAP)
-        let hot = ease(mut v, "hot", v.is_hovered(owner), ui.motion.SWIFT)
+        let t = ease(mut v, "on", on, motion.SNAP)
+        let hot = ease(mut v, "hot", v.is_hovered(owner), motion.SWIFT)
         let look = v.style(ui.Style { radius: 9.0, bg: .Some(mix(mix(c_well(), c_accent(), t), white(1.0), 0.12 * hot)), focus_for: owner })
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: look }) { mut v =>
             v.decorative()
@@ -159,8 +159,7 @@ fn icon_choice(mut v: ui.View<Msg>, key: str, label: str, what: Ico, on: bool, m
 }
 fn name_field(s: State, mut v: ui.View<Msg>, id: u32, now: str, w: f32) {
     let mine = s.naming && s.typed_id == id
-    let st = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(14.0, F_TEXT), radius: 8.0, bg: .Some(c_well()), color: .Some(c_text()) })
-    v.field("name", tr(s.prefs.lang, "Scene name"), if mine { s.typed.clone() } else { now.clone() }, ui.FieldSpec { w: .Fixed { pt: w }, style: st }) { move text => Msg.SceneText { id, text: move text } }
+    edit_box(mut v, "name", tr(s.prefs.lang, "Scene name"), if mine { s.typed.clone() } else { now.clone() }, w) { move text => Msg.SceneText { id, text: move text } }
 }
 
 fn scene_edit(s: State, mut v: ui.View<Msg>, x: Scene) {
@@ -193,8 +192,7 @@ fn scene_edit(s: State, mut v: ui.View<Msg>, x: Scene) {
     let editing_app = s.app_edit == x.id
     let about_app = if editing_app && s.app_error { "Use a unique .exe name without a path." } else { "Enter an app like vlc.exe. Clear and save to unlink." }
     line(mut v, "foreground", .Apps, tr(l, "When this app gains focus"), tr(l, about_app)) { mut v =>
-        let style = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(14.0, F_TEXT), radius: 8.0, bg: .Some(c_well()), color: .Some(c_text()) })
-        v.field("exe", tr(l, "App filename"), if editing_app { s.app_text.clone() } else { x.app.clone() }, ui.FieldSpec { w: .Fixed { pt: 152.0 }, style }) { move text => Msg.AppText { id: x.id, text: move text } }
+        edit_box(mut v, "exe", tr(l, "App filename"), if editing_app { s.app_text.clone() } else { x.app.clone() }, 152.0) { move text => Msg.AppText { id: x.id, text: move text } }
         push(mut v, "save", tr(l, "Save"), .Plain, .Hug, Msg.AppSave { id: x.id })
     }
     rule(mut v, "r_foreground")
@@ -213,7 +211,7 @@ fn scene_edit(s: State, mut v: ui.View<Msg>, x: Scene) {
         let o_names: Vec<str> = []
         for o in offs { o_names.push(fmt_offset(l, o)) }
         let base = if x.sched == 2 { s.prefs.sunrise } else { s.prefs.sunset }
-        let about = if base >= 0 { fill(tr(l, "Today: {}"), fmt_time(base)) } else { "" }
+        let about = if base >= 0 { fill(tr(l, "Today: {0}"), fmt_time(base)) } else { "" }
         line(mut v, "offset", .Sun, tr(l, "Offset"), about) { mut v =>
             picker(mut v, "pick", tr(l, "Offset"), fmt_offset(l, x.time_val), 150.0, o_names, [], offs, x.time_val, s.open == SCN_TIME && s.open_id == x.id, SCENE, x.id, SCN_TIME)
         }
@@ -238,14 +236,7 @@ fn scenes_page(s: State, mut v: ui.View<Msg>) {
     let l = s.prefs.lang
     heading(mut v, tr(l, "Scenes"))
     note(mut v, "what", tr(l, "Set everything the way you like it, keep it as a scene, and bring it back with one click here or in the tray."))
-    if s.revert > 0 {
-        group(mut v, "confirm") { mut v =>
-            line(mut v, "line", .Refresh, tr(l, "Keep this display layout?"), fill(tr(l, "Going back in {} s."), "${s.revert}")) { mut v =>
-                push(mut v, "back", tr(l, "Go back"), .Plain, .Hug, dset(0u32, D_KEEP, 0))
-                push(mut v, "keep", tr(l, "Keep"), .Main, .Hug, dset(0u32, D_KEEP, 1))
-            }
-        }
-    }
+    confirm_layout(s, mut v)
     for x in s.scenes {
         group(mut v, "s${x.id}") { mut v =>
             let about = if x.busy { tr(l, "Setting everything up...") } else if x.missed > 0 { tr(l, "Not everything could be set. A screen or device may be missing.") } else { scene_parts(l, x) }
@@ -256,11 +247,11 @@ fn scenes_page(s: State, mut v: ui.View<Msg>) {
                 push(mut v, "edit", if s.editing == x.id { tr(l, "Done") } else { tr(l, "Edit") }, .Plain, .Hug, Msg.SceneEdit { id: x.id })
             }
             if s.editing == x.id {
-                let come = v.style(ui.Style { fade_enter: true, enter_dy: -6.0, transition: .Curve(ui.motion.SETTLE.enter) })
+                let come = enter(s, mut v, .Popup, true)
                 v.col("more", ui.Box { w: .Fill, style: come }) { mut v => scene_edit(s, mut v, x) }
             }
         }
-        if s.refused && s.naming && s.typed_id == x.id { v.col("bad${x.id}", ui.Box {}) { mut v => say(mut v, "text", tr(l, "Use a name of 1 to 31 characters."), 12.5, F_TEXT, c_bad()) } }
+        if s.refused && s.naming && s.typed_id == x.id { v.col("bad${x.id}", ui.Box { style: enter(s, mut v, .Popup) }) { mut v => say(mut v, "text", tr(l, "Use a name of 1 to 31 characters."), 12.5, F_TEXT, c_bad()) } }
     }
     if s.scenes.len() >= MAX_SCENES { note(mut v, "full", tr(l, "Eight scenes is the most. Delete one to add another.")); return }
     section(mut v, "s_new", tr(l, "New scene"))
@@ -282,7 +273,7 @@ fn scenes_page(s: State, mut v: ui.View<Msg>) {
     if s.refused && s.naming && s.typed_id == 0u32 { say(mut v, "bad", tr(l, "Use a name of 1 to 31 characters."), 12.5, F_TEXT, c_bad()) }
     section(mut v, "s_sun", tr(l, "Sunrise and sunset"))
     group(mut v, "sun") { mut v =>
-        let sun_info = if s.prefs.sunrise >= 0 && s.prefs.sunset >= 0 { fill(fill(tr(l, "Sunrise {} · Sunset {}"), fmt_time(s.prefs.sunrise)), fmt_time(s.prefs.sunset)) } else { "" }
+        let sun_info = if s.prefs.sunrise >= 0 && s.prefs.sunset >= 0 { dracula.format_text(tr(l, "Sunrise {0} · Sunset {1}"), [fmt_time(s.prefs.sunrise), fmt_time(s.prefs.sunset)]) } else { "" }
         let ci = city_index(s.prefs.lat, s.prefs.lon)
         let cnames = city_names(l)
         let cvals: Vec<i32> = [0i32, 1i32, 2i32, 3i32, 4i32, 5i32, 6i32, 7i32, 8i32, 9i32, 10i32]

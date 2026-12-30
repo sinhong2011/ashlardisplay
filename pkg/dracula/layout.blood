@@ -1,0 +1,69 @@
+namespace dracula
+
+/// Widths exclude the inter-item gap. A nonbreaking piece (such as punctuation)
+/// travels with its predecessor. A forced break also ends the paragraph.
+@derive(Copy)
+pub struct FlowItem {
+    pub width: f32
+    pub break_before: bool = true
+    pub newline: bool = false
+}
+
+/// Half-open ranges of item indices and a flag marking paragraph ends.
+/// Measure each group once, including when a long word overflows on its own.
+pub fn wrap_rows(items: Vec<FlowItem>, width: f32, gap: f32) -> Vec<(u64, u64, bool)> {
+    let rows: Vec<(u64, u64, bool)> = []
+    let (start, i, used) = (0u64, 0u64, 0.0f32)
+    while i < items.len() {
+        let first = i
+        let need = items[i].width
+        i += 1
+        while i < items.len() && !items[i].break_before && !items[i].newline {
+            need += items[i].width
+            i += 1
+        }
+        if first > start {
+            if items[first].newline || used + gap + need > width {
+                rows.push((start, first, items[first].newline))
+                start = first
+                used = 0.0
+            } else { used += gap }
+        }
+        used += need
+    }
+    if start < i { rows.push((start, i, true)) }
+    rows
+}
+
+/// Keep the scroll ID independent of heading, locale and inner content.
+@inline
+pub fn scroll_column<Msg>(
+    mut v: ui.View<Msg>, key: str, max_width: f32, pad: ui.Insets, gap: f32,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    v.scroll(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("center", ui.Box { justify: .Center, pad }) { mut v =>
+            v.col("column", ui.Box { w: .Fill, max_w: max_width, gap }) { mut v => body(mut v) }
+        }
+    }
+}
+
+/// Stable ids underneath key are "sidebar" and "content". Place scrolling
+/// inside either pane so fixed headers and footers keep their positions.
+@inline
+pub fn split<Msg>(
+    mut v: ui.View<Msg>, p: Palette, key: str, width: f32,
+    sidebar: |mut ui.View<Msg>| -> (), content: |mut ui.View<Msg>| -> (),
+) {
+    let canvas = v.style(ui.Style { bg: .Some(p.canvas) })
+    let surface = v.style(ui.Style { bg: .Some(p.surface), clip_children: true })
+    v.row(key, ui.Box { h: .Fill, style: canvas }) { mut v =>
+        v.col("sidebar", ui.Box {
+            w: .Fixed { pt: width }, h: .Fill, style: surface
+            gap: 8.0, pad: ui.Insets.xy(16.0, 24.0)
+        }) { mut v => sidebar(mut v) }
+        v.col("content", ui.Box { h: .Fill, pad: ui.Insets.all(28.0), gap: 16.0 }) { mut v =>
+            content(mut v)
+        }
+    }
+}

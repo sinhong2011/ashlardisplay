@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.5 - 2026-12-30
+
+### Highlights
+
+- **Pages and menus open more smoothly.** The main window and tray panel follow the Windows animation setting. Brightness and volume sliders still follow your pointer directly.
+- **The window and tray share translations.** Choose English, Traditional Chinese or Simplified Chinese in Settings. The tray keeps your choice when the main window is closed.
+
+### Fixes
+
+- **Switching pages clears unfinished drags.** A slider you left behind can no longer keep the controls on the next page from updating.
+
 ## 0.7.4 - 2026-12-28
 
 ### Highlights

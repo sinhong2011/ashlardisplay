@@ -1,0 +1,156 @@
+/// Desktop lifecycle and feedback. Keep business state in S and handles in Runner.
+namespace dracula
+
+pub struct Window {
+    pub title: str
+    pub width: f32 = 960.0
+    pub height: f32 = 640.0
+    pub min_width: f32 = 640.0
+    pub min_height: f32 = 420.0
+    pub idle_ms: u64 = ui.app.DEFAULT_IDLE_WAIT_MS
+    pub capacity: u64 = 256
+    pub screen_share_private: bool = false
+    pub toolbar: ui.app.Toolbar = .None
+    pub motion: ui.MotionPref = .Full
+}
+
+priv struct CopyRequest {
+    text: str
+    success: str
+    failure: str
+}
+
+pub struct App<S> {
+    pub state: S
+    pub dark: bool = true
+    pub visible: bool = true
+    pub message: str = ""
+    pub error: bool = false
+    priv pending: Option<CopyRequest> = .None
+    priv duration_ms: u64 = 0
+    priv expires_ns: u64 = 0
+}
+
+pub fn App.new<S>(move state: S, dark: bool = true) -> App<S> {
+    App<S> { state: move state, dark }
+}
+
+/// Replace the previous notification. Zero duration keeps it until dismissed.
+pub fn App.flash<S>(mut app: App<S>, text: str, error: bool = false, ms: u64 = 2400) {
+    app.message = text.clone()
+    app.error = error && text != ""
+    app.duration_ms = if text == "" { 0u64 } else { ms }
+    app.expires_ns = 0
+}
+
+/// Defer writing until the window is available. Last request in a turn wins.
+/// The caller supplies the translated messages to show after the actual write.
+pub fn App.copy_text<S>(mut app: App<S>, text: str, success: str, failure: str) {
+    app.pending = .Some(CopyRequest {
+        text: text.clone(), success: success.clone(), failure: failure.clone()
+    })
+}
+
+@inline
+priv fn settle<S>(mut app: App<S>, now: u64, write: |str| -> bool) -> bool {
+    let changed = false
+    if move app.pending is .Some(request) {
+        app.pending = .None
+        let ok = write(request.text)
+        app.flash(if ok { request.success } else { request.failure }, !ok)
+        changed = true
+    } else { app.pending = .None }
+    if app.duration_ms != 0 {
+        let ns = std.u64.saturating_mul(app.duration_ms, 1000000u64)
+        app.expires_ns = std.u64.saturating_add(now, ns)
+        app.duration_ms = 0
+    } else if app.expires_ns != 0 && app.expires_ns <= now {
+        app.flash("")
+        changed = true
+    }
+    changed
+}
+
+priv fn wait_ms<S>(app: App<S>, now: u64, idle: u64) -> u64 {
+    if app.expires_ns == 0 { return idle }
+    if app.expires_ns <= now { return 0 }
+    std.num.min(idle, (app.expires_ns - now - 1) / 1000000 + 1)
+}
+
+/// Also available to apps that own their Runner, clipboard or tray lifecycle.
+pub fn Window.spec(options: Window, theme: ui.tokens.Theme, visible: bool = true) -> ui.app.WindowSpec {
+    ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.Size { w: options.width, h: options.height }
+            min: .Some(ui.Size {
+                w: std.num.min(options.width, options.min_width)
+                h: std.num.min(options.height, options.min_height)
+            })
+            visible, toolbar: options.toolbar
+        }
+        theme
+        motion: options.motion
+        capacity: options.capacity
+        screen_share_private: options.screen_share_private
+    }
+}
+
+/// Declare the primary window first. The caller adds panels, timers and
+/// close handlers in subscribe. Omit transient panels when they're not needed.
+@inline
+pub fn next_multi<Win: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std.Clone + std.Storable>(
+    mut runner: ui.app.Runner<Win, Msg>, primary: Win, options: Window, mut app: App<S>,
+    subscribe: |App<S>, mut ui.app.Shell<Win, Msg>| -> (),
+    draw: |Win, App<S>, mut ui.View<Msg>| -> (),
+    update: |mut App<S>, move Msg, mut ui.Cmds<Msg>| -> (),
+) -> bool from {} needs { ui.WindowHost } {
+    if app.pending is .Some(_) || app.duration_ms != 0 { runner.wake_now() }
+    runner.set_idle_wait_ms(wait_ms(app, runner.now_ns(), options.idle_ms))
+    let keep = runner.next(mut app, { model, mut sh =>
+        sh.window_with(primary, options.title, options.spec(if model.dark { .Dark } else { .Light }, model.visible))
+        subscribe(model, mut sh)
+    }, { id, model, mut v => draw(id, model, mut v) },
+       { mut model, move msg, mut cmds => update(mut model, move msg, mut cmds) })
+    if !keep || runner.open_error_count() != 0 { return false }
+    let now = runner.now_ns()
+    let changed = settle(mut app, now) { text =>
+        let ok = false
+        let _ = runner.with_window(primary) { mut win => ok = win.clipboard_write(text) }
+        ok
+    }
+    if changed {
+        runner.invalidate_all()
+        runner.wake_now()
+    }
+    true
+}
+
+/// Single window with custom subscriptions and access to the native runner.
+@inline
+pub fn next<S: std.Storable, Msg: std.Clone + std.Storable>(
+    mut runner: ui.app.Runner<ui.app.Main, Msg>, options: Window, mut app: App<S>,
+    subscribe: |App<S>, mut ui.app.Shell<ui.app.Main, Msg>| -> (),
+    draw: |App<S>, mut ui.View<Msg>| -> (),
+    update: |mut App<S>, move Msg, mut ui.Cmds<Msg>| -> (),
+) -> bool from {} needs { ui.WindowHost } {
+    next_multi(mut runner, ui.app.MAIN, options, mut app,
+        { model, mut sh => subscribe(model, mut sh) },
+        { _, model, mut v => draw(model, mut v) },
+        { mut model, move msg, mut cmds => update(mut model, move msg, mut cmds) })
+}
+
+/// Run until the primary window closes or update calls cmds.quit().
+@inline
+pub fn run<S: std.Storable, Msg: std.Clone + std.Storable>(
+    options: Window, move app: App<S>,
+    draw: |App<S>, mut ui.View<Msg>| -> (),
+    update: |mut App<S>, move Msg, mut ui.Cmds<Msg>| -> (),
+) -> u8 from {} needs { ui.WindowHost } {
+    let runner = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer runner.close()
+    let model = move app
+    while next(mut runner, options, mut model, { _, mut _sh => },
+            { state, mut v => draw(state, mut v) },
+            { mut state, move msg, mut cmds => update(mut state, move msg, mut cmds) }) {}
+    if runner.open_error_count() != 0 { 2u8 } else { 0u8 }
+}

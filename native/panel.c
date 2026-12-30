@@ -149,7 +149,7 @@ static void fonts(void) {
 }
 static void text(int f, DWORD c, int x, int y, int w, int h, int align, const wchar_t *s) {
     if (dry || said_n == 192) return;
-    s = tr(s);
+    // Callers translate only app captions. Window, device and scene names are literal.
     wcsncpy_s(said[said_n].s, 128, s, _TRUNCATE); said[said_n].f = f; said[said_n].align = align; said[said_n].c = c;
     said[said_n++].r = (RECT){ (LONG)(x * K), (LONG)(y * K), (LONG)((x + w) * K), (LONG)((y + h) * K) };
 }
@@ -202,13 +202,27 @@ static void tip_out(HDC dc, const RECT *r) {        // over everything else, abo
 }
 // Motion: every number drawn through `ease` glides to its new value. `moving` asks for another frame.
 static struct { uint32_t key; float v; } eased[64]; static int eased_n, moving, still; static float pace = 1;
+static int reduced_motion(void) {
+    BOOL enabled = TRUE;
+    return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0) && !enabled;
+}
+static float glide(float *v, float to, float by) {
+    if (dry) return *v;
+    float d = to - *v;
+    if (still || fabsf(d) < 0.004f) *v = to;
+    else { *v += d * by; moving = 1; }
+    return *v;
+}
 static float ease(uint32_t key, float to) {
     int i = 0; while (i < eased_n && eased[i].key != key) i++;
     if (i == eased_n) { if (i == 64) return to; eased_n++; eased[i].key = key; eased[i].v = to; }
-    if (dry) return eased[i].v;
-    float d = to - eased[i].v;
-    if (still || (d < 0.004f && d > -0.004f)) eased[i].v = to; else { eased[i].v += d * pace; moving = 1; }
-    return eased[i].v;
+    return glide(&eased[i].v, to, pace);
+}
+// Hover is visual only. Never delay hit-testing or carry highlights across menus.
+static float glow[ARRAYSIZE(hits)];
+static void clear_hover(void) { hot = -1; ZeroMemory(glow, sizeof glow); }
+static float hover(void) {
+    return hn < (int)ARRAYSIZE(glow) ? glide(&glow[hn], hot == hn, pace * (2 - pace)) : 0;
 }
 static void ease_set(uint32_t key, float v) { for (int i = 0; i < eased_n; i++) if (eased[i].key == key) eased[i].v = v; }
 static uint32_t key_of(int kind, uint32_t id, int f) { return id * 31u + (uint32_t)(kind * 1000 + f + 1); }
@@ -232,7 +246,10 @@ static void bars(int x, int y, int level) {
         box(x + 5 * i, y - h / 2, 3, h, 1.5f, 0xff8fb8ff);
     }
 }
-static void lit(int x, int y, int w, int h) { if (hot == hn) box(x, y, w, h, 7, C_HOVER); }
+static void lit(int x, int y, int w, int h) {
+    float t = hover();
+    if (t > 0) box(x, y, w, h, 7, (C_HOVER & 0xffffff) | ((DWORD)(255 * t + 0.5f) << 24));
+}
 
 static void knob(int x, int y, int on, int kind, uint32_t id, int f) {
     R t = ease(key_of(kind, id, f), on ? 1.0f : 0.0f);
@@ -244,7 +261,7 @@ static void head(const wchar_t *sign, const wchar_t *name, int on, int kind, uin
     text(F_BOLD, C_TEXT, EDGE + 32, Y, ROOM - (on < 0 ? 32 : hint ? 124 : 82), 36, 0, name);
     if (on >= 0) {
         int x = W_PT - EDGE - 40, y = Y + 8;
-        if (hint) text(F_SMALL, on ? C_TEXT : C_SOFT, x - 48, Y, 40, 36, 2, hint);
+        if (hint) text(F_SMALL, on ? C_TEXT : C_SOFT, x - 48, Y, 40, 36, 2, tr(hint));
         knob(x, y, on, kind, id, f);
         hit(x - 4, y - 4, 48, 28, (Hit){ .what = H_TOGGLE, .kind = kind, .id = id, .f = f, .v = !on });
     }
@@ -267,7 +284,7 @@ static void slider(const wchar_t *sign, int v, int muted, DWORD tint, int kind, 
     hit(x, y - 2, w, 28, (Hit){ .what = H_SLIDER, .kind = kind, .id = id, .f = f, .v = v });
     if (mute >= 0) {                                // blue while on, like the switches
         R on = ease(key_of(kind, id, f) ^ 0x5a5a0000u, muted ? 0.0f : 1.0f); DWORD bg = blend(0xff3a3d44, 0xff2c4f94, on);
-        box(EDGE - 4, y - 2, 28, 28, 14, hot == hn ? blend(bg, 0xffffffff, 0.14f) : bg);
+        box(EDGE - 4, y - 2, 28, 28, 14, blend(bg, 0xffffffff, 0.14f * hover()));
         hint(EDGE - 4, y - 2, 28, 28, kind == K_DISPLAY ? muted ? L"Restore brightness" : L"Black out the screen" : muted ? L"Unmute" : L"Mute", NULL);
         hit(EDGE - 4, y - 2, 28, 28, (Hit){ .what = H_BUTTON, .kind = kind, .id = id, .f = mute, .v = kind == K_DISPLAY ? muted : !muted });
     }
@@ -291,7 +308,8 @@ static int app_icon(uint32_t id, int x, int y, int s) {
 // `to` names that output; `own` says the app was sent there and does not just follow the main one. No button without `out`.
 static void app_row(uint32_t id, const wchar_t *name, const wchar_t *out, const wchar_t *to, int own) {
     int v = audio_get(K_APP, id, A_VOL), muted = audio_get(K_APP, id, A_MUTE) == 1, x = EDGE + 162, w = 90, y = Y + 6, held; wchar_t num[8];
-    if (hot == hn || muted) box(EDGE - 4, y - 2, 28, 28, 14, hot == hn ? C_HOVER : 0xff3a3d44);
+    float over = hover();
+    if (over > 0 || muted) box(EDGE - 4, y - 2, 28, 28, 14, blend(muted ? 0xff3a3d44 : C_CARD, C_HOVER, over));
     int level = audio_get(K_APP, id, A_LEVEL);       // the icon turns into a speaker under the pointer, and stays one while muted
     if (muted || hot == hn || !app_icon(id, EDGE, y + 2, 20)) text(F_SIGN, muted ? 0xff8a8f9a : C_TEXT, EDGE - 2, y, 24, 24, 1, muted ? L"\xE74F" : L"\xE767");
     hint(EDGE - 4, y - 2, 28, 28, muted ? L"Unmute %s" : L"Mute %s", name);
@@ -304,7 +322,7 @@ static void app_row(uint32_t id, const wchar_t *name, const wchar_t *out, const 
     box(x, y + 4, w, 16, 8, C_WELL); box(x, y + 4, go + 16, 16, 8, muted ? 0xff747985 : C_FILL); box(x + go + 2, y + 6, 12, 12, 6, muted ? 0xffc4c7ce : 0xffffffff);
     hit(x, y - 2, w, 28, (Hit){ .what = H_SLIDER, .kind = K_APP, .id = id, .f = A_VOL, .v = v });
     if (out) {
-        int b = W_PT - EDGE - 40; if (hot == hn) box(b, y - 2, 42, 28, 8, C_HOVER); // blue picture: this app has its own output
+        int b = W_PT - EDGE - 40; lit(b, y - 2, 42, 28); // blue picture: this app has its own output
         text(F_SIGN, own ? 0xff7aa8ff : C_TEXT, b + 3, y, 24, 24, 1, out); text(F_MINI, C_SOFT, b + 26, y, 12, 24, 1, L"\xE76C");
         hint(b, y - 2, 42, 28, level > 0 ? L"Playing on %s" : own ? L"Output: %s" : L"Output: %s (default)", to);
         hit(b, y - 2, 42, 28, (Hit){ .what = H_MENU, .kind = K_APP, .id = id, .f = A_OUT });
@@ -313,7 +331,7 @@ static void app_row(uint32_t id, const wchar_t *name, const wchar_t *out, const 
 }
 static void row(const wchar_t *sign, const wchar_t *label, Hit a) {
     lit(PAD + 5, Y, W_PT - 2 * PAD - 10, 34);
-    text(F_SIGN, C_SOFT, EDGE - 2, Y, 24, 34, 1, sign); text(F_BODY, C_TEXT, EDGE + 32, Y, ROOM - 32, 34, 0, label);
+    text(F_SIGN, C_SOFT, EDGE - 2, Y, 24, 34, 1, sign); text(F_BODY, C_TEXT, EDGE + 32, Y, ROOM - 32, 34, 0, a.kind == K_PLUGIN ? label : tr(label));
     hit(PAD + 5, Y, W_PT - 2 * PAD - 10, 34, a); Y += 34;
 }
 static void row_switch(const wchar_t *sign, const wchar_t *label, int on, Hit a) {
@@ -324,12 +342,13 @@ static void row_value(const wchar_t *sign, const wchar_t *label, const wchar_t *
     text(F_SMALL, C_SOFT, W_PT - EDGE - 156, y, 138, 34, 2, value); text(F_MINI, C_SOFT, W_PT - EDGE - 12, y, 12, 34, 2, L"\xE76C");
 }
 static void push(int x, int w, const wchar_t *label, int main, Hit a) {
-    box(x, Y, w, 32, 8, main ? hot == hn ? 0xff5a92ff : C_BLUE : hot == hn ? 0xff5b606b : C_WELL); text(F_BOLD, C_TEXT, x, Y, w, 32, 1, label); hit(x, Y, w, 32, a);
+    box(x, Y, w, 32, 8, blend(main ? C_BLUE : C_WELL, main ? 0xff5a92ff : 0xff5b606b, hover())); text(F_BOLD, C_TEXT, x, Y, w, 32, 1, tr(label)); hit(x, Y, w, 32, a);
 }
 #define APPS 0xa995u                                // stands for the app list where a display's id goes
 static void name_of(int kind, uint32_t id, wchar_t *out) {
     char b[256]; int n = kind == K_DISPLAY ? display_text(id, (uint8_t *)b, 200) : audio_text(kind, id, (uint8_t *)b, 200);
     n = MultiByteToWideChar(CP_UTF8, 0, b, n, out, 200); out[n > 0 ? n : 0] = 0;
+    if (kind == K_APP && !wcscmp(out, L"System sounds")) wcscpy_s(out, 201, tr(L"System sounds"));
     wchar_t *p = kind == K_DEVICE ? wcsstr(out, L" (") : NULL; if (p && p > out) *p = 0;
 }
 // The sound output named after this screen, as Windows does over HDMI; 0 when unsure.
@@ -359,7 +378,7 @@ static void plugin_card(uint32_t id) {
     if (!any) return;
 #define SIGN_OF(i) SIGN[(i) >= 0 && (i) < 10 ? (i) : 0]
     int head_off = top && !top->value;
-    plugin_name(id, s, 64); card_on(); head(SIGN_OF(plugin_get(id, PL_ICON)), s, top ? top->value != 0 : -1, K_PLUGIN, id, PL_ITEM_AT + (top ? top->id : 0), NULL);
+    plugin_name(id, s, 64); card_on(); head(SIGN_OF(plugin_get(id, PL_ICON)), !wcscmp(s, L"RAM lights") ? tr(s) : s, top ? top->value != 0 : -1, K_PLUGIN, id, PL_ITEM_AT + (top ? top->id : 0), NULL);
     int sign = 0, colors = 0;
     for (int i = 0; i < n; i++) {
         if (it[i].kind == ASH_LINE) sign = it[i].icon;
@@ -401,7 +420,7 @@ static void scenes_card(void) {
     text(F_MINI, C_SOFT, W_PT - EDGE - 12, Y, 12, 36, 2, L"\xE76C");
     hit(PAD + 5, Y, W_PT - 2 * PAD - 10, 36, (Hit){ .what = H_MENU, .kind = K_SCENE, .id = 0, .f = SCN_APPLY });
     if (right[0]) text(F_SMALL, active && !busy ? 0xff8fb8ff : C_SOFT, EDGE + 92, Y, ROOM - 92 - 18, 36, 2, right);
-    head(L"\xE81E", L"Scenes", -1, 0, 0, 0, NULL);
+    head(L"\xE81E", tr(L"Scenes"), -1, 0, 0, 0, NULL);
     card_off();
 }
 // ---- a list of choices, shown in place of the panel
@@ -424,7 +443,7 @@ static void value_name(int f, int v, wchar_t *t) {
     else if (f == D_SCALE) swprintf_s(t, 32, L"%d%%", v);
     else if (f == D_INPUT) {
         const wchar_t *nm = v == 1 ? L"VGA 1" : v == 2 ? L"VGA 2" : v == 3 ? L"DVI 1" : v == 4 ? L"DVI 2" : v == 15 ? L"DisplayPort 1" : v == 16 ? L"DisplayPort 2" : v == 17 ? L"HDMI 1" : v == 18 ? L"HDMI 2" : v == 19 ? L"HDMI 3" : v == 20 ? L"HDMI 4" : v == 27 ? L"USB-C" : NULL;
-        if (nm) wcscpy_s(t, 32, nm); else swprintf_s(t, 32, L"Input %d", v);
+        if (nm) wcscpy_s(t, 32, nm); else swprintf_s(t, 32, tr(L"Input %d"), v);
     } else swprintf_s(t, 32, L"%d\x00B0", (v & 3) * 90);
 }
 static void scroll(int by) { int most = pick.n - SHOWN; pick.top += by; if (pick.top > most) pick.top = most; if (pick.top < 0) pick.top = 0; }
@@ -433,14 +452,15 @@ static void choices(void) {
     if (pick.kind == K_DEVICE || scn) s[0] = 0; else name_of(pick.kind == K_APP ? K_APP : K_DISPLAY, pick.id, s);
     lit(PAD, Y, W_PT - 2 * PAD, 40);
     text(F_SIGN, C_TEXT, EDGE - 2, Y, 24, 40, 1, L"\xE72B");
-    text(F_BOLD, C_TEXT, EDGE + 32, Y, 120, 40, 0, scn ? L"Scenes" : snd ? L"Sound output" : pick.f == D_RES ? L"Resolution" : pick.f == D_HZ ? L"Refresh rate" : pick.f == D_SCALE ? L"Scale" : pick.f == D_INPUT ? L"Input source" : L"Rotation");
+    text(F_BOLD, C_TEXT, EDGE + 32, Y, 120, 40, 0, tr(scn ? L"Scenes" : snd ? L"Sound output" : pick.f == D_RES ? L"Resolution" : pick.f == D_HZ ? L"Refresh rate" : pick.f == D_SCALE ? L"Scale" : pick.f == D_INPUT ? L"Input source" : L"Rotation"));
     text(F_SMALL, C_SOFT, W_PT - EDGE - 140, Y, 140, 40, 2, s);
     hit(PAD, Y, W_PT - 2 * PAD, 40, (Hit){ .what = H_BACK }); Y += 46;
     card_on(); int shown = pick.n < SHOWN ? pick.n : SHOWN, first = Y, bar = pick.n > shown ? 8 : 0;
     for (int i = pick.top; i < pick.top + shown; i++) {
         int v = choice(i); uint32_t to = snd ? v ? out_at(v) : out_main() : 0;
-        if (scn) scene_name((uint32_t)v, t, 201); else if (!snd) value_name(pick.f, v, t); else if (v && to) out_name(to, t); else wcscpy_s(t, 201, L"Default output");
-        if (hot == hn || v == now) box(PAD + 6, Y + 1, W_PT - 2 * PAD - 12 - bar, 34, 8, hot == hn ? C_WELL : C_HOVER);
+        if (scn) scene_name((uint32_t)v, t, 201); else if (!snd) value_name(pick.f, v, t); else if (v && to) out_name(to, t); else wcscpy_s(t, 201, tr(L"Default output"));
+        float over = hover();
+        if (over > 0 || v == now) box(PAD + 6, Y + 1, W_PT - 2 * PAD - 12 - bar, 34, 8, blend(v == now ? C_HOVER : C_CARD, C_WELL, over));
         if (v == now) text(F_SIGN, 0xff8fb8ff, W_PT - EDGE - 20 - bar, Y, 20, 36, 1, L"\xE73E");
         if (scn) text(F_SIGN, v == now ? 0xff8fb8ff : C_TEXT, EDGE - 2, Y, 24, 36, 1, scene_sign(scene_get((uint32_t)v, SCN_ICON)));
         else if (snd) text(F_SIGN, v == now ? 0xff8fb8ff : C_TEXT, EDGE - 2, Y, 24, 36, 1, to ? out_sign(to) : L"\xE7F5");
@@ -491,7 +511,7 @@ static void layout(void) {
         }
         swprintf_s(t, 64, L"%d \x00D7 %d, %d Hz", size >> 16, size & 0xffff, display_get(id, D_HZ));
         lit(PAD + 5, y, W_PT - 2 * PAD - 10, 30);
-        text(F_SMALL, C_SOFT, EDGE + 32, y, 220, 30, 0, open ? L"Show less" : t); text(F_MINI, C_SOFT, W_PT - EDGE - 16, y, 16, 30, 2, open ? L"\xE70E" : L"\xE70D");
+        text(F_SMALL, C_SOFT, EDGE + 32, y, 220, 30, 0, open ? tr(L"Show less") : t); text(F_MINI, C_SOFT, W_PT - EDGE - 16, y, 16, 30, 2, open ? L"\xE70E" : L"\xE70D");
         hit(PAD + 5, y, W_PT - 2 * PAD - 10, 30, (Hit){ .what = H_MORE, .id = id }); Y = y + 28; card_off();
     }
     uint32_t mic = 0, out = out_main(); int apps = audio_count(K_APP); if (apps > 12) apps = 12;
@@ -500,7 +520,7 @@ static void layout(void) {
         card_on();
         if (out) {                                  // the whole line opens the list
             out_name(out, s); lit(PAD + 5, Y, W_PT - 2 * PAD - 10, 36); text(F_MINI, C_SOFT, W_PT - EDGE - 12, Y, 12, 36, 2, L"\xE76C");
-            hit(PAD + 5, Y, W_PT - 2 * PAD - 10, 36, (Hit){ .what = H_MENU, .kind = K_DEVICE, .id = out, .f = A_DEFAULT }); text(F_SMALL, C_SOFT, EDGE + 92, Y, ROOM - 92 - 18, 36, 2, s); bars(EDGE + 32 + wide(F_BOLD, tr(L"Sound")) + 8, Y + 18, audio_get(K_DEVICE, out, A_LEVEL)); head(out_sign(out), L"Sound", -1, 0, 0, 0, NULL);
+            hit(PAD + 5, Y, W_PT - 2 * PAD - 10, 36, (Hit){ .what = H_MENU, .kind = K_DEVICE, .id = out, .f = A_DEFAULT }); text(F_SMALL, C_SOFT, EDGE + 92, Y, ROOM - 92 - 18, 36, 2, s); bars(EDGE + 32 + wide(F_BOLD, tr(L"Sound")) + 8, Y + 18, audio_get(K_DEVICE, out, A_LEVEL)); head(out_sign(out), tr(L"Sound"), -1, 0, 0, 0, NULL);
         }
         if (out && !joined) { int m = audio_get(K_DEVICE, out, A_MUTE) == 1; slider(m ? L"\xE74F" : L"\xE767", audio_get(K_DEVICE, out, A_VOL), m, C_FILL, K_DEVICE, out, A_VOL, A_MUTE); }
         for (int i = 0, n = audio_count(K_DEVICE), k = 0; i < n && k < 3; i++) { // other outputs, only while something plays on them
@@ -508,7 +528,7 @@ static void layout(void) {
             k++; out_name(o, s); text(F_SIGN, C_SOFT, EDGE - 2, Y, 24, 30, 1, out_sign(o)); text(F_BODY, C_TEXT, EDGE + 32, Y, ROOM - 32 - 24, 30, 0, s); bars(W_PT - EDGE - 13, Y + 15, v); Y += 30;
         }
         if (mic) {
-            if (out) { box(EDGE, Y + 4, ROOM, 1, 0, 0xff3b3e45); text(F_SMALL, C_SOFT, EDGE + 32, Y + 8, ROOM - 32, 18, 0, L"Microphone"); Y += 24; }
+            if (out) { box(EDGE, Y + 4, ROOM, 1, 0, 0xff3b3e45); text(F_SMALL, C_SOFT, EDGE + 32, Y + 8, ROOM - 32, 18, 0, tr(L"Microphone")); Y += 24; }
             int off = audio_get(K_MIC, mic, A_MUTE) == 1; slider(off ? L"\xF781" : L"\xE720", audio_get(K_MIC, mic, A_VOL), off, C_FILL, K_MIC, mic, A_VOL, A_MUTE);
         }
         card_off();
@@ -518,7 +538,7 @@ static void layout(void) {
         int room = (tall - 640) / 36, few = room < 2 ? 2 : room > 3 ? 3 : room, open = open_id == APPS; if (room < 4) room = 4;
         if (few + 1 == apps) few = apps;            // no "1 more"
         int shown = open ? room : few; if (shown > apps) shown = apps;
-        card_on(); head(L"\xE71D", L"Apps", -1, 0, 0, 0, NULL);
+        card_on(); head(L"\xE71D", tr(L"Apps"), -1, 0, 0, 0, NULL);
         for (int i = 0; i < shown; i++) {
             uint32_t id = audio_id(K_APP, i); if (!id) continue;
             int tag = audio_get(K_APP, id, A_OUT); uint32_t to = tag > 0 ? out_at(tag) : 0, at = audio_get(K_APP, id, A_LEVEL) > 0 ? out_at(audio_get(K_APP, id, A_ON)) : 0;
@@ -528,13 +548,13 @@ static void layout(void) {
         }
         if (apps > few) {
             swprintf_s(t, 64, tr(L"%d more"), apps - few); lit(PAD + 5, Y, W_PT - 2 * PAD - 10, 30);
-            text(F_SMALL, C_SOFT, EDGE + 32, Y, 220, 30, 0, open ? L"Show less" : t); text(F_MINI, C_SOFT, W_PT - EDGE - 16, Y, 16, 30, 2, open ? L"\xE70E" : L"\xE70D");
+            text(F_SMALL, C_SOFT, EDGE + 32, Y, 220, 30, 0, open ? tr(L"Show less") : t); text(F_MINI, C_SOFT, W_PT - EDGE - 16, Y, 16, 30, 2, open ? L"\xE70E" : L"\xE70D");
             hit(PAD + 5, Y, W_PT - 2 * PAD - 10, 30, (Hit){ .what = H_MORE, .id = APPS }); Y += 28;
         }
         card_off();
     }
     for (int i = 0, n = plugin_count(); i < n; i++) if (plugin_get(plugin_id(i), PL_STATE) == PLUG_ON) plugin_card(plugin_id(i));
-    lit(PAD, Y, W_PT - 2 * PAD - 44, 36); text(F_SIGN, C_SOFT, EDGE - 2, Y, 24, 36, 1, L"\xE8A7"); text(F_BODY, C_TEXT, EDGE + 32, Y, 200, 36, 0, L"Open AshlarDisplay");
+    lit(PAD, Y, W_PT - 2 * PAD - 44, 36); text(F_SIGN, C_SOFT, EDGE - 2, Y, 24, 36, 1, L"\xE8A7"); text(F_BODY, C_TEXT, EDGE + 32, Y, 200, 36, 0, tr(L"Open AshlarDisplay"));
     hit(PAD, Y, W_PT - 2 * PAD - 44, 36, (Hit){ .what = H_OPEN });
     lit(W_PT - PAD - 40, Y, 40, 36); text(F_SIGN, C_SOFT, W_PT - PAD - 40, Y, 40, 36, 1, L"\xE7E8"); hint(W_PT - PAD - 40, Y, 40, 36, L"Quit AshlarDisplay", NULL); hit(W_PT - PAD - 40, Y, 40, 36, (Hit){ .what = H_QUIT });
     Y += 36 + PAD - 2;
@@ -552,13 +572,20 @@ static void place(HWND h) {                         // keeps the bottom edge sti
     SetWindowPos(h, NULL, r.left, low ? r.bottom - t : r.top, w, t, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 static ULONGLONG shown_at; static int seat; static float opened = 1;
-static void frame_done(HWND h) { if (moving) SetTimer(h, 2, 10, NULL); else KillTimer(h, 2); }
+// A keyboard, wheel or hover repaint can start motion between timer ticks.
+// Arm the timer once, even when mouse events arrive faster than the frame rate.
+static int animating;
+static void frame_done(HWND h) {
+    int want = !still && (moving || opened < 1) && IsWindowVisible(h);
+    if (want && !animating) animating = SetTimer(h, 2, 10, NULL) != 0;
+    else if (!want && animating) { KillTimer(h, 2); animating = 0; }
+}
 static void step(HWND h) {                          // one animation frame
     static LARGE_INTEGER was, hz; LARGE_INTEGER n; QueryPerformanceCounter(&n); if (!hz.QuadPart) QueryPerformanceFrequency(&hz);
     float dt = was.QuadPart ? (float)(n.QuadPart - was.QuadPart) / (float)hz.QuadPart : 0.016f; was = n; if (dt > 0.05f) dt = 0.016f;
     pace = 1 - expf(-dt / 0.055f); moving = 0;
     if (opened < 1) {                               // fades in while rising into place
-        float t = (float)(GetTickCount64() - shown_at) / 170.0f; opened = t >= 1 ? 1 : 1 - (1 - t) * (1 - t) * (1 - t);
+        float t = still ? 1 : (float)(GetTickCount64() - shown_at) / 170.0f; opened = t >= 1 ? 1 : 1 - (1 - t) * (1 - t) * (1 - t);
         RECT r; GetWindowRect(h, &r); SetLayeredWindowAttributes(h, 0, (BYTE)(255 * opened + 0.5f), LWA_ALPHA);
         SetWindowPos(h, NULL, r.left, seat + (int)(14 * K * (1 - opened)), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); if (opened < 1) moving = 1;
     } else if (drag < 0) place(h);
@@ -572,6 +599,7 @@ static void paint(HWND h) {
     GdipCreateFromHDC(D, &G); GdipSetSmoothingMode(G, 4); layout(); GdipFlush(G, 1); GdipDeleteGraphics(G); GdiFlush();
     text_out(D, &c); tip_out(D, &c); BitBlt(dc, 0, 0, c.right, c.bottom, D, 0, 0, SRCCOPY);
     SelectObject(D, o); DeleteObject(b); DeleteDC(D); EndPaint(h, &ps);
+    frame_done(h);
     if (dancing && !still && IsWindowVisible(h)) SetTimer(h, 4, 70, NULL);
 }
 static int at(int x, int y) { POINT p = { x, y }; for (int i = 0; i < hn; i++) if (PtInRect(&hits[i].r, p)) return i; return -1; }
@@ -588,13 +616,13 @@ static void slide(int x) {
     if (a.kind == K_DISPLAY && a.f == D_LEVEL && v < 1 && !display_allow_zero()) v = 1;
     v = v < 0 ? 0 : v > 100 ? 100 : v; if (v != drag_v) { drag_v = v; apply(a, v); InvalidateRect(win, NULL, FALSE); }
 }
-static void hide(void) { if (IsWindowVisible(win)) { closed_at = GetTickCount64(); drag = -1; KillTimer(win, 1); KillTimer(win, 2); KillTimer(win, 3); KillTimer(win, 4); moving = 0; ShowWindow(win, SW_HIDE); release_fonts(); } }
+static void hide(void) { if (IsWindowVisible(win)) { closed_at = GetTickCount64(); drag = -1; KillTimer(win, 1); KillTimer(win, 2); KillTimer(win, 3); KillTimer(win, 4); animating = moving = 0; ShowWindow(win, SW_HIDE); release_fonts(); } }
 static void choose(Hit a) {                         // opens the list with the current value in view
     pick.kind = a.kind; pick.id = a.id; pick.f = a.f; pick.n = choice_n(); pick.top = 0; int now = chosen();
     for (int i = 0; i < pick.n; i++) if (choice(i) == now) scroll(i - SHOWN / 2);
-    hot = -1; focus = 0; step(win);
+    clear_hover(); focus = 0; step(win);
 }
-static void back(void) { pick.f = 0; hot = -1; focus = 0; step(win); }
+static void back(void) { pick.f = 0; clear_hover(); focus = 0; step(win); }
 static void act(int i) {
     Hit a = hits[i];
     if (a.what == H_MENU) { choose(a); return; }
@@ -606,7 +634,7 @@ static void act(int i) {
         else if (pick.kind == K_DEVICE) { if ((to = out_at(a.v))) audio_set(K_DEVICE, to, A_DEFAULT, 1); } else display_set(pick.id, pick.f, a.v);
         back(); return;
     }
-    if (a.what == H_MORE) { open_id = open_id == a.id ? 0 : a.id; step(win); return; }
+    if (a.what == H_MORE) { open_id = open_id == a.id ? 0 : a.id; clear_hover(); step(win); return; }
     if (a.what == H_OPEN) { hide(); tray_show_main(); } else if (a.what == H_QUIT) { hide(); tray_quit(); }
     else if (a.what != H_SLIDER) { apply(a, a.v); step(win); }
 }
@@ -616,7 +644,14 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_PAINT: paint(h); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_ACTIVATE: if (LOWORD(wp) == WA_INACTIVE) hide(); return 0;
-    case WM_TIMER: if (wp == 3 || wp == 4) { KillTimer(h, wp); InvalidateRect(h, NULL, FALSE); return 0; } if (wp == 2 || !moving) step(h); return 0;
+    case WM_SETTINGCHANGE:
+        if (IsWindowVisible(h) && still != reduced_motion()) {
+            still = !still;
+            if (still) KillTimer(h, 4);
+            step(h);
+        }
+        return 0;
+    case WM_TIMER: if (!IsWindowVisible(h)) return 0; if (wp == 3 || wp == 4) { KillTimer(h, wp); InvalidateRect(h, NULL, FALSE); return 0; } if (wp == 2 || !animating) step(h); return 0;
     case WM_LBUTTONDOWN: { int i = at(x, y); keys = 0; if (i >= 0 && hits[i].what == H_SLIDER) { drag = i; held_slider = hits[i]; drag_v = hits[i].v; SetCapture(h); slide(x); } return 0; }
     case WM_MOUSEMOVE: {
         if (drag >= 0) { slide(x); return 0; }
@@ -688,19 +723,19 @@ void panel_open(HWND owner, UINT uid) {
         DWORD v = 2; DwmSetWindowAttribute(win, 33, &v, sizeof v);               // rounded corners
         v = 1; DwmSetWindowAttribute(win, 20, &v, sizeof v); v = 0x00514a47; DwmSetWindowAttribute(win, 34, &v, sizeof v); // dark frame, border colour
     }
+    SetWindowTextW(win, tr(L"AshlarDisplay controls"));
     NOTIFYICONIDENTIFIER ni = { .cbSize = sizeof ni, .hWnd = owner, .uID = uid }; RECT a; POINT p;
     if (Shell_NotifyIconGetRect(&ni, &a) != S_OK) { GetCursorPos(&p); a = (RECT){ p.x, p.y, p.x + 1, p.y + 1 }; }
     p = (POINT){ (a.left + a.right) / 2, (a.top + a.bottom) / 2 };
     MONITORINFO mi = { .cbSize = sizeof mi }; GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mi); RECT k = mi.rcWork;
     SetWindowPos(win, NULL, k.left + 1, k.top + 1, 1, 1, SWP_NOZORDER | SWP_NOACTIVATE); // takes on that monitor's scale
-    int dpi = (int)GetDpiForWindow(win); K = dpi / 96.0f; fonts(); pick.f = 0; focus = hot = drag = -1; keys = 0; tall = (int)((k.bottom - k.top) / K);
+    int dpi = (int)GetDpiForWindow(win); K = dpi / 96.0f; fonts(); pick.f = 0; clear_hover(); focus = drag = -1; keys = 0; tall = (int)((k.bottom - k.top) / K);
     dry = 1; layout(); dry = 0;
     int w = (int)(W_PT * K), t = (int)(Y * K), gap = (int)(10 * K), x = p.x - w / 2;
     if (x > k.right - w - gap) x = k.right - w - gap; if (x < k.left + gap) x = k.left + gap;
     int y = p.y > (mi.rcMonitor.top + mi.rcMonitor.bottom) / 2 ? k.bottom - t - gap : k.top + gap;
-    BOOL motion = TRUE; SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &motion, 0); // the Windows "Animation effects" setting
-    still = !motion; opened = still ? 1.0f : 0.0f; seat = y; shown_at = GetTickCount64(); eased_n = 0;
+    still = reduced_motion(); opened = still ? 1.0f : 0.0f; seat = y; shown_at = GetTickCount64(); eased_n = 0;
     SetLayeredWindowAttributes(win, 0, still ? 255 : 0, LWA_ALPHA);
-    SetWindowPos(win, HWND_TOPMOST, x, y + (still ? 0 : (int)(14 * K)), w, t, SWP_SHOWWINDOW); SetTimer(win, 2, 10, NULL); SetForegroundWindow(win); SetTimer(win, 1, 400, NULL); InvalidateRect(win, NULL, FALSE);
+    SetWindowPos(win, HWND_TOPMOST, x, y + (still ? 0 : (int)(14 * K)), w, t, SWP_SHOWWINDOW); frame_done(win); SetForegroundWindow(win); SetTimer(win, 1, 400, NULL); InvalidateRect(win, NULL, FALSE);
     audio_look(); display_look();
 }

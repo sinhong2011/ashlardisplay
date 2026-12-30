@@ -14,7 +14,7 @@ $make=(Get-ChildItem "$([Environment]::GetFolderPath('ProgramFilesX86'))\Windows
 if (!$make) { throw 'Windows SDK MakeAppx missing' }
 New-Item -Type Directory -Force $src,$out,"$work\packages" | Out-Null
 Copy-Item "$root\*.blood","$root\package.lock","$root\LICENSE","$root\CHANGELOG.md" $src
-foreach ($dir in 'native','plugins','tools','docs\changelog') {
+foreach ($dir in 'native','plugins','tools','docs\changelog','pkg\dracula') {
     New-Item -Type Directory -Force "$src\$dir" | Out-Null
     Copy-Item "$root\$dir\*" "$src\$dir" -Recurse -Exclude *.dll,*.exe,*.obj,*.lib,*.pdb,*.exp
 }

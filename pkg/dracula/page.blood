@@ -1,0 +1,35 @@
+namespace dracula
+
+/// A fixed-size page over a collection. The range is half-open, numbers start
+/// at one, and both numbers are zero for an empty collection.
+@derive(Copy, Eq)
+pub struct Page {
+    pub start: u64
+    pub end: u64
+    pub number: u64
+    pub count: u64
+    pub previous: Option<u64>
+    pub next: Option<u64>
+}
+
+/// Align a requested row to its page. Keep the last page when rows disappear.
+/// A zero page size has the same meaning as one row per page.
+pub fn Page.at(total: u64, size: u64, offset: u64) -> Page {
+    let step = std.num.max(size, 1u64)
+    let count = if total == 0 { 0u64 } else { 1 + (total - 1) / step }
+    let index = if count == 0 { 0u64 } else { std.num.min(count - 1, offset / step) }
+    let start = index * step
+    let end = start + std.num.min(step, total - start)
+    Page {
+        start, end, count
+        number: if count == 0 { 0u64 } else { index + 1 }
+        previous: if start == 0 { .None } else { .Some(start - step) }
+        next: if end == total { .None } else { .Some(end) }
+    }
+}
+
+/// Map Page Up/Down to exactly the same offsets as the visible controls.
+pub fn Page.keys<Msg>(page: Page, mut v: ui.View<Msg>, send: |u64| -> Msg) {
+    if page.previous is .Some(i) { v.key(.PageUp, ui.Mods {}, send(i)) }
+    if page.next is .Some(i) { v.key(.PageDown, ui.Mods {}, send(i)) }
+}

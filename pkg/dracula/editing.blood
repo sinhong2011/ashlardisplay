@@ -1,0 +1,55 @@
+namespace dracula
+
+@derive(Copy, Eq)
+pub struct EditSpan { pub start: u64, pub end: u64 }
+
+/// Validate an edit for a caller that owns the replacement and undo policy.
+/// Offsets are UTF-8 bytes. Selection changes are applied without creating
+/// an undo entry. Undo, redo, stale revisions and invalid ranges are ignored.
+/// Never retains the inserted text or changes the value.
+pub fn edit_span(mut f: ui.TextField, change: ui.FieldChange) -> Option<EditSpan> {
+    if f.read_only { return .None }
+    if change.basis is .Some(rev) && rev != f.rev { return .None }
+    let range = change.selection
+    let a = range.start()
+    let b = range.end()
+    if b > f.value.len || !f.value.is_char_boundary(a) || !f.value.is_char_boundary(b) { return .None }
+    match change.operation {
+        .Select => { f.select(range.anchor, range.caret); return .None }
+        .Undo => return .None
+        .Redo => return .None
+        .Backspace => {
+            if a == b && a == 0 { return .None }
+            if a == b { a = f.value.prev_grapheme(a) }
+        }
+        .ForwardDelete => {
+            if a == b && b == f.value.len { return .None }
+            if a == b { b = f.value.next_grapheme(b) }
+        }
+        .Cut => if a == b { return .None }
+        .Type => {}
+        .Paste => {}
+        .Commit => {}
+    }
+    .Some(EditSpan { start: a, end: b })
+}
+
+@derive(Copy, Eq)
+pub struct Selection { pub field: ui.Id, pub anchor: u64, pub caret: u64 }
+
+/// Snapshot only the focused control. Preserve selection direction when
+/// pointer or keyboard motion has not produced an edit yet.
+pub fn focused_selection<Msg: std.Storable>(scene: ui.Scene<Msg>) -> Option<Selection> {
+    let .Some(caret) = scene.eph.caret else { return .None }
+    let field = scene.focused()
+    if field.is_none() || caret.field != field { return .None }
+    let head = caret.at.to_u64()
+    let anchor = if scene.eph.selection is .Some(span) && span.field == field { span.anchor.to_u64() } else { head }
+    .Some(Selection { field, anchor, caret: head })
+}
+
+pub fn Selection.sync(sel: Selection, mut f: ui.TextField) -> bool {
+    if f.selection.anchor == sel.anchor && f.selection.caret == sel.caret { return false }
+    f.select(sel.anchor, sel.caret)
+    true
+}

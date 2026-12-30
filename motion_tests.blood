@@ -1,0 +1,77 @@
+namespace ashlardisplay
+
+priv fn frame_at(mut w: ui.Scene<Msg>, mut s: State, ns: u64) {
+    w.input_with(mut s, .Tick { now_ns: ns }, draw, on_test)
+    w.invalidate()
+    let host = ui.FakeShell {}
+    let _ = w.step_with(s, mut host, ui.OutlineText {}, draw)
+}
+
+test "interrupted navigation removes the old page and the new field accepts input immediately" {
+    for pref in [ui.MotionPref.Full, ui.MotionPref.Instant] {
+        let s = sample()
+        let w = ui.Scene.open<Msg>(1024, 980.0, 760.0)
+        w.prefer(pref)
+        frame_at(mut w, mut s, 1000000)
+        assert !w.wants_frame_now()
+        s.mounted = true
+        let root = ui.key("window").child("root")
+        let side = root.child("side")
+        assert dracula.testing.click(mut w, mut s, side.child("sound").child("action"), draw, on_test)
+        frame_at(mut w, mut s, 16000000)
+        frame_at(mut w, mut s, 48000000)
+        let sound = root.child("p_sound")
+        let .Some(i) = w.slab.shown.find(sound) else { assert false; return }
+        let alpha = w.slab.shown.alpha[i]
+        if pref is .Full { assert alpha > 0.0 && alpha < 1.0 && w.wants_frame_now() }
+        else { assert alpha == 1.0 && !w.wants_frame_now() }
+        assert dracula.testing.click(mut w, mut s, side.child("p40").child("action"), draw, on_test)
+        frame_at(mut w, mut s, 60000000)
+        assert w.slab.shown.find(sound) is .None
+        let field = root.child("p_plugin40").child("body").child("card1").child("l0").child("f9")
+        w.input_with(mut s, .Focus { id: field }, draw, on_test)
+        assert w.focused() == field
+        w.input_with(mut s, .Commit { text: "音響" }, draw, on_test)
+        frame_at(mut w, mut s, 1000000000)
+        assert w.focused() == field && s.typed_id == 40u32 && s.typed_item == 9
+        assert s.typed.contains("音響")
+    }
+}
+
+test "expansion can be interrupted by reduced motion without losing the scene name" {
+    let s = sample()
+    s.page = .Scenes
+    s.scenes = [Scene { id: 1u32, name: "Studio", have: 3 }]
+    let w = ui.Scene.open<Msg>(1024, 980.0, 760.0)
+    w.prefer(.Full)
+    frame_at(mut w, mut s, 1000000)
+    s.mounted = true
+    let card = ui.key("window").child("root").child("p_scenes").child("body").child("s1")
+    w.input_with(mut s, .Activate { id: card.child("top").child("edit") }, draw, on_test)
+    frame_at(mut w, mut s, 16000000)
+    assert s.editing == 1u32 && w.wants_frame_now()
+    let name = card.child("more").child("rename").child("name")
+    w.input_with(mut s, .Focus { id: name }, draw, on_test)
+    w.input_with(mut s, .Commit { text: "夜間" }, draw, on_test)
+    w.prefer(.Instant)
+    frame_at(mut w, mut s, 32000000)
+    assert !w.wants_frame_now() && w.focused() == name && s.typed.contains("夜間")
+}
+
+test "leaving a page cancels interaction locks without committing a display move" {
+    let s = sample()
+    s.open = A_OUT
+    s.live = true
+    s.haul = 7u32
+    navigate(mut s, .Settings)
+    assert s.open == 0 && !s.live && s.haul == 0u32
+    assert s.page == .Settings && s.put_x == 0 && s.put_y == 0
+}
+
+test "shortcut captions preserve all ranges and punctuation" {
+    assert vk_name(48) == "0" && vk_name(57) == "9"
+    assert vk_name(65) == "A" && vk_name(90) == "Z"
+    assert vk_name(112) == "F1" && vk_name(123) == "F12"
+    assert vk_name(187) == "+" && vk_name(189) == "-"
+    assert vk_name(91) == "Key 91" && hotkey_text(0) == ""
+}
