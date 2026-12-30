@@ -9,8 +9,23 @@
 
 static int visible = 1, arms, stops, reject;
 static int level, changes, partial, synced;
-static int invalidate(const RECT *r) { partial = r != NULL; return 1; }
+static int remaining, app_level, invalidations;
+static const wchar_t *scene_label = L"Work";
+#define display_get(id,f) ((f) == D_REVERT ? remaining : 0)
+#define display_count() 0
+#define plugin_count() 0
+#define scene_count() 1
+#define scene_id(i) 1u
+#define scene_get(id,f) 0
+#define scene_name(id,out,cap) wcscpy_s(out,cap,scene_label)
+#define audio_count(kind) ((kind) == K_APP)
+#define audio_id(kind,i) 3u
+#define audio_get(kind,id,f) ((f) == A_LEVEL ? app_level : 0)
+#define audio_text(kind,id,out,cap) 0
+static int invalidate(const RECT *r) { ++invalidations; partial = r != NULL; return 1; }
 #define InvalidateRect(h,r,clear) invalidate(r)
+#define UpdateWindow(h) abort()
+#define SetWindowPos(...) abort()
 #define display_set(id,f,v) (level = (v), ++changes)
 #define display_allow_zero() 0
 #define cfg_int(key,fallback) (!wcscmp(key, L"sync") ? synced : (fallback))
@@ -23,6 +38,39 @@ static int invalidate(const RECT *r) { partial = r != NULL; return 1; }
 // Same UTF-8 spans as the Blood service. Preview never writes the real preference.
 extern bool ash_tray_text(const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t);
 #define LABEL(s) (const uint8_t *)(s), sizeof(s) - 1
+
+static int check_label_fonts(float scale) {
+    K = scale;
+    // Switch languages at the same DPI, including on runners without CJK fonts.
+    for (int i = 1; i <= 3; ++i) {
+        int choice = i % 3;
+        lang_preview(choice + 1);
+        fonts();
+        const wchar_t *family = NULL;
+        if (choice == 1) family = face(L"Microsoft JhengHei UI", NULL);
+        if (choice == 2) family = face(L"Microsoft YaHei UI", NULL);
+        CHECK(form_lang == choice && form_k == scale);
+        for (int f = F_BODY; f <= F_SMALL; ++f) {
+            CHECK(forms[f] && label_font(f, L"BenQ EW3280U") == forms[f]);
+            CHECK(label_font(f, L"100%") == forms[f]);
+            HFONT selected = label_font(f, choice == 2 ? L"麦克风" : L"麥克風");
+            CHECK(label_font(f, choice == 2 ? L"收起" : L"收合") == selected);
+            CHECK(label_font(f, L"HDMI 1 電視") == selected);
+            if (family) {
+                LOGFONTW actual, original;
+                CHECK(GetObjectW(selected, sizeof actual, &actual));
+                CHECK(GetObjectW(forms[f], sizeof original, &original));
+                CHECK(!_wcsicmp(actual.lfFaceName, family));
+                CHECK(actual.lfHeight == original.lfHeight && actual.lfWeight == original.lfWeight);
+            }
+            if (!choice) CHECK(!chinese[f] && selected == forms[f]);
+        }
+        CHECK(label_font(F_SIGN, L"\xE720") == forms[F_SIGN]);
+    }
+    release_fonts();
+    CHECK(!chinese[F_SMALL] && !forms[F_SMALL]);
+    return 0;
+}
 
 // Compare the strip painter against drawing the same track directly into
 // a full-sized panel, including the text and antialiasing at fractional DPI.
@@ -63,6 +111,32 @@ static int check_strip(float scale, int value) {
 }
 
 int main(void) {
+    CHECK(needs_meters(0, 31) && needs_meters(0, 2) && needs_meters(0, 4) && needs_meters(0, 8));
+    CHECK(!needs_meters(SCN_APPLY, 31) && !needs_meters(D_ROT, 31) && !needs_meters(0, 17));
+    lang_preview(1);
+    last_stamp = panel_stamp();
+    // One minute of 400 ms timer messages. No window or graphics device required.
+    for (int i = 0; i < 150; ++i) proc(NULL, WM_TIMER, 1, 0);
+    CHECK(!invalidations);
+    app_level = 20;
+    CHECK(panel_changed(panel_stamp()) && !panel_changed(panel_stamp()));
+    app_level = 0;
+    CHECK(panel_changed(panel_stamp()));
+    pick.kind = K_SCENE; pick.f = SCN_APPLY;
+    last_stamp = panel_stamp();
+    for (int i = 0; i < 150; ++i) {
+        app_level = i % 2 ? 30 : 0;
+        proc(NULL, WM_TIMER, 1, 0);
+    }
+    CHECK(!invalidations);
+    scene_label = L"Study";
+    CHECK(panel_changed(panel_stamp()) && !panel_changed(panel_stamp()));
+    remaining = 15;
+    CHECK(panel_changed(panel_stamp()));
+    remaining = 14;
+    CHECK(panel_changed(panel_stamp()));
+    remaining = 0; app_level = 0; pick.f = 0;
+    puts("ok: no idle tray redraws, meter transitions, silent Scenes menu and display confirmation");
     CHECK(valid_order(54321) == 54321 && valid_order(51234) == 51234);
     CHECK(valid_order(12245) == 12345 && valid_order(-12345) == 12345);
     CHECK(valid_order(0) == 12345 && valid_order(123456) == 12345);
@@ -85,6 +159,8 @@ int main(void) {
         CHECK(said_n == 1 && !wcscmp(said[0].s, L"Sound"));
     }
     printf("ok: English, Traditional and Simplified Chinese tray labels, literal scene names\n");
+    CHECK(!check_label_fonts(1) && !check_label_fonts(1.25f) && !check_label_fonts(1.5f) && !check_label_fonts(2));
+    puts("ok: Chinese tray fonts, fallback, Latin labels, icons and language switching at four DPI scales");
     // Idle and dry passes are stable. A wheel or keyboard update starts a timer.
     pace = 0.25f;
     CHECK(ease(1, 0.3f) == 0.3f && !moving);

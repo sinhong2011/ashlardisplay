@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.1 - 2026-12-30
+
+### Highlights
+
+- **Lower CPU use while the tray panel is open.** The panel skips redraws when nothing changes. The mixer uses Windows notifications for playback and volume changes. Opening the Scenes menu stops meter sampling unless the main Sound page still needs it.
+- **See what the brightness slider controls.** Picture explains when the slider uses DDC/CI or dims the desktop. A warning appears if a monitor rejects a brightness change or its reported HDR brightness doesn’t match the request.
+- **Identify more threads in a process monitor.** The tray panel, main window, updater, plugin discovery and EQ streams now have descriptive names.
+
+### Fixes
+
+- **Keep and Go back stay visible after rotating a display.** The confirmation stays at the top of the main window while you scroll or switch pages. Select Keep within 15 seconds to save the layout.
+- **Small Chinese labels are easier to read in the tray.** Microphone and Show less now use the same Chinese font selection as other labels.
+
 ## 0.8.0 - 2026-12-30
 
 ### Highlights

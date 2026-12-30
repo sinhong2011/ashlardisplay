@@ -39,9 +39,13 @@ jobs:
         run: blood test --engine native --frozen
       - name: Test compact build staging
         run: ./tools/test-build-stage.ps1
-      - name: Test brightness, scenes and CLI without hardware
+      - name: Test idle audio, brightness, scenes and CLI without hardware
         run: |
           New-Item -ItemType Directory -Force .blood | Out-Null
+          clang -std=c23 -DCOBJMACROS -DUNICODE -D_UNICODE -D_CRT_SECURE_NO_WARNINGS tools/test-audio-idle.c -o .blood/test-audio-idle.exe -luser32 -lole32 -lruntimeobject -lshlwapi -lversion -lmmdevapi
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./.blood/test-audio-idle.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           clang -std=c23 tools/test-brightness.c -o .blood/test-brightness.exe -luser32 -lgdi32 -ldxva2
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./.blood/test-brightness.exe

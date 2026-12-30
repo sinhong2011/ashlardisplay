@@ -1,7 +1,7 @@
 Package {
     name: "ashlardisplay"
     windows: Windows { icon: "native/app.ico" }
-    version: "0.8.0"
+    version: "0.8.1"
     entry: "ashlardisplay.main"
     deps: [
         Dep { name: "dracula", allow_ffi: true }

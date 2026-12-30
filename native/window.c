@@ -168,6 +168,7 @@ static int changed(int page) {
         for (int i = 0; i < n; i++) {
             uint32_t id = ash_id(k, i);
             stamp = mix(stamp, id);
+            if (k == K_DISPLAY) stamp = mix(stamp, display_get(id, D_DDC_UNCONFIRMED));
             int last = k == K_DISPLAY ? D_CURVE : page == PAGE_SOUND ? A_ON : A_OUT;
             for (int f = 0; f <= last; f++) stamp = mix(stamp, ash_get(k, id, f));
         }
@@ -182,18 +183,23 @@ static int changed(int page) {
 int32_t ash_changes(uint32_t page) {
     static ULONGLONG next, reconcile;
     static uint32_t last_page;
-    static BOOL last_motion = TRUE;
+    static BOOL last_motion = TRUE, watching;
     ULONGLONG now = GetTickCount64();
     if (page == last_page && now < next) return 0;
     next = now + 500;
+    last_page = page;
     if (WaitForSingleObject(owner, 0) != WAIT_TIMEOUT) ExitProcess(2);
-    if (!main_visible()) return 0;
+    if (!main_visible()) {
+        if (watching) call(UI_CHANGED, -1, 0, 0, 0, 0);
+        watching = FALSE;
+        return 0;
+    }
+    watching = page == PAGE_SOUND;
     int changed = call(UI_CHANGED, (int)page, 0, 0, 0, 0);
     BOOL motion = TRUE;
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &motion, 0);
     changed |= motion != last_motion;
     last_motion = motion;
-    last_page = page;
     // Always read the first snapshot in a new child, even when the resident
     // retained the same fingerprint. Reconcile untracked labels periodically.
     if (!changed && now < reconcile) return 0;
@@ -206,7 +212,7 @@ static int serve(Exchange *x, DWORD child, int *hidden) {
     uint32_t id = x->id, n = x->length;
     if (n > sizeof x->bytes) return 0;
     switch (x->op) {
-    case UI_CHANGED: return changed(k);
+    case UI_CHANGED: if (k < 0) { audio_watch(0); return 0; } return changed(k);
     case UI_ATTACH: {
         DWORD pid = 0;
         HWND h = x->window;
@@ -290,6 +296,7 @@ int32_t ash_entry(void) {
     wchar_t **args = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!args) return 2;
     if (argc == 6 && !wcscmp(args[1], L"--ashlar-window")) {
+        SetThreadDescription(GetCurrentThread(), L"Ashlar.Main window");
         HANDLE map = (HANDLE)(uintptr_t)wcstoull(args[2], NULL, 16);
         request = (HANDLE)(uintptr_t)wcstoull(args[3], NULL, 16);
         answer = (HANDLE)(uintptr_t)wcstoull(args[4], NULL, 16);
@@ -309,6 +316,7 @@ int32_t ash_entry(void) {
     LocalFree(args);
     int status = ash_cli();
     if (status >= 0) return status;
+    SetThreadDescription(GetCurrentThread(), L"Ashlar.Window supervisor");
     update_begin();
     ash_start();
     Session session = {0};

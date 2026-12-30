@@ -99,6 +99,28 @@ test "SDR slider requires both active HDR and a readable white level" {
     assert off.rect_of(light.child("sdr")) == .None
 }
 
+test "the main brightness slider controls SDR hardware and HDR exposes a separate backlight" {
+    let s = sample()
+    s.pick = 7u32
+    let w = ui.Scene.open<Msg>(1024, 980.0, 1200.0)
+    let sh = ui.FakeShell {}
+    let card = ui.key("window").child("root").child("p_displays").child("body").child("d7")
+    let backlight = card.child("picture").child("backlight")
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.rect_of(card.child("ddc_status")) == .None
+    s.displays[0].bright = 50
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.rect_of(card.child("ddc_status")) != .None
+    assert w.rect_of(backlight) == .None
+    s.displays[0].hdr = true
+    s.displays[0].ddc_unconfirmed = true
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.rect_of(card.child("ddc_status")) != .None
+    assert w.rect_of(backlight) != .None
+}
+
 test "choosing an output device clears the previous one" {
     let s = sample()
     apply(mut s, DEVICE, 2u32, A_DEFAULT, 1)
@@ -227,8 +249,30 @@ test "an opened display card and the keep question draw" {
     let w = ui.Scene.open<Msg>(512, 900.0, 640.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-    let body = ui.key("window").child("root").child("p_displays").child("body")
-    w.input_with(mut s, .Activate { id: body.child("confirm").child("line").child("keep") }, draw, on_test)
+    let keep = ui.key("window").child("confirm").child("line").child("keep")
+    w.input_with(mut s, .Activate { id: keep }, draw, on_test)
+    assert s.revert == 0
+}
+
+test "rotation confirmation stays above a scrolled page and follows navigation" {
+    let s = sample()
+    let w = ui.Scene.open<Msg>(1024, 900.0, 520.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let buttons = ui.key("window").child("confirm").child("line")
+    assert w.rect_of(buttons.child("keep")) == .None
+    w.input_with(mut s, .Wheel { x: 380.0, y: 410.0, dy: 540.0 }, draw, on_test)
+    s.revert = 15
+    for page in [Page.Displays, Page.Scenes, Page.Sound, Page.Settings] {
+        s.page = page
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        for key in ["back", "keep"] {
+            let r = w.rect_of(buttons.child(key)) ?? ui.Rect.zero()
+            assert r.w > 0.0 && r.h > 0.0 && r.y >= 0.0 && r.y + r.h <= 74.0
+        }
+    }
+    w.input_with(mut s, .Activate { id: buttons.child("back") }, draw, on_test)
     assert s.revert == 0
 }
 

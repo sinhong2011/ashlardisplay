@@ -44,6 +44,7 @@ const D_BRIGHT: i32 = 4
 const D_SDR: i32 = 11
 const D_CONTRAST: i32 = 5
 const D_HDR: i32 = 7
+const D_REVERT: i32 = 8
 const D_KEEP: i32 = 9
 const D_LEVEL: i32 = 12
 const D_PRIMARY: i32 = 3
@@ -66,6 +67,7 @@ const D_RATIO: i32 = 30
 const D_CURVE: i32 = 31
 const D_MODEL: i32 = 32
 const D_IDENTIFY: i32 = 33
+const D_DDC_UNCONFIRMED: i32 = 34
 const D_INPUT_AT: i32 = 400
 const A_VOL: i32 = 0
 const A_MUTE: i32 = 1
@@ -145,6 +147,7 @@ struct Display {
     primary: bool = false
     level: i32 = 100
     bright: i32 = -1
+    ddc_unconfirmed: bool = false
     sdr: i32 = -1
     contrast: i32 = -1
     hdr_ok: bool = false
@@ -223,6 +226,7 @@ fn read_displays() -> Vec<Display> needs { Native } {
             primary: Native.get(DISPLAY, id, 3) == 1
             level: Native.get(DISPLAY, id, D_LEVEL)
             bright: Native.get(DISPLAY, id, D_BRIGHT)
+            ddc_unconfirmed: Native.get(DISPLAY, id, D_DDC_UNCONFIRMED) == 1
             sdr: Native.get(DISPLAY, id, D_SDR)
             contrast: Native.get(DISPLAY, id, D_CONTRAST)
             hdr_ok: Native.get(DISPLAY, id, 6) == 1

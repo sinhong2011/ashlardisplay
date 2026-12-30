@@ -21,7 +21,7 @@
 typedef struct {
     uint32_t id; wchar_t gdi[32]; wchar_t name[80];
     int w, h, hz, primary, bright, contrast, sdr, bmax, cmax, hdr_ok, hdr;
-    int hz_n, hz_at[MAX_HZ], silent, verify_bright;
+    int hz_n, hz_at[MAX_HZ], silent, verify_bright, ddc_unconfirmed;
     int res_n, res[MAX_RES], rot, off, x, y;        // sizes are packed as width << 16 | height
     int scale, scale_n, scale_at[MAX_SCALE];
     int input, input_n, input_at[MAX_IN];           // DDC/CI VCP 0x60 input source
@@ -450,6 +450,14 @@ static DWORD raw_brightness(int value, int max) {
     // Even 1% can round to hardware zero on a coarse DDC scale.
     return !raw && (value > 0 || !display_allow_zero()) ? 1 : raw;
 }
+// Compare against what the hardware scale can represent. An acknowledged
+// write alone doesn't tell us whether an HDR preset accepted the change.
+static void check_backlight(Disp *d, int value, int max) {
+    int expected = pct(raw_brightness(d->bright, d->bmax), d->bmax);
+    d->verify_bright = 0;
+    d->ddc_unconfirmed = value < 0 || value != expected;
+    if (value >= 0) { d->bright = value; d->bmax = max; }
+}
 static int level_read(const Disp *d) {
     const Level *l = level_of(d->id); int b = base_of(d);
     if (l && l->base == b) return l->level;
@@ -504,6 +512,7 @@ static DWORD WINAPI run(void *arg) {
         int visible = look || main_visible() || panel_visible();
         EnterCriticalSection(&W.cs);
         int changed = rescan, need = rescan || now - last >= (visible ? 60000 : 300000);
+        int confirming = revert.on;
         rescan = 0;
         LeaveCriticalSection(&W.cs);
         if (need) {
@@ -518,6 +527,7 @@ static DWORD WINAPI run(void *arg) {
                 if (!d[i].id) d[i].id = ash_hash(d[i].gdi);
                 Disp *o = find(was, wn, d[i].id);   // hold the last values until the monitor answers
                 if (o) {
+                    if (o->hdr == d[i].hdr) d[i].ddc_unconfirmed = o->ddc_unconfirmed;
                     d[i].bright = o->bright; d[i].contrast = o->contrast; d[i].bmax = o->bmax; d[i].cmax = o->cmax; d[i].silent = o->silent;
                     d[i].input = o->input; d[i].input_n = o->input_n; memcpy(d[i].input_at, o->input_at, sizeof o->input_at);
                     d[i].vol = o->vol; d[i].vmax = o->vmax; d[i].mute = o->mute; d[i].mute_ok = o->mute_ok; d[i].mute_was = o->mute_was;
@@ -529,7 +539,9 @@ static DWORD WINAPI run(void *arg) {
             for (int i = 0; i < n; i++) pic_apply(&d[i], 0); // a mode change resets the ramp
             publish(d, n);                          // names and modes first; DDC reads are slow
             if (added) scene_event(SCN_EV_CONNECT);
-            for (int i = 0; i < n; i++) {
+            // Keep and Go back must not queue behind slow DDC probes.
+            // Both decisions already request another scan.
+            for (int i = 0; i < n && !confirming; i++) {
                 if (d[i].silent && !changed) continue; // a screen without DDC/CI takes seconds to time out
                 d[i].bright = vcp_read(&d[i], 0x10, &d[i].bmax);
                 d[i].contrast = d[i].bmax ? vcp_read(&d[i], 0x12, &d[i].cmax) : -1;
@@ -549,10 +561,12 @@ static DWORD WINAPI run(void *arg) {
         for (int i = 0; i < qn; i++) {
             Disp *p = find(d, n, q[i].id); if (!p) continue;
             if (q[i].bright >= 0 && p->has_phys && p->bmax > 0) {
+                p->verify_bright = 0;
                 if (SetVCPFeature(p->phys, 0x10, raw_brightness(q[i].bright, p->bmax))) {
                     p->bright = q[i].bright;
                     p->verify_bright = p->hdr;
-                }
+                    p->ddc_unconfirmed = 0;
+                } else p->ddc_unconfirmed = 1;
             }
             if (q[i].contrast >= 0 && p->cmax && SetVCPFeature(p->phys, 0x12, (DWORD)(q[i].contrast * p->cmax + 50) / 100)) p->contrast = q[i].contrast;
             if (q[i].input > 0 && p->has_phys && SetVCPFeature(p->phys, 0x60, (DWORD)q[i].input)) p->input = q[i].input;
@@ -625,8 +639,8 @@ static DWORD WINAPI run(void *arg) {
             for (int i = 0; i < n; i++) {
                 if (d[i].verify_bright) {
                     int max, value = vcp_read(&d[i], 0x10, &max);
-                    d[i].verify_bright = 0;
-                    if (value >= 0) { d[i].bright = value; d[i].bmax = max; updated = 1; }
+                    check_backlight(&d[i], value, max);
+                    updated = 1;
                 }
                 if ((look || main_visible() || panel_visible()) && d[i].hdr && d[i].sdr >= 0) {
                     int value = sdr_read(&d[i]);
@@ -672,6 +686,7 @@ int display_get(uint32_t id, int f) {
         case D_INPUT: v = d->input; break; case D_INPUT_N: v = d->input_n; break;
         case D_VOL: v = d->vol; break; case D_MUTE: v = d->mute; break;
         case D_CURVE: v = curve_of(id); break;
+        case D_DDC_UNCONFIRMED: v = d->ddc_unconfirmed; break;
         case D_WARM: case D_GAMMA: case D_SOFT: case D_RATIO: { const Pic *p = pic_of(id); v = !p ? -1 : f == D_WARM ? p->warm : f == D_GAMMA ? p->gamma : f == D_SOFT ? p->soft : p->ratio; break; }
         default:
             if (f >= D_HZ_AT && f < D_HZ_AT + d->hz_n) v = d->hz_at[f - D_HZ_AT];

@@ -197,6 +197,7 @@ static IAudioClient *render_client(IMMDevice *d, const WAVEFORMATEX *fmt) {
     return out;
 }
 static DWORD WINAPI engine(void *arg) {
+    SetThreadDescription(GetCurrentThread(), L"Ashlar.EQ stream");
     Run *r = arg; const WAVEFORMATEX fmt = { WAVE_FORMAT_IEEE_FLOAT, 2, RATE, RATE * 8, 8, 32, 0 };
     IMMDeviceEnumerator *en = NULL; IMMDevice *d = NULL; IAudioClient *in = NULL, *out = NULL; IAudioCaptureClient *cap = NULL; IAudioRenderClient *ren = NULL;
     HANDLE ev = CreateEventW(NULL, FALSE, FALSE, NULL); UINT32 room = 0; DWORD task = 0; HANDLE mm = NULL;
