@@ -10,9 +10,16 @@
 #define MAX_S 8
 #define MAX_G 96
 typedef struct { int kind; uint32_t id; int f, v; } Goal;
-typedef struct { int used, icon, skip, missed, live, n, hotkey, sched, time_val, events, last_fired; wchar_t name[32], app[128]; Goal g[MAX_G]; } Scene;
+typedef struct { int used, icon, skip, missed, live, n, hotkey, sched, time_val, events, last_fired, restore; wchar_t name[32], app[128]; Goal g[MAX_G]; } Scene;
 static Scene S[MAX_S]; static SRWLOCK lock = SRWLOCK_INIT; // held before any other subsystem's lock, never after
 static HANDLE wake, thread; static int want = -1, busy = -1, pending_ev = 0; static ULONGLONG looked, ev_at;
+// The worker owns the running process handle. Only the queued handle is shared.
+static HANDLE queued_app;
+static wchar_t last_app[128];
+static void discard_queued(void) {
+    if (queued_app) CloseHandle(queued_app);
+    queued_app = NULL;
+}
 
 typedef struct { uint32_t id; int n; AshItem it[MAX_ITEMS]; } Reader; // one plugin's items, read once per round
 static int part(int kind) { return kind == K_DISPLAY ? 1 : kind == K_DEVICE ? 2 : 4; }
@@ -64,6 +71,7 @@ static void save(int i) {                           // lock held
     t[0] = 0; at = 0;
     for (const wchar_t *c = s->app; *c; c++) at += (size_t)swprintf_s(t + at, _countof(t) - at, L"%04x", *c);
     cfg_set_text_in(sec, L"app", t);
+    cfg_set_text_in(sec, L"restore", s->restore ? L"1" : L"0");
 }
 static void load(int i) {
     static wchar_t t[MAX_G * 48]; wchar_t sec[16]; Scene *s = &S[i]; int n = 0; unsigned c; swprintf_s(sec, 16, L"scene%d", i + 1);
@@ -76,6 +84,7 @@ static void load(int i) {
     if (s->sched < 0 || s->sched > 3) s->sched = 0;
     cfg_text_in(sec, L"time", t, _countof(t)); s->time_val = _wtoi(t);
     cfg_text_in(sec, L"events", t, _countof(t)); s->events = _wtoi(t) & 3;
+    cfg_text_in(sec, L"restore", t, _countof(t)); s->restore = _wtoi(t) == 1;
     cfg_text_in(sec, L"app", t, _countof(t)); n = 0;
     for (wchar_t *p = t; n < 127 && wcslen(p) >= 4 && swscanf_s(p, L"%4x", &c) == 1 && c >= 32; p += 4) s->app[n++] = (wchar_t)c;
     s->app[n] = 0;
@@ -90,7 +99,7 @@ static void put(const Goal *g) {
     if (g->kind == K_DISPLAY) display_set_one(g->id, g->f, g->v); else if (g->kind == K_DEVICE) audio_set(K_DEVICE, g->id, g->f, g->v); else plugin_set(g->id, g->f - PL_ITEM_AT, g->v);
 }
 static int stopped(void) { AcquireSRWLockShared(&lock); int w = want; ReleaseSRWLockShared(&lock); return g_stop || w >= 0; }
-static int run_one(const Scene *s) {                // returns how many values could not be set
+static int run_one(const Scene *s, HANDLE app) {                // returns how many values could not be set
     static struct { Goal g; int tries, held, done; ULONGLONG last; } G[MAX_G]; static Reader r; int n = 0, missed = 0, slow = 0; ULONGLONG t0 = GetTickCount64();
     r.id = 0;
     for (int i = 0; i < s->n; i++) if (!(s->skip & part(s->g[i].kind))) { memset(&G[n], 0, sizeof G[n]); G[n].g = s->g[i]; int now = now_of(&r, &G[n].g); slow |= G[n].g.kind == K_PLUGIN && !same(&r, &G[n].g, now) && r.n > 0; n++; }
@@ -118,7 +127,8 @@ static int run_one(const Scene *s) {                // returns how many values c
             put(g); G[i].tries++; G[i].last = GetTickCount64();
         }
         if (!left || t > room || stopped()) break;
-        WaitForSingleObject(wake, 500);
+        HANDLE signals[] = { wake, app };
+        if (WaitForMultipleObjects(app ? 2 : 1, signals, FALSE, 500) == WAIT_OBJECT_0 + 1) break;
     }
     for (int i = 0; i < n; i++) missed += !G[i].done && !G[i].held;
     return missed;
@@ -191,6 +201,45 @@ static DWORD schedule_delay(SYSTEMTIME st) {        // same clock sample as chec
     }
     return INFINITE;
 }
+// Temporary scenes share a baseline across focus changes. Only the categories
+// touched by a temporary scene are restored. A later explicit choice wins.
+typedef struct { int index; HANDLE process; wchar_t file[128]; } Watch;
+static Watch watching[MAX_S];
+static int watches;
+static Scene before;
+
+static void drop_watch(int at) {
+    CloseHandle(watching[at].process);
+    watches--;
+    memmove(&watching[at], &watching[at + 1], (watches - at) * sizeof(Watch));
+}
+static void cancel_restore(void) {
+    while (watches) drop_watch(watches - 1);
+    before.n = 0;
+}
+static int scope(const Scene *s) {
+    int parts = 0;
+    for (int k = 0; k < s->n; k++) parts |= part(s->g[k].kind);
+    return parts & ~s->skip;
+}
+static void watch_app(int i, HANDLE process) {       // lock held
+    int mask = scope(&S[i]), fresh = mask & ~scope(&before);
+    if (fresh) {
+        Scene snapshot = {0}; take(&snapshot);
+        for (int k = 0; k < snapshot.n; k++) {
+            Goal g = snapshot.g[k];
+            if (fresh & part(g.kind)) add(&before, g.kind, g.id, g.f, g.v);
+        }
+    }
+    for (int k = 0; k < watches; k++) if (watching[k].index == i) { drop_watch(k); break; }
+    Watch *w = &watching[watches++];
+    w->index = i; w->process = process;
+    wcscpy_s(w->file, _countof(w->file), S[i].app);
+}
+static int watch_valid(const Watch *w) {
+    Scene *s = &S[w->index];
+    return s->used && s->restore && !_wcsicmp(s->app, w->file);
+}
 static DWORD WINAPI run(void *arg) {
     (void)arg; static Scene s;
     SetThreadDescription(GetCurrentThread(), L"Ashlar.Scenes");
@@ -198,15 +247,58 @@ static DWORD WINAPI run(void *arg) {
         AcquireSRWLockExclusive(&lock);
         SYSTEMTIME st; GetLocalTime(&st);
         if (want < 0) want = check_schedule(st);
-        int i = want; want = -1;
-        if (i >= 0) { s = S[i]; if (!s.used) i = -1; }
+        int i = want, restore = 0; want = -1;
+        if (i >= 0 && !S[i].used) { discard_queued(); i = -1; }
+        if (watches && !watch_valid(&watching[watches - 1])) cancel_restore();
+        if (i >= 0) {
+            if (!queued_app) cancel_restore();
+            else if (WaitForSingleObject(queued_app, 0) != WAIT_TIMEOUT) { discard_queued(); i = -1; }
+            else { watch_app(i, queued_app); queued_app = NULL; }
+        }
+        if (i < 0 && watches && WaitForSingleObject(watching[watches - 1].process, 0) == WAIT_OBJECT_0) {
+            if (!_wcsicmp(last_app, watching[watches - 1].file)) last_app[0] = 0;
+            do { drop_watch(watches - 1); }
+            while (watches && (!watch_valid(&watching[watches - 1]) ||
+                   WaitForSingleObject(watching[watches - 1].process, 0) != WAIT_TIMEOUT));
+            // Restore the previous app's scene if it is still running. Revert
+            // any additional categories used only by the app which just quit.
+            if (watches) i = watching[watches - 1].index;
+            else { s = before; before.n = 0; restore = 1; }
+        }
+        if (i >= 0) {
+            s = S[i];
+            if (watches) {
+                int mask = scope(&s);
+                s.skip = 0; s.n = 0;
+                for (int k = 0; k < S[i].n; k++) {
+                    Goal g = S[i].g[k];
+                    if (mask & part(g.kind)) add(&s, g.kind, g.id, g.f, g.v);
+                }
+                for (int k = 0; k < before.n; k++) {
+                    Goal g = before.g[k];
+                    if (!(mask & part(g.kind))) add(&s, g.kind, g.id, g.f, g.v);
+                }
+            }
+        }
         busy = i;
         DWORD wait_ms = schedule_delay(st);
+        HANDLE app = watches ? watching[watches - 1].process : NULL;
         ReleaseSRWLockExclusive(&lock);
-        if (i < 0) { WaitForSingleObject(wake, (DWORD)wait_ms); continue; }
-        int missed = run_one(&s);
-        AcquireSRWLockExclusive(&lock); busy = -1; looked = 0; if (S[i].used && want < 0) S[i].missed = missed; ReleaseSRWLockExclusive(&lock);
+        if (i < 0 && !restore) {
+            HANDLE signals[] = { wake, app };
+            WaitForMultipleObjects(app ? 2 : 1, signals, FALSE, wait_ms);
+            continue;
+        }
+        int missed = run_one(&s, app);
+        AcquireSRWLockExclusive(&lock);
+        busy = -1; looked = 0;
+        if (i >= 0 && S[i].used && want < 0) S[i].missed = missed;
+        ReleaseSRWLockExclusive(&lock);
     }
+    AcquireSRWLockExclusive(&lock);
+    cancel_restore();
+    discard_queued();
+    ReleaseSRWLockExclusive(&lock);
     return 0;
 }
 void scene_event(int ev) {
@@ -248,7 +340,7 @@ int scene_get(uint32_t id, int f) {
         if (f == SCN_ACTIVE) look();
         if (f == SCN_HAS) { v = 0; for (int k = 0; k < s->n; k++) v |= part(s->g[k].kind); }
         else v = f == SCN_ICON ? s->icon : f == SCN_ACTIVE ? s->live : f == SCN_BUSY ? busy == i || want == i : f == SCN_MISSED ? s->missed : f == SCN_SKIP ? s->skip
-            : f == SCN_HOTKEY ? s->hotkey : f == SCN_SCHED ? s->sched : f == SCN_TIME ? s->time_val : f == SCN_EVENTS ? s->events : -1;
+            : f == SCN_HOTKEY ? s->hotkey : f == SCN_SCHED ? s->sched : f == SCN_TIME ? s->time_val : f == SCN_EVENTS ? s->events : f == SCN_RESTORE ? s->restore : -1;
     }
     ReleaseSRWLockExclusive(&lock); return v;
 }
@@ -256,26 +348,30 @@ void scene_set(uint32_t id, int f, int v) {
     int i = (int)id - 1, hk_changed = 0; if (id < 1 || id > MAX_S) return;
     AcquireSRWLockExclusive(&lock); Scene *s = &S[i]; looked = 0;
     if (s->used) {
-        if (f == SCN_APPLY) { want = i; s->missed = 0; }
+        if (f == SCN_APPLY) { discard_queued(); want = i; s->missed = 0; }
         else if (f == SCN_ICON) { s->icon = v; save(i); }
         else if (f == SCN_SKIP) { s->skip = v & 7; save(i); }
         else if (f == SCN_HOTKEY) { s->hotkey = v; hk_changed = 1; save(i); }
         else if (f == SCN_SCHED) { s->sched = v < 0 ? 0 : v > 3 ? 3 : v; s->last_fired = 0; if (s->sched == 1 && (s->time_val < 0 || s->time_val >= 1440)) s->time_val = 22 * 60; else if (s->sched >= 2 && (s->time_val < -120 || s->time_val > 120)) s->time_val = 0; save(i); }
         else if (f == SCN_TIME) { s->time_val = s->sched == 1 ? (v < 0 ? 0 : v >= 1440 ? 1439 : v) : (v < -120 ? -120 : v > 120 ? 120 : v); s->last_fired = 0; save(i); }
         else if (f == SCN_EVENTS) { s->events = v & 3; save(i); }
+        else if (f == SCN_RESTORE) {
+            s->restore = v && *s->app;
+            if (!s->restore && want == i && queued_app) { discard_queued(); want = -1; }
+            save(i);
+        }
         else if (f == SCN_STORE) { take(s); save(i); }
-        else if (f == SCN_DELETE) { hk_changed = s->hotkey != 0 || s->app[0]; memset(s, 0, sizeof *s); if (want == i) want = -1; save(i); }
+        else if (f == SCN_DELETE) { hk_changed = s->hotkey != 0 || s->app[0]; memset(s, 0, sizeof *s); if (want == i) { discard_queued(); want = -1; } save(i); }
     }
     ReleaseSRWLockExclusive(&lock);
     if (hk_changed) tray_prefs_changed();
-    if (wake && (f == SCN_APPLY || f == SCN_SCHED || f == SCN_TIME || f == SCN_DELETE)) SetEvent(wake);
+    if (wake && (f == SCN_APPLY || f == SCN_SCHED || f == SCN_TIME || f == SCN_DELETE || f == SCN_RESTORE)) SetEvent(wake);
 }
 void scene_name(uint32_t id, wchar_t *out, size_t cap) { out[0] = 0; if (id < 1 || id > MAX_S) return; AcquireSRWLockShared(&lock); wcsncpy_s(out, cap, S[id - 1].name, _TRUNCATE); ReleaseSRWLockShared(&lock); }
 void scene_app(uint32_t id, wchar_t *out, size_t cap) {
     out[0] = 0; if (!id || id > MAX_S) return;
     AcquireSRWLockShared(&lock); wcsncpy_s(out, cap, S[id - 1].app, _TRUNCATE); ReleaseSRWLockShared(&lock);
 }
-static wchar_t last_app[128];
 int scene_has_apps(void) {
     int any = 0;
     AcquireSRWLockShared(&lock);
@@ -294,18 +390,30 @@ int32_t ash_scene_app(uint32_t id, const uint8_t *text, size_t n) {
     AcquireSRWLockExclusive(&lock);
     int at = (int)id - 1, ok = S[at].used;
     for (int i = 0; i < MAX_S && *app; i++) if (i != at && S[i].used && !_wcsicmp(S[i].app, app)) ok = 0;
-    if (ok) { wcscpy_s(S[at].app, 128, app); last_app[0] = 0; save(at); }
+    if (ok) {
+        if (want == at && queued_app) { discard_queued(); want = -1; }
+        wcscpy_s(S[at].app, 128, app);
+        if (!*app) S[at].restore = 0;
+        last_app[0] = 0; save(at);
+    }
     ReleaseSRWLockExclusive(&lock);
-    if (ok) tray_prefs_changed();
+    if (ok) { tray_prefs_changed(); if (wake) SetEvent(wake); }
     return ok;
 }
-static void focus_app(const wchar_t *app) {
+static void focus_app(const wchar_t *app, HANDLE process) {
     int fire = 0;
     AcquireSRWLockExclusive(&lock);
-    if (_wcsicmp(last_app, app)) {
+    if (!g_stop && _wcsicmp(last_app, app)) {
         wcsncpy_s(last_app, 128, app, _TRUNCATE);
         for (int i = 0; *app && i < MAX_S; i++) if (S[i].used && !_wcsicmp(S[i].app, app)) {
-            if (want < 0 && busy != i) { want = i; S[i].missed = 0; fire = 1; }
+            if (want < 0 && busy != i) {
+                if (S[i].restore && !DuplicateHandle(GetCurrentProcess(), process,
+                        GetCurrentProcess(), &queued_app, SYNCHRONIZE, FALSE, 0)) {
+                    queued_app = NULL; S[i].missed = 1;
+                    break;
+                }
+                want = i; S[i].missed = 0; fire = 1;
+            }
             break;
         }
     }
@@ -324,12 +432,12 @@ void scene_foreground(void) {
         if (content && GetWindowThreadProcessId(content, &owner) && owner) pid = owner;
     }
     wchar_t path[1024]; DWORD n = _countof(path);
-    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
+    if (!process) process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     int got = process && QueryFullProcessImageNameW(process, 0, path, &n);
-    if (process) CloseHandle(process);
-    if (GetForegroundWindow() != h) return;
     const wchar_t *slash = got ? wcsrchr(path, L'\\') : NULL;
-    focus_app(slash ? slash + 1 : L"");
+    if (GetForegroundWindow() == h) focus_app(slash ? slash + 1 : L"", process);
+    if (process) CloseHandle(process);
 }
 // Renames a scene, or keeps the current setup as a new one when id is 0.
 uint32_t scene_keep(uint32_t id, int icon, const uint8_t *text, size_t n) {

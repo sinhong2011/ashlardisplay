@@ -289,6 +289,8 @@ fn on_test(mut s: State, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Go { page } => navigate(mut s, page)
         .GoPlugin { id } => { navigate(mut s, .Plugin); s.plugin = id }
         .SceneEdit { id } => editing(mut s, id)
+        .ExpandEq { id } => s.eq_id = if s.eq_id == id { 0u32 } else { id }
+        .Rename { id, text } => { s.rename_id = id; s.rename_text = move text; s.rename_error = false }
         .SceneText { id, text } => naming(mut s, id, move text)
         .Type { id, item, text } => typing(mut s, id, item, move text)
         .Set { kind, id, field, value } => apply(mut s, kind, id, field, value)
@@ -486,11 +488,14 @@ test "boost and equaliser are off until chosen, and presets set every band" {
     let s = sample()
     assert !s.apps[0].fx && s.apps[0].boost == 0 && s.apps[0].eq == preset(0)
     s.page = .Sound
-    let row = ui.key("window").child("root").child("p_sound").child("body").child("effects").child("e3")
+    let row = ui.key("window").child("root").child("p_sound").child("body").child("apps").child("a3")
     let w = ui.Scene.open<Msg>(1024, 980.0, 1200.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-    assert w.rect_of(row.child("top")) != .None
+    assert w.rect_of(row.child("top")) == .None
+    w.input_with(mut s, .Activate { id: row.child("line").child("eq") }, draw, on_test)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert s.eq_id == 3u32 && w.rect_of(row.child("top")) != .None
     assert w.rect_of(row.child("bands").child("boost")) == .None
     w.input_with(mut s, .Activate { id: row.child("top").child("fx").child("action") }, draw, on_test)
     assert s.apps[0].fx
@@ -835,4 +840,87 @@ test "scene auto-scheduling and shortcut appear in summary and editor" {
     assert w.rect_of(more.child("foreground")) != .None
     s.scenes[0].app = "vlc.exe"
     assert scene_parts(.En, s.scenes[0]).contains("vlc.exe")
+}
+
+test "app restore is opt-in and a full list keeps solar settings" {
+    let s = sample()
+    s.page = .Scenes
+    for i in 1i32..9i32 { s.scenes.push(Scene { id: i.to_u32(), name: "Test ${i}", have: 1 }) }
+    s.scenes[0].app = "player.exe"
+    s.editing = 1u32
+    let w = ui.Scene.open<Msg>(2048, 980.0, 2100.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let body = ui.key("window").child("root").child("p_scenes").child("body")
+    assert w.rect_of(body.child("new")) == .None
+    assert w.rect_of(body.child("sun").child("loc")) != .None
+    let toggle_id = body.child("s1").child("more").child("restore").child("on").child("action")
+    assert !s.scenes[0].restore && w.rect_of(toggle_id) != .None
+    w.input_with(mut s, .Activate { id: toggle_id }, draw, on_test)
+    assert s.scenes[0].restore && !s.scenes[1].restore
+}
+
+test "panel preferences follow section IDs after reordering" {
+    let s = sample()
+    s.page = .Settings
+    let w = ui.Scene.open<Msg>(2048, 820.0, 2100.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let body = ui.key("window").child("root").child("p_settings").child("body")
+    let panel = body.child("panel")
+    let row = panel.child("part2")
+    assert s.prefs.panel_order == 12345
+    w.input_with(mut s, .Activate { id: row.child("up").child("action") }, draw, on_test)
+    assert s.prefs.panel_order == 21345
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: row.child("fold") }, draw, on_test)
+    assert s.prefs.panel_folded == 2
+    w.input_with(mut s, .Activate { id: row.child("show").child("action") }, draw, on_test)
+    assert s.prefs.panel_hidden == 2
+    w.input_with(mut s, .Activate { id: body.child("prefs").child("osd").child("on").child("action") }, draw, on_test)
+    assert !s.prefs.osd
+    assert panel_swap(12345, 1) == 12354
+    assert panel_swap(12354, 1) == 12345
+}
+
+test "display aliases preserve HDMI matching and the default volume stays accessible" {
+    let s = sample()
+    s.pick = 7u32
+    s.displays[0].name = "Office"
+    s.displays[0].model = "Desk"
+    s.devices[0].name = "Desk (HDMI)"
+    assert owner_of(s, s.devices[0]) == 7u32
+    let w = ui.Scene.open<Msg>(2048, 820.0, 1200.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let root = ui.key("window").child("root")
+    let tools = root.child("p_displays").child("body").child("tools")
+    assert w.rect_of(tools.child("identify")) != .None
+    w.input_with(mut s, .Activate { id: tools.child("rename") }, draw, on_test)
+    assert s.rename_id == 7u32 && s.rename_text == "Office"
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.rect_of(root.child("p_displays").child("body").child("d7").child("rename")) != .None
+    navigate(mut s, .Sound)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let body = root.child("p_sound").child("body")
+    assert w.rect_of(body.child("now").child("vol")) != .None
+    assert w.rect_of(body.child("effects")) == .None
+}
+
+test "collapsing EQ preserves the effect and system sounds have no EQ" {
+    let s = sample()
+    s.page = .Sound
+    s.apps[0].fx = true
+    s.apps.push(Sound { id: 12u32, name: "System sounds", out: -1 })
+    s.eq_id = 3u32
+    let w = ui.Scene.open<Msg>(2048, 820.0, 1400.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let apps = ui.key("window").child("root").child("p_sound").child("body").child("apps")
+    assert w.rect_of(apps.child("a12").child("line").child("eq")) == .None
+    w.input_with(mut s, .Activate { id: apps.child("a3").child("line").child("eq") }, draw, on_test)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert s.apps[0].fx && s.eq_id == 0u32
+    assert w.rect_of(apps.child("a3").child("top")) == .None
 }

@@ -29,7 +29,7 @@ typedef struct {
     LUID adapter; UINT32 target, source;
     HANDLE phys; int has_phys;                      // 0 is a valid monitor handle
 } Disp;
-typedef struct { uint32_t id; int bright, contrast, hdr, sdr, hz, res, rot, scale, primary, on, x, y, move, input, vol, mute; } Want;
+typedef struct { uint32_t id; int bright, contrast, hdr, sdr, hz, res, rot, scale, primary, on, x, y, move, input, vol, mute, picture; } Want;
 
 static Worker W;
 static Disp S[MAX_D]; static int N;                 // published snapshot, under W.cs
@@ -178,6 +178,44 @@ static void add_off(Disp *d, int *n) {              // connected screens that ar
     }
     free(p); free(m);
 }
+// Advanced color can also mean an SDR display using automatic color
+// management. Only HDR composition has an adjustable SDR white level.
+static void read_color(Disp *d) {
+#if defined(NTDDI_WIN11_GA) && NTDDI_VERSION >= NTDDI_WIN11_GA
+    DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2 info = {
+        .header = { DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2, sizeof info, d->adapter, d->target }
+    };
+    if (DisplayConfigGetDeviceInfo(&info.header) == ERROR_SUCCESS) {
+        d->hdr_ok = info.highDynamicRangeSupported && !info.advancedColorLimitedByPolicy;
+        d->hdr = info.activeColorMode == DISPLAYCONFIG_ADVANCED_COLOR_MODE_HDR;
+        d->sdr = sdr_read(d);
+        return;
+    }
+#endif
+    DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO legacy = {
+        .header = { DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, sizeof legacy, d->adapter, d->target }
+    };
+    if (DisplayConfigGetDeviceInfo(&legacy.header) == ERROR_SUCCESS) {
+        d->hdr_ok = legacy.advancedColorSupported && !legacy.advancedColorForceDisabled;
+        d->hdr = legacy.advancedColorEnabled;
+        d->sdr = sdr_read(d);
+    }
+}
+static int set_hdr(const Disp *d, int enable) {
+#if defined(NTDDI_WIN11_GA) && NTDDI_VERSION >= NTDDI_WIN11_GA
+    DISPLAYCONFIG_SET_HDR_STATE hdr = {
+        .header = { DISPLAYCONFIG_DEVICE_INFO_SET_HDR_STATE, sizeof hdr, d->adapter, d->target }
+    };
+    hdr.enableHdr = enable != 0;
+    LONG result = DisplayConfigSetDeviceInfo(&hdr.header);
+    if (result != ERROR_INVALID_PARAMETER && result != ERROR_NOT_SUPPORTED) return result == ERROR_SUCCESS;
+#endif
+    DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE legacy = {
+        .header = { DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE, sizeof legacy, d->adapter, d->target }
+    };
+    legacy.enableAdvancedColor = enable != 0;
+    return DisplayConfigSetDeviceInfo(&legacy.header) == ERROR_SUCCESS;
+}
 static int clones;                                  // worker thread only
 static void add_paths(Disp *d, int n) {
     clones = 0;
@@ -206,14 +244,7 @@ static void add_paths(Disp *d, int n) {
                     if (t.monitorFriendlyDeviceName[0]) wcsncpy_s(d[k].name, 80, t.monitorFriendlyDeviceName, _TRUNCATE);
                     if (t.monitorDevicePath[0]) d[k].id = ash_hash(t.monitorDevicePath);
                 }
-                DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO c = {0};
-                c.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO; c.header.size = sizeof c;
-                c.header.adapterId = d[k].adapter; c.header.id = d[k].target;
-                if (DisplayConfigGetDeviceInfo(&c.header) == ERROR_SUCCESS) {
-                    d[k].hdr_ok = c.advancedColorSupported && !c.advancedColorForceDisabled;
-                    d[k].hdr = c.advancedColorEnabled;
-                    d[k].sdr = sdr_read(&d[k]);
-                }
+                read_color(&d[k]);
             }
         }
     }
@@ -545,10 +576,7 @@ static DWORD WINAPI run(void *arg) {
                 }
             }
             if (q[i].hdr >= 0 && p->hdr_ok) {
-                DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE c = {0};
-                c.header.type = DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE; c.header.size = sizeof c;
-                c.header.adapterId = p->adapter; c.header.id = p->target; c.enableAdvancedColor = (UINT32)(q[i].hdr != 0);
-                if (DisplayConfigSetDeviceInfo(&c.header) == ERROR_SUCCESS) {
+                if (set_hdr(p, q[i].hdr)) {
                     p->hdr = q[i].hdr != 0; p->silent = 0; p->sdr = -1;
                     EnterCriticalSection(&W.cs); rescan = 1; LeaveCriticalSection(&W.cs); // HDR changes which controls work
                     SetEvent(W.wake);
@@ -566,7 +594,7 @@ static DWORD WINAPI run(void *arg) {
                 set_place(p, d, n, q[i].x, q[i].y, !asking);
                 EnterCriticalSection(&W.cs); rescan = 1; LeaveCriticalSection(&W.cs);
             }
-            pic_apply(p, 0);
+            if (q[i].picture) pic_apply(p, 0);
         }
         if (mirror >= 0) { Layout before; if (layout_read(&before) && topology(mirror ? SDC_TOPOLOGY_CLONE : SDC_TOPOLOGY_EXTEND)) changed_layout(&before); }
         if (qn) publish(d, n);
@@ -657,37 +685,42 @@ int display_get(uint32_t id, int f) {
 static void want(uint32_t id, int f, int v) { // W.cs held
     if (!id) { if (f == D_KEEP) want_keep = v != 0; else if (f == D_MIRROR) want_mirror = v != 0; return; }
     Disp *d = find(S, N, id); if (!d) return;
-    Want *q = NULL;
-    for (int i = 0; i < QN; i++) if (Q[i].id == id) q = &Q[i];
-    if (!q) { if (QN >= MAX_D) return; q = &Q[QN++]; *q = (Want){ id, -1, -1, -1, -1, 0, 0, -1, 0, 0, -1, 0, 0, 0, -1, -1, -1 }; }
     int p = v < 0 ? 0 : v > 100 ? 100 : v;
+    if (f == D_SDR && (!d->hdr || d->sdr < 0 || d->sdr == p)) return;
     int minimum = (f == D_LEVEL || f == D_BRIGHT) && !display_allow_zero();
     if (p < minimum) p = minimum;
-    if (f == D_BRIGHT && d->bright >= 0) d->bright = q->bright = p;
-    else if (f == D_CONTRAST && d->contrast >= 0) d->contrast = q->contrast = p;
-    else if (f == D_SDR && d->hdr && d->sdr >= 0) d->sdr = q->sdr = p;
-    else if (f == D_INPUT && d->input >= 0 && v > 0) d->input = q->input = v;
-    else if (f == D_VOL && d->vol >= 0) { d->vol = q->vol = p; if (p > 0 && d->mute == 1) d->mute = 0; }
-    else if (f == D_MUTE && d->vol >= 0) d->mute = q->mute = v != 0;
-    else if (f == D_CURVE && !d->off) {
+    if (f == D_CURVE && !d->off) {
         Pic *c = pic_of(id); if (!c || c->curve == p) return;
         int level = level_read(d);
         wchar_t key[32]; swprintf_s(key, 32, L"curve_%u", id);
         c->curve = p; cfg_set_int(key, p);
         want(id, D_LEVEL, level);
+        return;
     }
-    else if (f == D_LEVEL) {
+    // Software dimming is complete once the tray has the new opacity.
+    // Allocate a worker request only for a real change to the backlight.
+    if (f == D_LEVEL) {
         Level *l = level_of(id); int b = base_of(d);
         if (!l) { if (LN >= MAX_D) return; l = &L[LN++]; l->id = id; }
         l->level = p; p = calibrated(p, curve_of(id));
         l->dim = b < 0 ? p : p < SPLIT ? p * 100 / SPLIT : 100;
         l->base = b < 0 ? -1 : p < SPLIT ? 0 : ((p - SPLIT) * 100 + (100 - SPLIT) / 2) / (100 - SPLIT);
-        if (b >= 0) {
-            if (l->base < minimum) l->base = minimum;
-            d->bright = q->bright = l->base;
-        }
+        if (b >= 0 && l->base < minimum) l->base = minimum;
         dim_set(id, d->gdi, l->dim);
+        tray_level_changed();
+        if (b < 0 || b == l->base) return;
+        f = D_BRIGHT;
+        p = l->base;
     }
+    Want *q = NULL;
+    for (int i = 0; i < QN; i++) if (Q[i].id == id) q = &Q[i];
+    if (!q) { if (QN >= MAX_D) return; q = &Q[QN++]; *q = (Want){ id, -1, -1, -1, -1, 0, 0, -1, 0, 0, -1, 0, 0, 0, -1, -1, -1, 0 }; }
+    if (f == D_BRIGHT && d->bright >= 0) d->bright = q->bright = p;
+    else if (f == D_CONTRAST && d->contrast >= 0) d->contrast = q->contrast = p;
+    else if (f == D_SDR) d->sdr = q->sdr = p;
+    else if (f == D_INPUT && d->input >= 0 && v > 0) d->input = q->input = v;
+    else if (f == D_VOL && d->vol >= 0) { d->vol = q->vol = p; if (p > 0 && d->mute == 1) d->mute = 0; }
+    else if (f == D_MUTE && d->vol >= 0) d->mute = q->mute = v != 0;
     else if (f == D_HDR) q->hdr = v != 0;
     else if (f == D_HZ) q->hz = v;
     else if (f == D_RES) q->res = v;
@@ -699,9 +732,17 @@ static void want(uint32_t id, int f, int v) { // W.cs held
     else if (f == D_Y) { q->y = v; q->move = 1; }
     else if (f == D_WARM || f == D_GAMMA || f == D_SOFT || f == D_RATIO) {
         Pic *c = pic_of(id); wchar_t k[32]; if (!c) return;
+        if (f != D_RATIO) q->picture = 1;
         if (f == D_WARM) c->warm = p; else if (f == D_GAMMA) c->gamma = p; else if (f == D_SOFT) c->soft = p; else c->ratio = p;
         swprintf_s(k, 32, f == D_WARM ? L"warm_%u" : f == D_GAMMA ? L"gamma_%u" : f == D_SOFT ? L"soft_%u" : L"ratio_%u", id); cfg_set_int(k, p);
     }
+}
+// Release the snapshot before signalling. Pure overlay changes have no work
+// on the hardware thread and must not restart its readback timeout.
+static void finish_request(void) {
+    int work = QN || want_keep >= 0 || want_mirror >= 0;
+    LeaveCriticalSection(&W.cs);
+    if (work) SetEvent(W.wake);
 }
 void display_set_allow_zero(int allow) {
     EnterCriticalSection(&W.cs);
@@ -720,7 +761,7 @@ void display_set_allow_zero(int allow) {
             if (S[i].hdr && S[i].bright == 0) want(S[i].id, D_BRIGHT, 1);
         }
     }
-    LeaveCriticalSection(&W.cs); SetEvent(W.wake);
+    finish_request();
 }
 static void light(uint32_t id, int on) {            // W.cs held
     Disp *d = find(S, N, id); int now = d ? level_read(d) : 0; Level *l = level_of(id);
@@ -740,9 +781,9 @@ void display_set(uint32_t id, int f, int v) {
         }
     }
     else want(id, f, v);
-    LeaveCriticalSection(&W.cs); SetEvent(W.wake);
+    finish_request();
 }
-void display_set_one(uint32_t id, int f, int v) { EnterCriticalSection(&W.cs); want(id, f, v); LeaveCriticalSection(&W.cs); SetEvent(W.wake); } // whatever "same brightness everywhere" says
+void display_set_one(uint32_t id, int f, int v) { EnterCriticalSection(&W.cs); want(id, f, v); finish_request(); } // whatever "same brightness everywhere" says
 void display_brightness(int value, int relative) {
     EnterCriticalSection(&W.cs);
     int all = cfg_int(L"sync", 0);
@@ -755,10 +796,55 @@ void display_brightness(int value, int relative) {
         }
         want(S[i].id, D_LEVEL, relative ? level_read(&S[i]) + delta : value);
     }
-    LeaveCriticalSection(&W.cs); SetEvent(W.wake);
+    finish_request();
+}
+// Names are presentation only. HDMI matching and hardware quirks use the model.
+void display_model(uint32_t id, wchar_t name[80]) {
+    EnterCriticalSection(&W.cs);
+    Disp *d = find(S, N, id);
+    wcscpy_s(name, 80, d ? d->name : L"");
+    LeaveCriticalSection(&W.cs);
+}
+static struct { uint32_t id; wchar_t name[32]; } aliases[MAX_D];
+static SRWLOCK names_lock = SRWLOCK_INIT;
+static wchar_t *alias_for(uint32_t id) {            // names_lock held
+    static int next;
+    for (int i = 0; i < MAX_D; i++) if (aliases[i].id == id) return aliases[i].name;
+    wchar_t key[16], hex[128];
+    swprintf_s(key, _countof(key), L"%u", id);
+    cfg_text_in(L"display_names", key, hex, _countof(hex));
+    int at = next++ % MAX_D, n = 0;
+    aliases[at].id = id;
+    unsigned c;
+    for (wchar_t *p = hex; n < 31 && wcslen(p) >= 4 && swscanf_s(p, L"%4x", &c) == 1 && c >= 32; p += 4)
+        aliases[at].name[n++] = (wchar_t)c;
+    aliases[at].name[n] = 0;
+    return aliases[at].name;
+}
+int display_rename(uint32_t id, const uint8_t *s, size_t n) {
+    if (!id || n > 31 * 3 || display_get(id, D_ON) < 0) return 0;
+    wchar_t name[32] = {0}, key[16], hex[128] = {0};
+    int len = n ? MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)s, (int)n, name, 31) : 0;
+    if (n && !len) return 0;
+    for (int i = 0; i < len; i++) {
+        if (name[i] < 32) return 0;
+        swprintf_s(hex + 4 * i, 5, L"%04x", name[i]);
+    }
+    swprintf_s(key, _countof(key), L"%u", id);
+    AcquireSRWLockExclusive(&names_lock);
+    cfg_set_text_in(L"display_names", key, len ? hex : NULL);
+    wcscpy_s(alias_for(id), 32, name);
+    ReleaseSRWLockExclusive(&names_lock);
+    tray_prefs_changed();
+    return 1;
 }
 int display_text(uint32_t id, uint8_t *out, size_t cap) {
-    wchar_t b[80] = L"";
-    EnterCriticalSection(&W.cs); Disp *d = find(S, N, id); if (d) wcscpy_s(b, 80, d->name); LeaveCriticalSection(&W.cs);
+    wchar_t b[80];
+    display_model(id, b);
+    if (!*b) return 0;
+    AcquireSRWLockExclusive(&names_lock);
+    const wchar_t *alias = alias_for(id);
+    if (*alias) wcscpy_s(b, _countof(b), alias);
+    ReleaseSRWLockExclusive(&names_lock);
     return ash_utf8(b, out, cap);
 }

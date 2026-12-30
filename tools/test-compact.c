@@ -36,28 +36,56 @@ int main(void) {
     check_routing(s);
     s->width = 64; s->height = 768; s->scale = 1;
     RECT all = {0, 0, 64, 768};
-    uint32_t stamp = 1;
-    AshPart parts[] = {{&stamp, sizeof stamp}};
+    ImageInst stamp = {.image = 1};
+    AshFrame frame = {.images = &stamp, .ni = 1};
     bool shape = false;
     QuadInst q = {.rect = {4, 380, 20, 16}, .fill = ui_f16x4(1, 0, 0, 1)};
-    RECT r = ash_damage(s, &q, 1, parts, 1, &shape);
+    RECT r = ash_damage(s, &q, 1, &frame, &shape);
     assert(shape && EqualRect(&all, &r));
-    r = ash_damage(s, &q, 1, parts, 1, &shape);
+    r = ash_damage(s, &q, 1, &frame, &shape);
     assert(!shape && IsRectEmpty(&r));
     // An opacity-only change during entry must still invalidate its bounds.
     q.fill = ui_f16x4(.5f, 0, 0, .5f);
-    r = ash_damage(s, &q, 1, parts, 1, &shape);
+    r = ash_damage(s, &q, 1, &frame, &shape);
     assert(!shape && r.left <= 4 && r.right >= 24 && r.right < all.right);
     q.fill = ui_f16x4(1, 0, 0, 1);
     q.rect[0] += 20;
-    r = ash_damage(s, &q, 1, parts, 1, &shape);
+    r = ash_damage(s, &q, 1, &frame, &shape);
     assert(!shape && r.left <= 4 && r.right >= 44 && r.top > 0 && r.bottom < all.bottom);
-    r = ash_damage(s, NULL, 0, parts, 1, &shape);
+    r = ash_damage(s, NULL, 0, &frame, &shape);
     assert(!shape && r.left <= 24 && r.right >= 44);
-    ++stamp;
-    r = ash_damage(s, &q, 1, parts, 1, &shape);
+    ++stamp.image;
+    r = ash_damage(s, &q, 1, &frame, &shape);
     assert(shape && EqualRect(&all, &r));
 
+    // Only a slider and its label need repainting, even when the digit
+    // count shifts byte offsets for labels at the far end of the window.
+    TextRun labels[] = {{.rect = {36, 376, 24, 22}, .byte_len = 2},
+                        {.rect = {0, 700, 20, 28}, .byte_off = 2, .byte_len = 3}};
+    frame.runs = labels;
+    frame.nr = 2;
+    frame.text = (const uint8_t *)"9%End";
+    frame.len = 5;
+    r = ash_damage(s, &q, 1, &frame, &shape);
+    assert(shape && EqualRect(&all, &r));
+    labels[0].byte_len = labels[1].byte_off = 3;
+    frame.text = (const uint8_t *)"10%End";
+    frame.len = 6;
+    q.rect[2] += 2;
+    r = ash_damage(s, &q, 1, &frame, &shape);
+    assert(shape && r.left <= 24 && r.right >= 60 && r.top == 375 && r.bottom == 399);
+    frame.text = (const uint8_t *)"11%End";
+    r = ash_damage(s, &q, 1, &frame, &shape);
+    assert(shape && r.left == 35 && r.right == 61 && r.top == 375 && r.bottom == 399);
+    r = ash_damage(s, &q, 1, &frame, &shape);
+    assert(!shape && IsRectEmpty(&r));
+    labels[0].shift[0] = -15;
+    r = ash_damage(s, &q, 1, &frame, &shape);
+    assert(shape && r.left == 20 && r.right == 61);
+    labels[0].fade_y = 1;
+    r = ash_damage(s, &q, 1, &frame, &shape);
+    assert(shape && EqualRect(&all, &r));
+    q.rect[2] -= 2;
     uint32_t pixels[64 * 4 + 2] = {0};
     pixels[0] = pixels[64 * 4 + 1] = 0xdeadbeef;
     s->top = 384;

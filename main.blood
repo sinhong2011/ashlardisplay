@@ -24,6 +24,9 @@ enum Msg {
     Drag { kind: i32, id: u32, field: i32, value: i32, live: bool }
     VolumeWheel { kind: i32, id: u32, delta: i32 }
     Pick { id: u32 }
+    Rename { id: u32, text: str }
+    SaveDisplay { id: u32 }
+    ExpandEq { id: u32 }
     Open { id: u32, field: i32 }
     /// A display being dragged on the stage, by `dx`, `dy` points at `k` points per pixel.
     Haul { id: u32, dx: f32, dy: f32, k: f32, live: bool }
@@ -36,6 +39,10 @@ struct State {
     mirror: bool = false
     /// The display being adjusted, and which of its lists is open.
     pick: u32 = 0u32
+    rename_id: u32 = 0u32
+    rename_text: str = ""
+    rename_error: bool = false
+    eq_id: u32 = 0u32
     open: i32 = 0
     open_id: u32 = 0u32
     /// The display being dragged, 0 for none, and how far.
@@ -188,6 +195,10 @@ fn apply(mut s: State, kind: i32, id: u32, field: i32, value: i32) {
         if field == P_NUMBER { s.prefs.tray_number = value == 1 }
         if field == P_TRAY_MODE { s.prefs.tray_mode = value }
         if field == P_TRAY_TARGET { s.prefs.tray_target = value }
+        if field == P_OSD { s.prefs.osd = value == 1 }
+        if field == P_PANEL_ORDER { s.prefs.panel_order = value }
+        if field == P_PANEL_HIDDEN { s.prefs.panel_hidden = value }
+        if field == P_PANEL_FOLDED { s.prefs.panel_folded = value }
         if field == P_WHEEL { s.prefs.tray_wheel = value == 1 }
         if field == P_UPDATE_AUTO { s.prefs.update_auto = value == 1 }
         if field == P_UPDATE && value == DO_CHECK { s.prefs.update = UP_CHECK }
@@ -315,6 +326,7 @@ fn refresh(mut s: State) needs { Native, ui.WindowHost } {
 /// The old page may disappear before its drag receives an End event.
 fn navigate(mut s: State, page: Page) {
     s.live = false
+    s.rename_id = 0u32
     s.haul = 0u32
     s.open = 0
     s.page = page
@@ -376,6 +388,14 @@ fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .SceneSure => s.sure = true
         .Hide => Native.hide()
         .Pick { id } => { s.pick = id; navigate(mut s, .Displays) }
+        .Rename { id, text } => { s.rename_id = id; s.rename_text = move text; s.rename_error = false }
+        .SaveDisplay { id } => {
+            if id != 0u32 && s.rename_id == id {
+                s.rename_error = Native.rename_display(id, std.bytes.of_str(s.rename_text.trim())) != 1
+                if !s.rename_error { s.rename_id = 0u32; s.displays = read_displays() }
+            }
+        }
+        .ExpandEq { id } => s.eq_id = if s.eq_id == id { 0u32 } else { id }
         .Haul { id, dx, dy, k, live } => {
             let moved = hauled(mut s, id, dx, dy, k, live)
             if moved { Native.set(DISPLAY, id, D_X, s.put_x); Native.set(DISPLAY, id, D_Y, s.put_y) }

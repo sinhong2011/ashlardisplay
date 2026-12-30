@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.8.0 - 2026-12-30
+
+### Highlights
+
+- **Brightness sliders feel more responsive.** The main window and tray panel redraw less while you drag. Rapid changes share a single pending dimming update, even with multiple displays.
+- **Identify and rename your displays.** Select Identify to show a number and name on each screen for three seconds. Give matching monitors distinct names or clear a name to restore the model label.
+- **Customize the tray panel.** Reorder sections, hide them or start them collapsed. You can also turn off on-screen feedback for brightness and volume shortcuts.
+- **Return to your previous setup when an app closes.** Save an app rule for a scene and enable Restore when the app closes. Switching windows keeps the scene active. Leave AshlarDisplay running in the tray for automatic restoration.
+- **Adjust EQ from an app’s volume row.** Sound now lists all Windows outputs, including HDMI. Closing the EQ controls keeps your settings active.
+
+### Fixes
+
+- **HDR status is more accurate.** On supported versions of Windows, a display using wide color gamut in SDR no longer appears to have HDR enabled.
+- **The tray keeps the final brightness when you release the slider.** A fast drag now uses the pointer’s release position, even if the last movement event was missed.
+
 ## 0.7.5 - 2026-12-30
 
 ### Highlights
