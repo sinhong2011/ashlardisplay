@@ -1,0 +1,52 @@
+namespace dracula
+
+test "new feedback replaces an earlier deadline and expires only once" {
+    let app = App.new(0u64)
+    app.flash("first", true, 20)
+    let _ = settle(mut app, 0, { _ => false })
+    assert wait_ms(app, 0, 1000) == 20
+    assert wait_ms(app, 1, 10) == 10
+    app.flash("saved", false, 50)
+    let _ = settle(mut app, 10000000, { _ => false })
+    assert !settle(mut app, 20000000, { _ => false })
+    assert app.message == "saved" && !app.error
+    assert wait_ms(app, 59999999, 1000) == 1
+    assert settle(mut app, 60000000, { _ => false })
+    assert app.message == ""
+    assert !settle(mut app, 60000001, { _ => false })
+    assert wait_ms(app, 60000001, 5000) == 5000
+}
+
+test "copy reports the actual native result and does not repeat a write" {
+    let app = App.new(0u64)
+    app.copy_text("old", "unexpected", "unexpected")
+    app.copy_text("字串", "copied", "busy")
+    let calls = 0u64
+    assert settle(mut app, 1, { text => calls += 1; text == "字串" })
+    assert app.message == "copied" && !app.error
+    assert !settle(mut app, 2, { _ => calls += 1; false })
+    assert calls == 1
+    app.copy_text("next", "copied", "busy")
+    assert settle(mut app, 3, { _ => false })
+    assert app.message == "busy" && app.error
+    app.flash("manual", false, 0)
+    assert !settle(mut app, 9000000000, { _ => false })
+    assert app.message == "manual"
+}
+
+test "native text honors byte capacity, shorter writes and malformed UTF-8" {
+    assert read_utf8(0, 10, { mut _out => 0u64 }) == .Some("")
+    assert read_utf8(1, 10, { mut out => out[0] = 65u8; 1u64 }) == .Some("A")
+    assert read_utf8(4, 10, { mut out =>
+        out[0] = 0xe5u8
+        out[1] = 0xadu8
+        out[2] = 0x97u8
+        3u64
+    }) == .Some("字")
+    assert read_utf8(2, 10, { mut _out => 3u64 }) is .None
+    assert read_utf8(2, 10, { mut out => out[0] = 0xf0u8; 1u64 }) is .None
+    assert read_utf8(1, 10, { mut out => out[0] = 0xffu8; 1u64 }) is .None
+    let called = false
+    assert read_utf8(11, 10, { mut _out => called = true; 0u64 }) is .None
+    assert !called
+}

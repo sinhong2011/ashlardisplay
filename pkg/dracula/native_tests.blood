@@ -1,0 +1,27 @@
+namespace dracula
+
+test "signed native text counts distinguish failure from empty output" {
+    assert read_fixed_utf8(32, { mut _out => -1 }) is .None
+    assert read_fixed_utf8(2, { mut _out => 3 }) is .None
+    assert read_fixed_utf8(2, { mut _out => 0 }) == .Some("")
+    assert read_fixed_utf8(2, { mut out => out[0] = 65u8; 1 }) == .Some("A")
+    assert read_fixed_utf8(1, { mut out => out[0] = 0xffu8; 1 }) is .None
+}
+
+test "fixed native text reads preserve valid prefixes and reject invalid byte counts" {
+    assert read_utf8_lossy(0, { mut _out => 0u64 }) == .Some("")
+    assert read_utf8_lossy(3, { mut out =>
+        out[0] = 65u8
+        out[1] = 0xe4u8
+        out[2] = 0xb8u8
+        3u64
+    }) == .Some("A\u{fffd}")
+    assert read_utf8_lossy(4, { mut out =>
+        out[0] = 0xe4u8
+        out[1] = 0xb8u8
+        out[2] = 0xadu8
+        out[3] = 0xffu8
+        3u64
+    }) == .Some("中")
+    assert read_utf8_lossy(2, { mut _out => 3u64 }) is .None
+}

@@ -1,0 +1,45 @@
+namespace dracula
+
+test "edit spans use graphemes, reject stale edits and leave storage to the caller" {
+    let field = ui.TextField {}
+    field.set("x👩‍💻")
+    let end = field.value.len
+    let back = ui.FieldChange { operation: .Backspace, selection: .{ anchor: end, caret: end } }
+    assert edit_span(mut field, back) == .Some(EditSpan { start: 1, end })
+    let del = ui.FieldChange { operation: .ForwardDelete, selection: .{ anchor: 1, caret: 1 } }
+    assert edit_span(mut field, del) == .Some(EditSpan { start: 1, end })
+    assert edit_span(mut field, ui.FieldChange { operation: .Cut, selection: .{ anchor: end, caret: 1 } }) ==
+        .Some(EditSpan { start: 1, end })
+    assert edit_span(mut field, ui.FieldChange { operation: .Type, text: "new", selection: .{ anchor: 2, caret: 3 } }) is .None
+    assert edit_span(mut field, ui.FieldChange {
+        operation: .Paste, text: "old", selection: field.selection, basis: .Some(field.rev + 1)
+    }) is .None
+    assert field.value == "x👩‍💻"
+    field.read_only = true
+    assert edit_span(mut field, back) is .None
+}
+
+test "selection changes preserve direction and history operations are never replacements" {
+    let field = ui.TextField {}
+    field.set("abcd")
+    let sel = Selection { field: ui.key("field"), anchor: 3, caret: 1 }
+    assert sel.sync(mut field)
+    assert !sel.sync(mut field)
+    assert field.selected() == "bc"
+    assert edit_span(mut field, ui.FieldChange { operation: .Select, selection: .{ anchor: 4, caret: 0 } }) is .None
+    assert field.selection.anchor == 4 && field.selection.caret == 0
+    for op in [ui.FieldOperation.Undo, ui.FieldOperation.Redo] {
+        assert edit_span(mut field, ui.FieldChange { operation: op, selection: .{ anchor: 0, caret: 4 } }) is .None
+    }
+    assert field.value == "abcd"
+}
+
+test "native blobs must fit and be filled completely" {
+    let called = false
+    assert read_exact(5, 4, { mut _out => called = true; 5u64 }) is .None
+    assert !called
+    assert read_exact(2, 2, { mut _out => 1u64 }) is .None
+    assert read_exact(2, 2, { mut _out => 3u64 }) is .None
+    let binary = read_exact(2, 2, { mut out => out[0] = 255u8; 2u64 })
+    assert binary is .Some(data) && data.view_of()[0] == 255u8 && data.view_of()[1] == 0u8
+}

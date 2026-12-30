@@ -1,0 +1,61 @@
+namespace dracula
+
+test "sparklines draw one gradient segment per sample interval without canvas overflow" {
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 150.0, 59.0), 0)
+    let ink = palette(true).accent
+    paint_sparkline(mut c, [0u64, 20, 1, 10], ink, 4)
+    assert c.len() == 3 && c.tri_len() == 6
+    c.begin()
+    paint_sparkline(mut c, [], ink, 32)
+    assert c.len() == 31 && c.tri_len() == 62
+    c.begin()
+    paint_sparkline(mut c, [], ink, 500)
+    assert c.dropped() == 0 && c.tri_len() == ui.canvas.CTX_TRIS
+}
+
+test "mirrored bars never read a missing companion sample" {
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 320.0, 175.0), 0)
+    let p = palette(true)
+    let colors = BarColors { upper: p.accent, lower: p.success, track: p.line, axis: p.surface }
+    paint_bars(mut c, [1u64, 2], [4u64, 0], colors, 2, true)
+    assert c.len() == 6
+    c.begin()
+    paint_bars(mut c, [1u64, 2], [4u64], colors, 2, true)
+    assert c.len() == 3
+    c.begin()
+    paint_bars(mut c, [1u64, 2], [4u64, 3], colors, 2, false)
+    assert c.len() == 3
+    c.begin()
+    paint_bars(mut c, [], [], colors, 0, true)
+    assert c.len() == 0
+}
+
+@derive(Copy)
+priv enum ChartMsg { Press }
+
+priv fn draw_meters(_s: u64, mut v: ui.View<ChartMsg>) {
+    let p = palette(true)
+    let size = ui.Size { w: 100.0, h: 6.0 }
+    v.col("meters", ui.Box {}) { mut v =>
+        progress(mut v, "half", "pct", size, p.line, p.accent, 5.0, 10.0)
+        progress(mut v, "high", "pct", size, p.line, p.accent, 11.0, 10.0)
+        progress(mut v, "empty", "pct", size, p.line, p.accent, 11.0, 0.0)
+        v.row("choice", ui.Box { h: .Fixed(40.0) }) { mut _v => }
+        activate(mut v, "First", .Press, .Radio(true))
+        v.row("toggle", ui.Box { h: .Fixed(40.0) }) { mut _v => }
+        activate(mut v, "Live", .Press, .Switch(false))
+    }
+}
+
+test "meter widths stay bounded and custom rows retain their roles" {
+    let scene = ui.Scene.open<ChartMsg>(64, 250.0, 200.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(0u64, mut sh, ui.OutlineText {}, draw_meters)
+    let root = ui.key("meters")
+    for (key, width) in [("half", 50.0f32), ("high", 100.0f32), ("empty", 0.0f32)] {
+        let .Some(r) = scene.rect_of(root.child(key).child("pct")) else { assert false; return }
+        assert r.w == width
+    }
+    assert scene.a11y.speak(root.child("choice")) == "First, radio button, checked"
+    assert scene.a11y.speak(root.child("toggle")) == "Live, switch"
+}

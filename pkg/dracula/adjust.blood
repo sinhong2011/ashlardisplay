@@ -1,0 +1,150 @@
+namespace dracula
+
+/// Ease the hover fill without moving the hit target. Press and keyboard focus
+/// keep their explicit pressed color. Use the same key as the following button.
+pub fn hover_style<Msg>(mut v: ui.View<Msg>, key: str, base: ui.Style) -> ui.StyleId {
+    let .Some(over) = base.hover_bg else { return v.style(base) }
+    let rest = base.bg ?? ui.Color.clear()
+    if over == rest { return v.style(base) }
+    let hot = v.is_hovered(v.scope_id().child(key))
+    let t = v.spring("hover:${key}", if hot { 1.0 } else { 0.0 }, motion.SWIFT)
+    let bg = if t <= 0.0 { rest } else if t >= 1.0 { over } else { ui.Color.mix_srgb(rest, over, t) }
+    v.style(ui.Style { bg: .Some(bg), hover_bg: .None, pressed_bg: .Some(base.pressed_bg ?? over), ..base })
+}
+
+@derive(Copy)
+pub enum PercentChange {
+    Set(i32)
+    Drag { value: i32, live: bool }
+    Wheel(f32)
+}
+
+pub struct PercentSpec {
+    pub width: f32
+    pub track: ui.Color
+    pub fill: ui.Color
+    pub thumb: ui.Color = ui.Color.from_rgb(0xffffff, 1.0)
+    pub ticks: Option<ui.Color> = .None
+    pub wheel: bool = false
+}
+
+/// Integer 0–100 slider. Drag updates bypass easing. Send live back on the
+/// next draw. End and Cancel always clear live. Wheel is opt-in and sends
+/// signed logical points so each host can retain fractional steps per target.
+pub fn percent_slider<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: i32,
+    live: bool, spec: PercentSpec, change: |PercentChange| -> Msg) {
+    let n = std.num.clamp(value, 0, 100)
+    let w = std.f32.max(19.0, spec.width)
+    let rtl = v.rtl()
+    v.stack(key, ui.Box.fixed(w, 30.0)) { mut v =>
+        let owner = v.scope_id().child("action")
+        let hit = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.button_box("action", "", .Fill, .Fill, hit, change(.Set(std.num.min(n + 1, 100))))
+        v.describe_label(label)
+        v.describe_u64(0u8, n.to_u64())
+        v.describe_range(n.to_f32(), 0.0, 100.0, true, true)
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            if ev.kind is .Cancel { return .Some(change(.Drag { value: n, live: false })) }
+            let span = ev.rect.w - 18.0
+            let ratio = if span > 0.0 { ui.clamp01((ev.x - ev.rect.x - 9.0) / span) } else { 0.0f32 }
+            let next = std.f32.round((if rtl { 1.0 - ratio } else { ratio }) * 100.0).to_i32()
+            if next == n && live && ev.kind is .Move { return .None }
+            .Some(change(.Drag { value: next, live: !(ev.kind is .End) }))
+        })
+        // A probe sees the latest model even for repeated keys between paints.
+        let keys = ui.InputMask.of(.Key)
+        v.on_input_masked(if spec.wheel { keys.with(.Wheel) } else { keys }) { move e =>
+            if e.kind is .Wheel { dy, .. } && dy != 0.0 { return .Send(change(.Wheel(dy))) }
+            if e.kind is .Key { key: k, .. } && e.mods == (ui.Mods {}) {
+                let x = match k {
+                    .Right => if rtl { n - 1 } else { n + 1 }
+                    .Left => if rtl { n + 1 } else { n - 1 }
+                    .Up => n + 1
+                    .Down => n - 1
+                    .PageDown => n - 10
+                    .PageUp => n + 10
+                    .Home => 0
+                    .End => 100
+                    _ => return .Pass
+                }
+                return .Send(change(.Set(std.num.clamp(x, 0, 100))))
+            }
+            .Pass
+        }
+        let exact = n.to_f32() / 100.0
+        let level = if live { exact } else { ui.clamp01(v.spring("level", exact, motion.SWIFT)) }
+        let travel = w - 18.0
+        v.stack("visual", ui.Box { h: .Fill, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+            v.decorative()
+            let track = v.style(ui.Style { corners: .Capsule, bg: .Some(spec.track) })
+            v.row("track", ui.Box { h: .Fill, style: track }) { mut v =>
+                let fill = v.style(ui.Style { corners: .Capsule, bg: .Some(spec.fill) })
+                v.rect("fill", ui.Box { w: .Fixed(travel * level + 18.0), h: .Fill, style: fill })
+            }
+            if spec.ticks is .Some(ink) && travel >= 20.0 {
+                v.row("dots", ui.Box { h: .Fill, align: .Center, gap: travel / 10.0 - 2.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                    for i in 0..11u64 {
+                        let color = if i.to_f32() / 10.0 <= level { spec.thumb.with_alpha(0.55) } else { ink }
+                        let dot = v.style(ui.Style { corners: .Circle, bg: .Some(color) })
+                        v.row_ix(i, ui.Box { w: .Fixed(2.0), h: .Fixed(2.0), style: dot }) { mut _v => }
+                    }
+                }
+            }
+            let pos = travel * level + 2.0
+            let pad = ui.Insets { left: pos }
+            v.row("knob_row", ui.Box { h: .Fill, align: .Center, pad }) { mut v =>
+                let knob = v.style(ui.Style { corners: .Circle, bg: .Some(spec.thumb),
+                    shadow_blur: 4.0, shadow_dy: 1.0, shadow_alpha: 0.35, focus_for: owner })
+                v.rect("knob", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: knob })
+            }
+        }
+    }
+}
+
+pub struct SegmentSpec {
+    pub cell: f32
+    pub track: ui.Color
+    pub text: ui.Color
+    pub thumb: ui.Color = ui.Color.from_rgb(0xf4f4f4, 1.0)
+    pub selected: ui.Color = ui.Color.from_rgb(0x1a1a1a, 1.0)
+    pub font: ui.Font = ui.Font.sized(12.5, ui.FACE_MEDIUM)
+}
+
+/// Equal-width choices with a sliding selection. Values must be unique.
+/// Missing selections leave all options unselected. Incomplete lists are skipped.
+pub fn segmented<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], values: [i32],
+    selected: i32, spec: SegmentSpec, pick: |i32| -> Msg) {
+    if values.len == 0 || labels.len != values.len || !(spec.cell > 0.0) { return }
+    let at = values.len
+    for i in 0..values.len { if values[i] == selected { at = i } }
+    let well = v.style(ui.Style { bg: .Some(spec.track), corners: .Capsule })
+    let width = spec.cell * values.len.to_f32() + 6.0
+    v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(32.0), style: well }) { mut v =>
+        let x = -1.0f32
+        if at < values.len {
+            x = std.f32.clamp(v.spring("at", at.to_f32(), motion.SNAP), 0.0, (values.len - 1).to_f32())
+            let pos = 3.0 + x * spec.cell
+            let pad = ui.Insets { left: pos }
+            v.row("thumb_row", ui.Box { h: .Fill, align: .Center, pad }) { mut v =>
+                v.decorative()
+                let thumb = v.style(ui.Style { corners: .Capsule, bg: .Some(spec.thumb),
+                    shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.25 })
+                v.rect("thumb", ui.Box { w: .Fixed(spec.cell), h: .Fixed(26.0), style: thumb })
+            }
+        }
+        v.row("set", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(3.0, 0.0) }) { mut v =>
+            for i in 0..values.len {
+                let near = ui.clamp01(1.0 - std.f32.abs(x - i.to_f32()))
+                let ink = ui.Color.mix_srgb(spec.text, spec.selected, near)
+                let id = "c${values[i]}"
+                let st = hover_style(mut v, id, ui.Style {
+                    pad: ui.Insets.xy(0.0, 5.0), corners: .Capsule, text_align: .Some(.Center), font: spec.font
+                    color: .Some(ink), bg: .Some(ui.Color.clear())
+                    hover_bg: .Some(spec.text.with_alpha(0.09 * (1.0 - near)))
+                })
+                v.button_box(id, labels[i], .Fixed(spec.cell), .Hug, st, pick(values[i]))
+                v.describe_radio(at == i)
+            }
+        }
+    }
+}

@@ -8,6 +8,7 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <appmodel.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 

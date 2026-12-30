@@ -1,0 +1,175 @@
+namespace dracula
+
+priv enum ControlMsg { Change, Dismiss(str) }
+
+priv fn respond(mut count: u64, move msg: ControlMsg, move cmds: ui.Cmds<ControlMsg>) -> ui.Cmds<ControlMsg> {
+    match msg { .Change => count += 1, .Dismiss(_) => count += 10 }
+    cmds
+}
+
+priv fn switches(_count: u64, mut v: ui.View<ControlMsg>) {
+    let p = palette(true)
+    let spec = ToggleSpec { on: p.accent, off: p.line }
+    v.col("settings", ui.Box { h: .Fill }) { mut v =>
+        toggle(mut v, "locked", "Locked", false, .Change, ToggleSpec { disabled: true, ..spec })
+        toggle(mut v, "enabled", "Enabled", true, .Change, spec)
+    }
+}
+
+test "a compact switch has one focus target and skips disabled actions" {
+    let scene = ui.Scene.open<ControlMsg>(64, 200.0, 120.0)
+    let sh = ui.FakeShell {}
+    let count = 0u64
+    let _ = scene.step_with(count, mut sh, ui.OutlineText {}, switches)
+    let root = ui.key("settings")
+    let id = root.child("enabled").child("action")
+    assert scene.a11y.speak(id) == "Enabled, switch, checked"
+    assert scene.rect_of(id) is .Some(r) && r.w == 38.0 && r.h == 26.0
+    assert testing.click(mut scene, mut count, root.child("locked").child("action"), switches, respond)
+    assert count == 0
+    scene.input_with(mut count, .Key { key: .Tab }, switches, respond)
+    assert scene.focused() == id
+    scene.input_with(mut count, .Key { key: .Enter }, switches, respond)
+    assert count == 1
+}
+
+priv fn wide_switch(count: u64, mut v: ui.View<ControlMsg>) {
+    let p = palette(true)
+    v.col("settings", ui.Box { h: .Fill }) { mut v =>
+        toggle(mut v, "switch", "Examples", count != 0, .Change, ToggleSpec {
+            on: p.ink, off: p.line, thumb: if count == 0 { p.ink } else { p.canvas }
+            size: ui.Size { w: 42.0, h: 24.0 }, hit_height: 24.0
+        })
+    }
+}
+
+test "a wider toggle glides to the opposite inset and keeps one hit target" {
+    let scene = ui.Scene.open<ControlMsg>(64, 200.0, 120.0)
+    let sh = ui.FakeShell {}
+    let count = 0u64
+    let key = ui.key("settings").child("switch")
+    let action = key.child("action")
+    let thumb = key.child("rail").child("track").child("thumb")
+    scene.prefer(.Full)
+    scene.input_with(mut count, .Tick { now_ns: 1000000 }, wide_switch, respond)
+    let _ = scene.step_with(count, mut sh, ui.OutlineText {}, wide_switch)
+    assert scene.rect_of(action) is .Some(hit) && hit.w == 42.0 && hit.h == 24.0
+    assert scene.rect_of(thumb) is .Some(off) && off.x == 3.0 && off.w == 18.0
+    assert testing.click(mut scene, mut count, action, wide_switch, respond)
+    let _ = scene.step_with(count, mut sh, ui.OutlineText {}, wide_switch)
+    assert count == 1 && scene.wants_frame_now()
+    scene.input_with(mut count, .Tick { now_ns: 41000000 }, wide_switch, respond)
+    let _ = scene.step_with(count, mut sh, ui.OutlineText {}, wide_switch)
+    assert scene.rect_of(thumb) is .Some(moving) && moving.x > 3.0 && moving.x < 21.0
+    scene.input_with(mut count, .Tick { now_ns: 1000000000 }, wide_switch, respond)
+    let _ = scene.step_with(count, mut sh, ui.OutlineText {}, wide_switch)
+    assert scene.rect_of(thumb) is .Some(on) && on.x == 21.0
+    assert scene.a11y.speak(action) == "Examples, switch, checked"
+}
+
+priv fn search_field(_count: u64, mut v: ui.View<ControlMsg>) {
+    let st = v.style(transition(ui.Style {
+        font: ui.Font.sized(16.0, ui.FACE_REGULAR), border_w: 1.0
+        border: .Some(palette(false).line), pressed_border: .Some(palette(false).muted)
+    }, .Control))
+    v.stack("ask", ui.Box { h: .Fixed(52.0) }) { mut v =>
+        styled_field(mut v, "text", "Search", ui.TextField {},
+            ui.FieldSpec { style: st, h: .Fixed(52.0) }, .Change) { move _change => .Change }
+    }
+}
+
+test "a custom field keeps its key and border focus without a system ring" {
+    let scene = ui.Scene.open<ControlMsg>(64, 240.0, 120.0)
+    let sh = ui.FakeShell {}
+    let count = 0u64
+    let id = ui.key("ask").child("text")
+    let _ = scene.step_with(count, mut sh, ui.OutlineText {}, search_field)
+    scene.input_with(mut count, .Key { key: .Tab }, search_field, respond)
+    let _ = scene.step_with(count, mut sh, ui.OutlineText {}, search_field)
+    assert scene.focused() == id && scene.slab.shown.focus_anchor == ui.NO_NODE
+    assert scene.rect_of(id) is .Some(r) && r.h == 52.0
+    scene.input_with(mut count, .Key { key: .Enter }, search_field, respond)
+    assert count == 1
+}
+
+test "fitting with a custom face preserves joined graphemes and trims before ellipsis" {
+    let v = ui.View.empty<ControlMsg>(320.0, 200.0)
+    let font = ui.Font.sized(18.0, ui.FACE_MEDIUM)
+    let w = v.measure_text("👩‍💻 …", font)
+    assert fit_font(mut v, "👩‍💻 hello", font, w) == "👩‍💻…"
+    assert fit_font(mut v, "文", font, 0.0) == ""
+}
+
+priv fn rings(_count: u64, mut v: ui.View<ControlMsg>) {
+    let p = palette(false)
+    let size = ui.Size { w: 30.0, h: 20.0 }
+    v.row("meters", ui.Box {}) { mut v =>
+        progress_ring(mut v, "empty", size, p.line, p.accent, 1.0, 0.0)
+        progress_ring(mut v, "full", size, p.line, p.accent, 1001.0, 1000.0)
+    }
+}
+
+test "ring meters keep their bounds with missing or excess data" {
+    let scene = ui.Scene.open<ControlMsg>(64, 200.0, 120.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(0u64, mut sh, ui.OutlineText {}, rings)
+    for key in ["empty", "full"] {
+        let id = ui.key("meters").child(key)
+        assert scene.rect_of(id) is .Some(r) && r.w == 30.0 && r.h == 20.0
+    }
+}
+
+priv fn panels(count: u64, mut v: ui.View<ControlMsg>) {
+    v.stack("host", ui.Box { h: .Fill }) { mut v =>
+        v.button_box("behind", "Behind", .Fill, .Fill, ui.StyleId.none(), .Change)
+        let backdrop: Backdrop<ControlMsg> = if count == 0 { .Dismiss(.Dismiss("outside")) } else { .Dialog }
+        floating_panel(mut v, "layer", "list", ui.Box.fixed(80.0, 40.0),
+            PanelSpec { scrollable: true }, move backdrop) { mut v =>
+            v.rect("large", ui.Box.fixed(64.0, 100.0))
+        }
+    }
+}
+
+test "a centered popup scrolls and only a dismissible backdrop forwards outside clicks" {
+    let scene = ui.Scene.open<ControlMsg>(64, 200.0, 120.0)
+    let sh = ui.FakeShell {}
+    let count = 0u64
+    let id = ui.key("host").child("layer").child("position").child("list")
+    for _ in 0u64..2u64 {
+        let _ = scene.step_with(count, mut sh, ui.OutlineText {}, panels)
+        assert scene.rect_of(id) is .Some(r) && r.x == 60.0 && r.y == 40.0
+        assert scene.scroll_range_of(id) is .Some(range) && range.most == 60.0
+        scene.input_with(mut count, .Down { x: 5.0, y: 5.0 }, panels, respond)
+        scene.input_with(mut count, .Up { x: 5.0, y: 5.0 }, panels, respond)
+        assert count == 10
+    }
+}
+
+priv fn editor_dialog(count: u64, mut v: ui.View<ControlMsg>) {
+    v.stack("root", ui.Box { h: .Fill }) { mut v =>
+        if count > 0 {
+            floating_panel(mut v, "dialog", "form", ui.Box.fixed(120.0, 60.0),
+                PanelSpec {}, .Dialog) { mut v =>
+                v.button_box("save", "Save", .Fill, .Fill, ui.StyleId.none(), .Change)
+            }
+        }
+    }
+}
+
+test "an animated dialog accepts focus and keys on the very first frame" {
+    let scene = ui.Scene.open<ControlMsg>(64, 240.0, 120.0)
+    let sh = ui.FakeShell {}
+    let count = 0u64
+    scene.prefer(.Full)
+    scene.input_with(mut count, .Tick { now_ns: 1000000 }, editor_dialog, respond)
+    let _ = scene.step_with(count, mut sh, ui.OutlineText {}, editor_dialog)
+    count = 1
+    scene.invalidate()
+    let _ = scene.step_with(count, mut sh, ui.OutlineText {}, editor_dialog)
+    assert scene.wants_frame_now()
+    let id = ui.key("root").child("dialog").child("position").child("form").child("save")
+    scene.input_with(mut count, .Focus { id }, editor_dialog, respond)
+    assert scene.focused() == id
+    scene.input_with(mut count, .Key { key: .Enter }, editor_dialog, respond)
+    assert count == 2
+}

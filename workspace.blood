@@ -1,0 +1,4 @@
+Workspace {
+    members: [".", "pkg/dracula"]
+    toolchain: "0.0.26"
+}

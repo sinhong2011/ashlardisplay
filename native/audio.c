@@ -13,6 +13,7 @@
 #include <functiondiscoverykeys_devpkey.h>
 #include <math.h>
 #include <roapi.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <winver.h>
 #include <winstring.h>

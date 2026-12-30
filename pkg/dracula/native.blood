@@ -1,0 +1,57 @@
+namespace dracula
+
+/// A length-prefixed binary blob. Short reads cannot be decoded as a
+/// complete payload. Reject oversized allocations before calling the host.
+@inline
+pub fn read_exact(size: u64, limit: u64, fill: |mut [u8]| -> u64) -> Option<std.bytes.Bytes> {
+    if size > limit { return .None }
+    let bytes = std.bytes.Bytes.zeroed(size)
+    let n = {
+        let out = bytes.slice_mut(0, size)
+        fill(mut out)
+    }
+    if n != size { return .None }
+    .Some(move bytes)
+}
+
+/// UTF-8 returned by a length-based native API. The caller chooses an upper
+/// bound before allocation. A failed or overlong write never becomes a slice.
+@inline
+pub fn read_utf8(capacity: u64, limit: u64, fill: |mut [u8]| -> u64) -> Option<str> {
+    if capacity > limit { return .None }
+    let bytes = std.bytes.Bytes.zeroed(capacity)
+    let n = {
+        let out = bytes.slice_mut(0, capacity)
+        fill(mut out)
+    }
+    if n > capacity { return .None }
+    try {
+        if n == capacity { return .Some(std.bytes.Bytes.into_str(move bytes)?) }
+        .Some(bytes.to_str_range(0, n)?)
+    } catch { std.Malformed { .. } => .None }
+}
+
+/// Fixed-capacity C APIs often report failures as negative signed counts.
+/// Check the sign before converting to u64, preserving a successful empty read.
+@inline
+pub fn read_fixed_utf8(capacity: u64, fill: |mut [u8]| -> i32) -> Option<str> {
+    read_utf8(capacity, capacity, { mut out =>
+        let n = fill(mut out)
+        if n < 0 { capacity + 1u64 } else { n.to_u64() }
+    })
+}
+
+/// For fixed-size native text buffers that can end mid-character. Replace
+/// malformed UTF-8 with U+FFFD, but still reject an invalid byte count.
+/// Wipe the scratch buffer on return. The caller owns the resulting string.
+@inline
+pub fn read_utf8_lossy(capacity: u64, fill: |mut [u8]| -> u64) -> Option<str> {
+    let bytes = std.bytes.Bytes.zeroed(capacity)
+    defer bytes.zeroize()
+    let n = {
+        let out = bytes.slice_mut(0, capacity)
+        fill(mut out)
+    }
+    if n > capacity { return .None }
+    .Some(std.text.from_utf8_lossy(bytes.view_of()[0u64..n]))
+}

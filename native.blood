@@ -2,8 +2,11 @@
 namespace ashlardisplay
 
 extern service Native {
+    /// Copied into the supervisor before the tray thread starts.
+    fn tray_text(en: [u8], hant: [u8], hans: [u8]) -> bool = "ash_tray_text"
     fn cli() -> i32 = "ash_entry"
     fn attach() = "ash_attach"
+    /// 0 when idle, 1 to refresh with motion, -1 to refresh instantly.
     fn changes(page: u32) -> i32 = "ash_changes"
     fn recall(index: i32) -> u32 = "ash_recall"
     fn remember(page: u32, pick: u32, plugin: u32, editing: u32) = "ash_remember"
@@ -75,6 +78,7 @@ const A_FORM: i32 = 14
 const A_LEVEL: i32 = 15
 const A_ON: i32 = 16
 const P_LANG: i32 = 6
+const P_LANG_NOW: i32 = 7
 const P_UPDATE_AUTO: i32 = 8
 const P_UPDATE: i32 = 9
 const P_UPDATE_PCT: i32 = 10
@@ -175,7 +179,7 @@ struct Prefs {
     allow_zero: bool = false
     tray_number: bool = true, tray_wheel: bool = true
     tray_mode: i32 = 0, tray_target: i32 = 0
-    lang_pick: i32 = 0, lang: i32 = 0, update: i32 = 0, update_pct: i32 = 0, update_auto: bool = false
+    lang_pick: i32 = 0, lang: dracula.Locale = .En, update: i32 = 0, update_pct: i32 = 0, update_auto: bool = false
     version: str = "", newer: str = ""
     bri_step: i32 = 10, vol_step: i32 = 5
     hk_bri_up: i32 = 196641, hk_bri_dn: i32 = 196642, hk_vol_up: i32 = 196646, hk_vol_dn: i32 = 196648, hk_mute: i32 = 196685
@@ -183,12 +187,7 @@ struct Prefs {
 }
 
 fn read_text(kind: i32, id: u32, field: i32) -> str needs { Native } {
-    let out: Vec<u8> = []
-    for _ in 0..256u64 { out.push(0u8) }
-    let n = Native.text(kind, id, field, mut out)
-    if n <= 0 { return "" }
-    out.truncate(n.to_u64())
-    std.text.from_utf8(out) ?? ""
+    dracula.read_fixed_utf8(256, { mut out => Native.text(kind, id, field, mut out) }) ?? ""
 }
 
 fn read_displays() -> Vec<Display> needs { Native } {
@@ -272,8 +271,9 @@ fn read_pictures(host: u64, apps: Vec<Sound>, mut all: Vec<Picture>) needs { Nat
         let known = false
         for p in all { if p.id == x.id { known = true } }
         if known || all.len() >= 200u64 { continue }
-        let px: Vec<u8> = []
-        for _ in 0..PIC_PX * PIC_PX * 4u64 { px.push(0u8) }
+        let size = PIC_PX * PIC_PX * 4u64
+        let pixels = std.bytes.Bytes.zeroed(size)
+        let px = pixels.slice_mut(0, size)
         let got = Native.picture(x.id, mut px)
         if got < 0 { continue }
         let raw: u32 = if got == 1 { ui.WindowHost.image(host, 0u64, px, PIC_PX, PIC_PX).to_u32() } else { 0u32 }
@@ -316,12 +316,11 @@ fn read_offers() -> Vec<Offer> needs { Native } {
 }
 
 fn read_news() -> Vec<Release> needs { Native } {
-    let out: Vec<u8> = []
-    for _ in 0..65536u64 { out.push(0u8) }
+    let notes = std.bytes.Bytes.zeroed(65536)
+    let out = notes.slice_mut(0, 65536)
     let n = Native.notes(mut out)
-    if n <= 0 { return [] }
-    out.truncate(n.to_u64())
-    releases(out)
+    if n <= 0 || n > 65536 { return [] }
+    releases(out[0u64..n.to_u64()])
 }
 
 fn read_prefs() -> Prefs needs { Native } {
@@ -337,7 +336,7 @@ fn read_prefs() -> Prefs needs { Native } {
         tray_target: Native.get(PREF, 0u32, P_TRAY_TARGET)
         mica: Native.get(PREF, 0u32, 4) == 1
         lang_pick: Native.get(PREF, 0u32, P_LANG)
-        lang: Native.get(PREF, 0u32, P_LANG + 1)
+        lang: native_locale(Native.get(PREF, 0u32, P_LANG_NOW))
         update: Native.get(PREF, 0u32, P_UPDATE)
         update_pct: Native.get(PREF, 0u32, P_UPDATE_PCT)
         update_auto: Native.get(PREF, 0u32, P_UPDATE_AUTO) == 1

@@ -1,13 +1,27 @@
 /// The window: a sidebar and one page of settings. Everything here is a pure function of `State`.
 namespace ashlardisplay
 
+/// Keep the native editor and its focus at a stable key while the containing pane moves.
+fn edit_box(mut v: ui.View<Msg>, key: str, hint: str, value: str, width: f32, edit: |move str| -> Msg) {
+    let style = dracula.animated(mut v, .Control, ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(14.0, F_TEXT), radius: 8.0
+        bg: .Some(c_well()), pressed_bg: .Some(c_lift()), color: .Some(c_text())
+    })
+    v.field(key, hint, value, ui.FieldSpec { w: .Fixed(width), style }) { move text => edit(move text) }
+}
+
+/// Never animate the first snapshot of a restored window.
+fn enter(s: State, mut v: ui.View<Msg>, effect: dracula.Effect, input: bool = false) -> ui.StyleId {
+    if s.mounted { dracula.animated(mut v, effect, ui.Style {}, input) } else { v.style(ui.Style {}) }
+}
+
 fn flag(b: bool) -> i32 { if b { 1 } else { 0 } }
 fn dset(id: u32, field: i32, value: i32) -> Msg { Msg.Set { kind: DISPLAY, id, field, value } }
 fn size_name(size: i32) -> str { "${size / 65536} × ${size % 65536}" }
 fn offset(x: i32) -> str { if x > 50 { "+${x * 2 - 100}" } else { "${x * 2 - 100}" } }
 
 /// Standard MCCS VCP 0x60 input source names.
-fn input_name(code: i32) -> str {
+fn input_name(code: i32, l: dracula.Locale = .En) -> str {
     match code {
         1 => "VGA 1"
         2 => "VGA 2"
@@ -20,7 +34,7 @@ fn input_name(code: i32) -> str {
         19 => "HDMI 3"
         20 => "HDMI 4"
         27 => "USB-C"
-        _ => "Input ${code}"
+        _ => fill(tr(l, "Input {0}"), "${code}")
     }
 }
 
@@ -29,6 +43,8 @@ fn mod_name(m: i32) -> str {
     match m { 3 => "Ctrl+Alt", 6 => "Ctrl+Shift", 5 => "Alt+Shift", 7 => "Ctrl+Alt+Shift", 9 => "Win+Alt", _ => "Ctrl+Alt" }
 }
 fn vk_name(vk: i32) -> str {
+    if vk >= 112 && vk <= 123 { return "F${vk - 111}" }
+    if (vk >= 48 && vk <= 57) || (vk >= 65 && vk <= 90) { return std.text.from_utf8([vk.to_u8()]) ?? "" }
     match vk {
         0 => "Off"
         33 => "Page Up"
@@ -39,54 +55,6 @@ fn vk_name(vk: i32) -> str {
         38 => "Up"
         39 => "Right"
         40 => "Down"
-        112 => "F1"
-        113 => "F2"
-        114 => "F3"
-        115 => "F4"
-        116 => "F5"
-        117 => "F6"
-        118 => "F7"
-        119 => "F8"
-        120 => "F9"
-        121 => "F10"
-        122 => "F11"
-        123 => "F12"
-        48 => "0"
-        49 => "1"
-        50 => "2"
-        51 => "3"
-        52 => "4"
-        53 => "5"
-        54 => "6"
-        55 => "7"
-        56 => "8"
-        57 => "9"
-        65 => "A"
-        66 => "B"
-        67 => "C"
-        68 => "D"
-        69 => "E"
-        70 => "F"
-        71 => "G"
-        72 => "H"
-        73 => "I"
-        74 => "J"
-        75 => "K"
-        76 => "L"
-        77 => "M"
-        78 => "N"
-        79 => "O"
-        80 => "P"
-        81 => "Q"
-        82 => "R"
-        83 => "S"
-        84 => "T"
-        85 => "U"
-        86 => "V"
-        87 => "W"
-        88 => "X"
-        89 => "Y"
-        90 => "Z"
         187 => "+"
         189 => "-"
         _ => "Key ${vk}"
@@ -111,7 +79,11 @@ fn hotkey_pickers(s: State, mut v: ui.View<Msg>, key: str, label: str, packed: i
             for m in m_vals { m_names.push(mod_name(m)); m_packed.push(m * 65536 + cur_vk) }
             picker_open(mut v, "mod", label, mod_name(cur_mod), 132.0, m_names, [], m_packed, cur_mod * 65536 + cur_vk, s.open == field + 1000 && s.open_id == id, kind, id, field, field + 1000)
         }
-        let vks = [0i32, 33i32, 34i32, 38i32, 40i32, 37i32, 39i32, 36i32, 35i32, 187i32, 189i32, 112i32, 113i32, 114i32, 115i32, 116i32, 117i32, 118i32, 119i32, 120i32, 121i32, 122i32, 123i32, 49i32, 50i32, 51i32, 52i32, 53i32, 54i32, 55i32, 56i32, 57i32, 48i32, 65i32, 66i32, 67i32, 68i32, 69i32, 70i32, 71i32, 72i32, 73i32, 74i32, 75i32, 76i32, 77i32, 78i32, 79i32, 80i32, 81i32, 82i32, 83i32, 84i32, 85i32, 86i32, 87i32, 88i32, 89i32, 90i32]
+        let vks: Vec<i32> = [0i32, 33i32, 34i32, 38i32, 40i32, 37i32, 39i32, 36i32, 35i32, 187i32, 189i32]
+        for k in 112i32..124i32 { vks.push(k) }
+        for k in 49i32..58i32 { vks.push(k) }
+        vks.push(48i32)
+        for k in 65i32..91i32 { vks.push(k) }
         let k_names: Vec<str> = []
         let k_packed: Vec<i32> = []
         for k in vks {
@@ -192,18 +164,18 @@ fn stage(s: State, mut v: ui.View<Msg>, now: u64) {
             if held != (n >= s.displays.len()) { continue }
             let d = s.displays[i]
             let p = spots[i]
-            let x = if held { p.x + s.haul_x } else { v.spring("x${d.id}", p.x, ui.motion.REFLOW) }
-            let y = if held { p.y + s.haul_y } else { v.spring("y${d.id}", p.y, ui.motion.REFLOW) }
-            let wide = v.spring("w${d.id}", p.w, ui.motion.REFLOW)
-            let tall = v.spring("h${d.id}", p.h, ui.motion.REFLOW)
-            let t = ease(mut v, "on${d.id}", i == now, ui.motion.SNAP)
+            let x = if held { p.x + s.haul_x } else { v.spring("x${d.id}", p.x, motion.REFLOW) }
+            let y = if held { p.y + s.haul_y } else { v.spring("y${d.id}", p.y, motion.REFLOW) }
+            let wide = v.spring("w${d.id}", p.w, motion.REFLOW)
+            let tall = v.spring("h${d.id}", p.h, motion.REFLOW)
+            let t = ease(mut v, "on${d.id}", i == now, motion.SNAP)
             v.row("at${d.id}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x + 26.0, top: y + 21.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                 let look = v.style(ui.Style {
                     radius: 7.0, border_w: 1.0 + t, border: .Some(mix(solid(0x666d72u32), c_accent(), t))
                     bg: .Some(mix(if d.on { solid(0x484d51u32) } else { solid(0x363a3du32) }, solid(0x2f5596u32), t))
                 })
                 v.stack("screen", ui.Box { w: .Fixed { pt: wide - 4.0 }, h: .Fixed { pt: tall - 4.0 }, style: look }) { mut v =>
-                    press(mut v, fill(tr(l, "Adjust {}"), d.name), 7.0, white(0.03), Msg.Pick { id: d.id })
+                    press(mut v, fill(tr(l, "Adjust {0}"), d.name), 7.0, white(0.03), Msg.Pick { id: d.id })
                     let (id, k) = (d.id, p.w / d.w.to_f32())
                     if d.on && on_count(s) > 1 {
                         v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
@@ -248,7 +220,7 @@ fn display_controls(s: State, mut v: ui.View<Msg>, d: Display) {
     v.row("who", ui.Box { w: .Fixed { pt: full }, align: .Center, gap: 10.0, pad: ui.Insets { left: 2.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.col("names", ui.Box { gap: 1.0 }) { mut v =>
             say(mut v, "name", d.name, 18.0, F_SEMI, c_text())
-            note(mut v, "mode", if d.on { fill(fill(tr(l, "{} at {} Hz"), "${d.w} × ${d.h}"), "${d.hz}") } else { tr(l, "Connected, but turned off") })
+            note(mut v, "mode", if d.on { dracula.format_text(tr(l, "{0} at {1} Hz"), ["${d.w} × ${d.h}", "${d.hz}"]) } else { tr(l, "Connected, but turned off") })
         }
         if !d.on { push(mut v, "on", tr(l, "Turn on"), .Main, .Hug, dset(d.id, D_ON, 1)) }
         if d.on && !d.primary { push(mut v, "main", tr(l, "Make main"), .Plain, .Hug, dset(d.id, D_PRIMARY, 1)) }
@@ -292,9 +264,9 @@ fn display_controls(s: State, mut v: ui.View<Msg>, d: Display) {
         if d.inputs.len() > 0u64 && d.input >= 0 {
             rule(mut v, "r_in")
             let in_names: Vec<str> = []
-            for code in d.inputs { in_names.push(input_name(code)) }
+            for code in d.inputs { in_names.push(input_name(code, l)) }
             line(mut v, "input", .Link, tr(l, "Input source"), "") { mut v =>
-                picker(mut v, "pick", tr(l, "Input source"), input_name(d.input), 180.0, in_names, [], d.inputs, d.input, s.open == D_INPUT && s.open_id == d.id, DISPLAY, d.id, D_INPUT)
+                picker(mut v, "pick", tr(l, "Input source"), input_name(d.input, l), 180.0, in_names, [], d.inputs, d.input, s.open == D_INPUT && s.open_id == d.id, DISPLAY, d.id, D_INPUT)
             }
         }
         for i in 0..s.devices.len() {
@@ -305,7 +277,7 @@ fn display_controls(s: State, mut v: ui.View<Msg>, d: Display) {
                 switch_row(mut v, s.live, "vol", .Speaker, .Muted, !x.mute, mute_msg(x, DEVICE), if x.mute { tr(l, "Volume (muted)") } else { tr(l, "Volume") }, "${x.vol}%", x.vol, DEVICE, x.id, A_VOL)
                 rule(mut v, "r2")
                 let (_, maker) = split_name(x.name)
-                line(mut v, "out", .Speaker, tr(l, "Sound output"), if x.on { fill(tr(l, "Playing here, through {}"), maker) } else { fill(tr(l, "Not in use, {}"), maker) }) { mut v =>
+                line(mut v, "out", .Speaker, tr(l, "Sound output"), if x.on { fill(tr(l, "Playing here, through {0}"), maker) } else { fill(tr(l, "Not in use, {0}"), maker) }) { mut v =>
                     playing(s, mut v, x)
                     if !x.on { push(mut v, "play", tr(l, "Play sound here"), .Plain, .Hug, Msg.Set { kind: DEVICE, id: x.id, field: A_DEFAULT, value: 1 }) }
                 }
@@ -328,28 +300,33 @@ fn display_controls(s: State, mut v: ui.View<Msg>, d: Display) {
         rule(mut v, "r0")
         slide_row(mut v, s.live, "warm", .Heat, tr(l, "Warmth"), "${d.warm}%", d.warm, c_warn(), DISPLAY, d.id, D_WARM)
         rule(mut v, "r1")
-        slide_row(mut v, s.live, "gamma", .Wave, "Gamma", offset(d.gamma), d.gamma, c_fill(), DISPLAY, d.id, D_GAMMA)
+        slide_row(mut v, s.live, "gamma", .Wave, tr(l, "Gamma"), offset(d.gamma), d.gamma, c_fill(), DISPLAY, d.id, D_GAMMA)
         rule(mut v, "r2")
         slide_row(mut v, s.live, "soft", .Contrast, tr(l, "Image contrast"), offset(d.soft), d.soft, c_fill(), DISPLAY, d.id, D_SOFT)
+    }
+}
+
+fn confirm_layout(s: State, mut v: ui.View<Msg>) {
+    let l = s.prefs.lang
+    if s.revert > 0 {
+        group(mut v, "confirm") { mut v =>
+            line(mut v, "line", .Refresh, tr(l, "Keep this display layout?"), fill(tr(l, "Going back in {0} s."), "${s.revert}")) { mut v =>
+                push(mut v, "back", tr(l, "Go back"), .Plain, .Hug, dset(0u32, D_KEEP, 0))
+                push(mut v, "keep", tr(l, "Keep"), .Main, .Hug, dset(0u32, D_KEEP, 1))
+            }
+        }
     }
 }
 
 fn displays_page(s: State, mut v: ui.View<Msg>) {
     let l = s.prefs.lang
     heading(mut v, tr(l, "Displays"))
-    if s.revert > 0 {
-        group(mut v, "confirm") { mut v =>
-            line(mut v, "line", .Refresh, tr(l, "Keep this display layout?"), fill(tr(l, "Going back in {} s."), "${s.revert}")) { mut v =>
-                push(mut v, "back", tr(l, "Go back"), .Plain, .Hug, dset(0u32, D_KEEP, 0))
-                push(mut v, "keep", tr(l, "Keep"), .Main, .Hug, dset(0u32, D_KEEP, 1))
-            }
-        }
-    }
+    confirm_layout(s, mut v)
     if s.displays.len() == 0 { note(mut v, "none", tr(l, "Looking for displays...")); return }
     let now = picked(s)
     stage(s, mut v, now)
     if on_count(s) > 1 { note(mut v, "drag", tr(l, "Drag a display to move it.")) }
-    let fresh = v.style(if s.mounted { ui.Style { fade_enter: true, enter_dy: 6.0, transition: .Curve(ui.motion.SETTLE.enter) } } else { ui.Style {} })
+    let fresh = enter(s, mut v, .Navigation, true)
     v.col("d${s.displays[now].id}", ui.Box { gap: 10.0, style: fresh }) { mut v => display_controls(s, mut v, s.displays[now]) }
     if s.displays.len() > 1 || s.mirror {
         section(mut v, "s_all", tr(l, "All displays"))
@@ -358,7 +335,7 @@ fn displays_page(s: State, mut v: ui.View<Msg>) {
             if s.prefs.sync {
                 for d in s.displays {
                     if !d.on { continue }
-                    v.col("ratio${d.id}", ui.Box {}) { mut v =>
+                    v.col("ratio${d.id}", ui.Box { style: enter(s, mut v, .Popup, true) }) { mut v =>
                         rule(mut v, "r")
                         slide_row(mut v, s.live, "bar", .Sun, d.name, "${50 + d.ratio}%", d.ratio, c_accent(), DISPLAY, d.id, D_RATIO)
                     }
@@ -369,7 +346,7 @@ fn displays_page(s: State, mut v: ui.View<Msg>) {
         }
     }
     let up_key = hotkey_text(s.prefs.hk_bri_up)
-    note(mut v, "hint", fill(tr(l, "At 0% a screen is fully black. {} brings the picture back."), if up_key == "" { "Ctrl+Alt+Page Up" } else { up_key }))
+    note(mut v, "hint", fill(tr(l, "At 0% a screen is fully black. {0} brings the picture back."), if up_key == "" { "Ctrl+Alt+Page Up" } else { up_key }))
 }
 
 fn mute_msg(x: Sound, kind: i32) -> Msg { Msg.Set { kind, id: x.id, field: A_MUTE, value: flag(!x.mute) } }
@@ -389,7 +366,7 @@ fn picture_of(s: State, id: u32) -> ui.ImageId {
 }
 /// "Playing on LG TV", or just "Playing" when that output is unknown.
 fn playing_on(s: State, x: Sound) -> str {
-    for d in s.devices { if x.at != 0 && d.tag == x.at { return fill(tr(s.prefs.lang, "Playing on {}"), output_name(s.devices, d)) } }
+    for d in s.devices { if x.at != 0 && d.tag == x.at { return fill(tr(s.prefs.lang, "Playing on {0}"), output_name(s.devices, d)) } }
     tr(s.prefs.lang, "Playing")
 }
 /// The bars and the word for an output that is playing now; nothing when it is silent.
@@ -415,7 +392,7 @@ fn sound_row(s: State, mut v: ui.View<Msg>, x: Sound, kind: i32) {
     let tall: ui.Sizing = if kind == APP { .Hug } else { .Fixed { pt: 44.0 } }
     v.row("line", ui.Box { min_h: 56.0, gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, top: 6.0, right: ROW_PAD, bottom: 6.0 } }) { mut v =>
         v.stack("who", ui.Box { w: .Fixed { pt: left }, h: tall }) { mut v =>
-            if kind != APP { press(mut v, fill(tr(l, "Use {}"), name), 8.0, c_well(), Msg.Set { kind, id: x.id, field: A_DEFAULT, value: 1 }) }
+            if kind != APP { press(mut v, fill(tr(l, "Use {0}"), name), 8.0, c_well(), Msg.Set { kind, id: x.id, field: A_DEFAULT, value: 1 }) }
             v.row("face", ui.Box { w: .Fill, h: if kind == APP { .Hug } else { .Fill }, align: .Center, gap: 14.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
                 v.decorative()
                 face(mut v, if kind == APP { picture_of(s, x.id) } else { ui.ImageId.none() }, if kind == DEVICE { output_icon(x.form) } else if kind == MIC { .Mic } else if x.out < 0 { .Speaker } else { .Apps })
@@ -444,10 +421,10 @@ fn sound_row(s: State, mut v: ui.View<Msg>, x: Sound, kind: i32) {
                 names.push(short.clone())
                 values.push(d.tag)
             }
-            picker(mut v, "out", fill(tr(l, "{} plays through"), name), now, pick_w, names, forms, values, x.out, s.open == A_OUT && s.open_id == x.id, APP, x.id, A_OUT)
+            picker(mut v, "out", fill(tr(l, "{0} plays through"), name), now, pick_w, names, forms, values, x.out, s.open == A_OUT && s.open_id == x.id, APP, x.id, A_OUT)
         }
-        flip_button(mut v, "mute", if x.mute { fill(tr(l, "Unmute {}"), name) } else { fill(tr(l, "Mute {}"), name) }, if kind == MIC { .Mic } else { .Speaker }, if kind == MIC { .NoMic } else { .Muted }, !x.mute, mute_msg(x, kind))
-        bar(mut v, s.live, "vol", fill(tr(l, "{} volume"), name), x.vol, slide, if x.mute { c_dim() } else { c_fill() }, kind, x.id, A_VOL)
+        flip_button(mut v, "mute", if x.mute { fill(tr(l, "Unmute {0}"), name) } else { fill(tr(l, "Mute {0}"), name) }, if kind == MIC { .Mic } else { .Speaker }, if kind == MIC { .NoMic } else { .Muted }, !x.mute, mute_msg(x, kind))
+        bar(mut v, s.live, "vol", fill(tr(l, "{0} volume"), name), x.vol, slide, if x.mute { c_dim() } else { c_fill() }, kind, x.id, A_VOL)
         value_text(mut v, "${x.vol}%")
     }
 }
@@ -458,19 +435,21 @@ fn effect_rows(s: State, mut v: ui.View<Msg>, x: Sound) {
     let (name, _) = split_name(x.name)
     let about = if x.bad { tr(l, "Windows would not hand over this app's sound.") } else if x.fx { tr(l, "On. Plays a moment later than usual.") } else { "" }
     line_with(mut v, "top", picture_of(s, x.id), .Apps, name, about) { mut v =>
-        toggle(mut v, "fx", fill(tr(l, "Boost and equaliser for {}"), name), x.fx, Msg.Set { kind: APP, id: x.id, field: A_FX, value: flag(!x.fx) })
+        toggle(mut v, "fx", fill(tr(l, "Boost and equaliser for {0}"), name), x.fx, Msg.Set { kind: APP, id: x.id, field: A_FX, value: flag(!x.fx) })
     }
     if !x.fx { return }
-    slide_row(mut v, s.live, "boost", .Speaker, tr(l, "Boost"), "${100 + x.boost * 2}%", x.boost, c_accent(), APP, x.id, A_BOOST)
-    v.row("presets", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: ROW_PAD + 30.0, top: 6.0, right: ROW_PAD, bottom: 6.0 } }) { mut v =>
-        let names = ["Flat", "Bass", "Voice", "Bright"]
-        for i in 0..names.len() {
-            let n = i.to_i32()
-            push(mut v, "p${n}", tr(l, names[i]), if x.eq == preset(n) { .Main } else { .Plain }, .Hug, Msg.Set { kind: APP, id: x.id, field: A_PRESET, value: n })
+    v.col("bands", ui.Box { style: enter(s, mut v, .Popup, true) }) { mut v =>
+        slide_row(mut v, s.live, "boost", .Speaker, tr(l, "Boost"), "${100 + x.boost * 2}%", x.boost, c_accent(), APP, x.id, A_BOOST)
+        v.row("presets", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: ROW_PAD + 30.0, top: 6.0, right: ROW_PAD, bottom: 6.0 } }) { mut v =>
+            let names = ["Flat", "Bass", "Voice", "Bright"]
+            for i in 0..names.len() {
+                let n = i.to_i32()
+                push(mut v, "p${n}", tr(l, names[i]), if x.eq == preset(n) { .Main } else { .Plain }, .Hug, Msg.Set { kind: APP, id: x.id, field: A_PRESET, value: n })
+            }
         }
+        let bands = ["60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz"]
+        for i in 0..bands.len() { slide_row(mut v, s.live, "eq${i}", .Sync, bands[i], decibels(x.eq[i]), x.eq[i], c_accent(), APP, x.id, A_EQ + i.to_i32()) }
     }
-    let bands = ["60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz"]
-    for i in 0..bands.len() { slide_row(mut v, s.live, "eq${i}", .Sync, bands[i], decibels(x.eq[i]), x.eq[i], c_accent(), APP, x.id, A_EQ + i.to_i32()) }
 }
 
 fn sound_page(s: State, mut v: ui.View<Msg>) {
@@ -487,7 +466,7 @@ fn sound_page(s: State, mut v: ui.View<Msg>) {
             continue
         }
         group(mut v, "now") { mut v =>
-            line(mut v, "top", output_icon(x.form), name, if maker == "" { tr(l, "In use") } else { fill(tr(l, "In use, {}"), maker) }) { mut v => playing(s, mut v, x) }
+            line(mut v, "top", output_icon(x.form), name, if maker == "" { tr(l, "In use") } else { fill(tr(l, "In use, {0}"), maker) }) { mut v => playing(s, mut v, x) }
             rule(mut v, "r")
             switch_row(mut v, s.live, "vol", .Speaker, .Muted, !x.mute, mute_msg(x, DEVICE), if x.mute { tr(l, "Volume (muted)") } else { tr(l, "Volume") }, "${x.vol}%", x.vol, DEVICE, x.id, A_VOL)
         }
@@ -495,7 +474,7 @@ fn sound_page(s: State, mut v: ui.View<Msg>) {
     section(mut v, "s_apps", tr(l, "Apps"))
     group(mut v, "apps") { mut v =>
         if s.apps.len() == 0 { line(mut v, "none", .Apps, tr(l, "No app is using sound right now"), "") { mut _v => } }
-        for i in 0..s.apps.len() { v.col("a${s.apps[i].id}", ui.Box {}) { mut v => if i > 0u64 { rule(mut v, "r") }; sound_row(s, mut v, s.apps[i], APP) } }
+        for i in 0..s.apps.len() { v.col("a${s.apps[i].id}", ui.Box { style: enter(s, mut v, .Navigation, true) }) { mut v => if i > 0u64 { rule(mut v, "r") }; sound_row(s, mut v, s.apps[i], APP) } }
     }
     // System sounds have no program behind them to process; they cannot be sent elsewhere either.
     let able: Vec<u64> = []
@@ -514,7 +493,7 @@ fn sound_page(s: State, mut v: ui.View<Msg>) {
                 if !s.mics[i].on { continue }
                 let x = s.mics[i]
                 let (name, maker) = split_name(x.name)
-                line(mut v, "top", .Mic, name, if maker == "" { tr(l, "In use") } else { fill(tr(l, "In use, {}"), maker) }) { mut _v => }
+                line(mut v, "top", .Mic, name, if maker == "" { tr(l, "In use") } else { fill(tr(l, "In use, {0}"), maker) }) { mut _v => }
                 rule(mut v, "r0")
                 switch_row(mut v, s.live, "vol", .Mic, .NoMic, !x.mute, mute_msg(x, MIC), if x.mute { tr(l, "Input (muted)") } else { tr(l, "Input level") }, "${x.vol}%", x.vol, MIC, x.id, A_VOL)
             }
@@ -572,9 +551,8 @@ fn plugin_end(s: State, mut v: ui.View<Msg>, id: u32, x: Item, options: Vec<Item
     }
     if x.kind == IT_FIELD {
         let mine = s.typed_item == x.id && s.typed_id == id
-        let st = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(14.0, F_TEXT), radius: 8.0, bg: .Some(c_well()), color: .Some(c_text()) })
         let item = x.id
-        v.field("f${x.id}", tr(l, "Text"), if mine { s.typed.clone() } else { x.label.clone() }, ui.FieldSpec { w: .Fixed { pt: 150.0 }, style: st }) { move text => Msg.Type { id, item, text: move text } }
+        edit_box(mut v, "f${x.id}", tr(l, "Text"), if mine { s.typed.clone() } else { x.label.clone() }, 150.0) { move text => Msg.Type { id, item, text: move text } }
         push(mut v, "save${x.id}", tr(l, "Save"), .Plain, .Hug, Msg.Save { id, item })
     }
 }
@@ -651,8 +629,8 @@ fn update_line(s: State, mut v: ui.View<Msg>) {
         0 => ""
         1 => tr(l, "Checking...")
         2 => tr(l, "This is the newest version.")
-        3 => fill(tr(l, "Version {} is ready to install."), s.prefs.newer)
-        4 => fill(tr(l, "Downloading, {}%"), "${s.prefs.update_pct}")
+        3 => fill(tr(l, "Version {0} is ready to install."), s.prefs.newer)
+        4 => fill(tr(l, "Downloading, {0}%"), "${s.prefs.update_pct}")
         5 => tr(l, "Restarting...")
         _ => tr(l, trouble(n))
     }
@@ -676,28 +654,31 @@ fn settings_page(s: State, mut v: ui.View<Msg>) {
         rule(mut v, "r1")
         pref(mut v, "keys", .Keys, tr(l, "Global shortcuts"), tr(l, "Adjust brightness, volume, mute, or switch scenes from anywhere."), s.prefs.hotkeys, 1)
         if s.prefs.hotkeys {
-            rule(mut v, "r_bstep")
-            line(mut v, "bstep", .Sun, tr(l, "Brightness step"), "") { mut v =>
-                segments(mut v, "set", ["5%", "10%", "15%", "20%"], [5i32, 10i32, 15i32, 20i32], 54.0, s.prefs.bri_step, PREF, 0u32, P_BRI_STEP)
+            v.col("shortcuts", ui.Box { style: enter(s, mut v, .Popup, true) }) { mut v =>
+                rule(mut v, "r_bstep")
+                line(mut v, "bstep", .Sun, tr(l, "Brightness step"), "") { mut v =>
+                    segments(mut v, "set", ["5%", "10%", "15%", "20%"], [5i32, 10i32, 15i32, 20i32], 54.0, s.prefs.bri_step, PREF, 0u32, P_BRI_STEP)
+                }
+                rule(mut v, "r_vstep")
+                line(mut v, "vstep", .Speaker, tr(l, "Volume step"), "") { mut v =>
+                    segments(mut v, "set", ["2%", "5%", "10%", "15%"], [2i32, 5i32, 10i32, 15i32], 54.0, s.prefs.vol_step, PREF, 0u32, P_VOL_STEP)
+                }
+                rule(mut v, "r_hbu")
+                line(mut v, "hk_bri_up", .Sun, tr(l, "Brightness up"), "") { mut v => hotkey_pickers(s, mut v, "pick", tr(l, "Brightness up"), s.prefs.hk_bri_up, PREF, 0u32, P_HK_BRI_UP) }
+                rule(mut v, "r_hbd")
+                line(mut v, "hk_bri_dn", .Moon, tr(l, "Brightness down"), "") { mut v => hotkey_pickers(s, mut v, "pick", tr(l, "Brightness down"), s.prefs.hk_bri_dn, PREF, 0u32, P_HK_BRI_DN) }
+                rule(mut v, "r_hvu")
+                line(mut v, "hk_vol_up", .Speaker, tr(l, "Volume up"), "") { mut v => hotkey_pickers(s, mut v, "pick", tr(l, "Volume up"), s.prefs.hk_vol_up, PREF, 0u32, P_HK_VOL_UP) }
+                rule(mut v, "r_hvd")
+                line(mut v, "hk_vol_dn", .Speaker, tr(l, "Volume down"), "") { mut v => hotkey_pickers(s, mut v, "pick", tr(l, "Volume down"), s.prefs.hk_vol_dn, PREF, 0u32, P_HK_VOL_DN) }
+                rule(mut v, "r_hm")
+                line(mut v, "hk_mute", .Muted, tr(l, "Mute sound"), "") { mut v => hotkey_pickers(s, mut v, "pick", tr(l, "Mute sound"), s.prefs.hk_mute, PREF, 0u32, P_HK_MUTE) }
             }
-            rule(mut v, "r_vstep")
-            line(mut v, "vstep", .Speaker, tr(l, "Volume step"), "") { mut v =>
-                segments(mut v, "set", ["2%", "5%", "10%", "15%"], [2i32, 5i32, 10i32, 15i32], 54.0, s.prefs.vol_step, PREF, 0u32, P_VOL_STEP)
-            }
-            rule(mut v, "r_hbu")
-            line(mut v, "hk_bri_up", .Sun, tr(l, "Brightness up"), "") { mut v => hotkey_pickers(s, mut v, "pick", tr(l, "Brightness up"), s.prefs.hk_bri_up, PREF, 0u32, P_HK_BRI_UP) }
-            rule(mut v, "r_hbd")
-            line(mut v, "hk_bri_dn", .Moon, tr(l, "Brightness down"), "") { mut v => hotkey_pickers(s, mut v, "pick", tr(l, "Brightness down"), s.prefs.hk_bri_dn, PREF, 0u32, P_HK_BRI_DN) }
-            rule(mut v, "r_hvu")
-            line(mut v, "hk_vol_up", .Speaker, tr(l, "Volume up"), "") { mut v => hotkey_pickers(s, mut v, "pick", tr(l, "Volume up"), s.prefs.hk_vol_up, PREF, 0u32, P_HK_VOL_UP) }
-            rule(mut v, "r_hvd")
-            line(mut v, "hk_vol_dn", .Speaker, tr(l, "Volume down"), "") { mut v => hotkey_pickers(s, mut v, "pick", tr(l, "Volume down"), s.prefs.hk_vol_dn, PREF, 0u32, P_HK_VOL_DN) }
-            rule(mut v, "r_hm")
-            line(mut v, "hk_mute", .Muted, tr(l, "Mute sound"), "") { mut v => hotkey_pickers(s, mut v, "pick", tr(l, "Mute sound"), s.prefs.hk_mute, PREF, 0u32, P_HK_MUTE) }
         }
         rule(mut v, "r2")
         line(mut v, "lang", .Text, tr(l, "Language"), "") { mut v =>
-            picker(mut v, "set", tr(l, "Language"), [tr(l, "Follow Windows"), "English", "繁體中文", "简体中文"][s.prefs.lang_pick.to_u64()], 200.0, [tr(l, "Follow Windows"), "English", "繁體中文", "简体中文"], [], [0i32, 1i32, 2i32, 3i32], s.prefs.lang_pick, s.open == P_LANG && s.open_id == 0u32, PREF, 0u32, P_LANG)
+            let choices: Vec<str> = [tr(l, "Follow Windows"), "English", "繁體中文", "简体中文"]
+            picker(mut v, "set", tr(l, "Language"), choices[s.prefs.lang_pick.to_u64()], 200.0, choices, [], [0i32, 1i32, 2i32, 3i32], s.prefs.lang_pick, s.open == P_LANG && s.open_id == 0u32, PREF, 0u32, P_LANG)
         }
         rule(mut v, "r3")
         let mode = s.prefs.tray_mode
@@ -767,7 +748,7 @@ fn settings_page(s: State, mut v: ui.View<Msg>) {
 }
 
 fn nav(mut v: ui.View<Msg>, key: str, label: str, what: Ico, on: bool, move msg: Msg) {
-    let t = ease(mut v, "nav_${key}", on, ui.motion.SNAP)
+    let t = ease(mut v, "nav_${key}", on, motion.SNAP)
     let st = v.style(ui.Style { radius: 8.0, bg: .Some(mix(ui.Color.clear(), c_well(), t)) })
     v.stack(key, ui.Box { h: .Fixed { pt: 38.0 }, style: st }) { mut v =>
         press(mut v, label, 8.0, c_card(), move msg)
@@ -791,10 +772,10 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 nav(mut v, "scenes", tr(l, "Scenes"), .Scenes, s.page == Page.Scenes, Msg.Go { page: .Scenes })
                 for p in s.plugins { if p.state == PLUG_ON { nav(mut v, "p${p.id}", tr(l, p.name), plugin_icon(p.icon), s.page == Page.Plugin && s.plugin == p.id, Msg.GoPlugin { id: p.id }) } }
                 v.spacer("gap", .Fill, .Fill)
-                if s.prefs.update == UP_FOUND { v.row("newer", ui.Box { pad: ui.Insets.xy(14.0, 6.0) }) { mut v => pill(mut v, "pill", tr(l, "Update available"), c_accent()) } }
+                if s.prefs.update == UP_FOUND { v.row("newer", ui.Box { style: enter(s, mut v, .Navigation), pad: ui.Insets.xy(14.0, 6.0) }) { mut v => pill(mut v, "pill", tr(l, "Update available"), c_accent()) } }
                 nav(mut v, "settings", tr(l, "Settings"), .Gear, s.page == Page.Settings || s.page == Page.News, Msg.Go { page: .Settings })
             }
-            let come = v.style(if s.mounted { ui.Style { fade_enter: true, enter_dy: 12.0, transition: .Curve(ui.motion.SETTLE.enter) } } else { ui.Style {} })
+            let come = enter(s, mut v, .Pane, s.page == Page.Plugin || s.page == Page.Scenes)
             let name = match s.page { .Displays => "p_displays", .Sound => "p_sound", .Scenes => "p_scenes", .Plugin => "p_plugin${s.plugin}", .Settings => "p_settings", .News => "p_news" }
             v.scroll(name, ui.Box { h: .Fill, style: come }) { mut v =>
                 v.col("body", ui.Box { gap: 10.0, style: page }) { mut v =>

@@ -38,7 +38,7 @@ fn read_line(mut all: Vec<Release>, mut kind: i32, line: Vec<u8>) {
         else { all[last].changes.push(Change { kind: 0, text: plain(line, 0u64, n) }) }
     }
 }
-fn releases(text: Vec<u8>) -> Vec<Release> {
+fn releases(text: [u8]) -> Vec<Release> {
     let all: Vec<Release> = []
     let line: Vec<u8> = []
     let kind = 0

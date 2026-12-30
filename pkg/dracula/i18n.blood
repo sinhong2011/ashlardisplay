@@ -1,0 +1,78 @@
+namespace dracula
+
+/// Keep the resolved language in the model so each window can switch independently.
+@derive(Copy, Eq)
+pub enum Locale { En, ZhHant, ZhHans }
+
+/// Resolve a language tag or POSIX locale. The script takes priority over
+/// region, and extension/private-use subtags do not choose the UI language.
+pub fn locale(tag: str) -> Locale {
+    let end = std.num.min(tag.find(".") ?? tag.len(), tag.find("@") ?? tag.len())
+    let parts = std.text.ascii_lower_str(tag[0..end].trim()).replace("_", "-").split("-")
+    if parts.is_empty() { return .En }
+    let choice: Locale = match parts[0] {
+        "zh" => .ZhHans
+        "yue" => .ZhHant
+        _ => return .En
+    }
+    for i in 1u64..parts.len() {
+        let part = parts[i]
+        if part.len() <= 1 { break }
+        match part {
+            "hant" | "cht" => return .ZhHant
+            "hans" | "chs" => return .ZhHans
+            "tw" | "hk" | "mo" => choice = .ZhHant
+            _ => {}
+        }
+    }
+    choice
+}
+
+pub fn locale_tag(lang: Locale) -> str {
+    match lang { .En => "en", .ZhHant => "zh-Hant", .ZhHans => "zh-Hans" }
+}
+
+/// Select a label or template, keeping the English source for missing translations.
+pub fn tr(lang: Locale, en: str, hant: str, hans: str) -> str {
+    match lang {
+        .ZhHant if !hant.is_empty() => hant.clone()
+        .ZhHans if !hans.is_empty() => hans.clone()
+        _ => en.clone()
+    }
+}
+
+/// Substitute numbered fields such as {0} in one pass. Values are literal
+/// text. Double braces escape a brace. Unknown fields remain visible.
+pub fn format_text(template: str, values: Vec<str>) -> str {
+    let out = ""
+    let start = 0u64
+    let i = 0u64
+    while i < template.len() {
+        let b = template.byte(i)
+        if b != '{' && b != '}' { i += 1; continue }
+        // Slices only start or end at ASCII delimiters, even for UTF-8 labels.
+        if i + 1 < template.len() && template.byte(i + 1) == b {
+            out.push(template[start..i + 1])
+            i += 2
+            start = i
+            continue
+        }
+        if b == '{' {
+            let end = i + 1
+            while end < template.len() && std.text.is_ascii_digit(template.byte(end)) { end += 1 }
+            if end > i + 1 && end < template.len() && template.byte(end) == '}' {
+                if (try std.num.parse_u64(template[i + 1..end])).ok() is .Some(n) && n < values.len() {
+                    out.push(template[start..i])
+                    out.push(values[n])
+                    start = end + 1
+                }
+                i = end + 1
+                continue
+            }
+        }
+        i += 1
+    }
+    if start == 0 { return template.clone() }
+    out.push(template[start..template.len()])
+    out
+}

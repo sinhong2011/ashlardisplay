@@ -1,0 +1,169 @@
+namespace dracula
+
+test "pump wait respects frame cadence, shorter app checks and timer deadlines" {
+    assert pump_wait(false, 500, .None, 0) == 500
+    assert pump_wait(true, 500, .None, 0) == 16
+    assert pump_wait(true, 7, .None, 0) == 7
+    assert pump_wait(false, 500, .Some(1_000_002), 1) == 2
+    assert pump_wait(true, 500, .Some(8), 9) == 0
+}
+
+priv fn pump_host_event(kind: u32, mods: u32 = 0u32, a: i32 = 0, b: i32 = 0) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind, mods, a, b, t_ns: 0 }
+}
+
+test "pump ordered events suppress IME and consumed keys and preserve wheel direction" {
+    let composing = false
+    let enter = pump_host_event(ui.engine.EV_KEY, 8u32, 13)
+    for stop in [ui.engine.EV_COMMIT, ui.engine.EV_BLUR, ui.engine.EV_PREEDIT] {
+        let _ = pump_event(mut composing, pump_host_event(ui.engine.EV_PREEDIT, 3u32), false)
+        assert pump_event(mut composing, enter, false) is .None
+        let _ = pump_event(mut composing, pump_host_event(stop), false)
+        assert pump_event(mut composing, enter, false) == .Shortcut { code: 13, mods: 8u32 }
+    }
+    assert pump_event(mut composing, enter, true) is .None
+    assert pump_event(mut composing, pump_host_event(ui.engine.EV_KEY_UP, 0u32, 13), false) is .None
+    let wheel = pump_host_event(ui.engine.EV_SCROLL, 0u32, -32, 24)
+    assert pump_event(mut composing, wheel, false) == .Scroll { dx: -2.0, dy: 1.5 }
+}
+
+@derive(Copy)
+priv enum PumpMsg { Arm, Fired }
+priv fn pump_draw(_n: u64, mut _v: ui.View<PumpMsg>) {}
+priv fn pump_on(mut n: u64, move msg: PumpMsg, move cmds: ui.Cmds<PumpMsg>) -> ui.Cmds<PumpMsg> {
+    match move msg {
+        .Arm => cmds.after(std.time.millis(1), .Fired)
+        .Fired => n += 1
+    }
+    move cmds
+}
+
+priv fn turn_draw(n: u64, mut v: ui.View<PumpMsg>) {
+    v.button("item-$n", "Item", .Arm)
+}
+
+test "restoration runs after mounting and only the final scene is presented" {
+    provide { ui.WindowHost } {
+        let win = ui.Window.headless(.Dark)
+        defer win.close()
+        let scene = ui.Scene.open<PumpMsg>(16, 240.0, 120.0)
+        let n = 0u64
+        let _ = step_restored(mut win, mut scene, mut n, turn_draw, { mut value, mut mounted =>
+            assert mounted.rect_of(ui.key("item-0")) is .Some(_)
+            value += 1
+            true
+        })
+        assert n == 1 && scene.rect_of(ui.key("item-1")) is .Some(_)
+        assert scene.rect_of(ui.key("item-0")) is .None
+        assert !scroll_to(mut scene, ui.key("unknown"), 32.0)
+    }
+}
+
+priv fn hotkey_draw(_n: u64, mut v: ui.View<PumpMsg>) {
+    v.key(.Enter, ui.Mods {}, .Fired)
+    v.button("button", "Button", .Arm)
+}
+
+test "only a native host opting in sees a consumed shortcut after dispatch" {
+    provide { ui.WindowHost } {
+        if ui.host_capabilities().is_empty() { return }
+        for policy in [ShortcutPolicy.Unhandled, ShortcutPolicy.IncludeHandled] {
+            let pump = Pump.ordered(policy)
+            let win = ui.Window.open(200.0, 100.0, "Keys", .Dark, .Headless {})
+            defer win.close()
+            assert win.is_open()
+            let n = 0u64
+            let scene = ui.Scene.open<PumpMsg>(16, 200.0, 100.0)
+            let _ = scene.step_host_with(n, mut win, hotkey_draw)
+            let code = ui.engine.HOST_KEY_ENTER
+            assert ui.WindowHost.post_event(win.host_handle(), ui.engine.EV_KEY.to_u64(), 0, code.to_i64(), 0) == 1
+            assert pump.poll(mut win, mut scene, mut n, hotkey_draw, pump_on, 0)
+            assert n == 1 && scene.key_handled
+            if policy is .Unhandled { assert pump.event is .None }
+            else { assert pump.event == .Shortcut { code, mods: 0u32 } }
+        }
+    }
+}
+
+test "turn trims only on hide, polls hidden timers and raises an already visible window" {
+    provide { ui.WindowHost } {
+        let pump = Pump.new()
+        let win = ui.Window.headless(.Dark)
+        defer win.close()
+        let scene = ui.Scene.open<PumpMsg>(16, 240.0, 120.0)
+        let n = 0u64
+        let visible = Turn { idle_ms: 0 }
+        let hidden = Turn { hidden: true, idle_ms: 0 }
+        scene.rebase_clock(1u64)
+        assert pump.turn(mut win, mut scene, mut n, turn_draw, pump_on, visible)
+        assert scene.rect_of(ui.key("item-0")) is .Some(_)
+        ui.engine.reserve_track_slots(mut scene.motion, 256)
+        ui.dispatch_with(mut scene, mut n, .Arm, turn_draw, pump_on)
+        assert pump.turn(mut win, mut scene, mut n, turn_draw, pump_on, hidden)
+        assert pump.hidden && n == 1 && scene.next_deadline_ns() is .None
+        assert scene.motion.items_cap == ui.engine.INITIAL_TRACK_CAP
+        ui.engine.reserve_track_slots(mut scene.motion, 256)
+        assert pump.turn(mut win, mut scene, mut n, turn_draw, pump_on, hidden)
+        assert scene.motion.items_cap == 256
+        assert scene.rect_of(ui.key("item-1")) is .Some(_)
+        n = 2
+        assert pump.turn(mut win, mut scene, mut n, turn_draw, pump_on, visible)
+        assert !pump.hidden && scene.rect_of(ui.key("item-2")) is .Some(_)
+        n = 3
+        assert pump.turn(mut win, mut scene, mut n, turn_draw, pump_on, Turn { raise: true, idle_ms: 0 })
+        assert scene.rect_of(ui.key("item-3")) is .Some(_)
+    }
+}
+
+test "pump retries encoded scenes, skips hidden frames and runs idle timers in either input mode" {
+    provide { ui.WindowHost } {
+        for ordered in [true, false] {
+            let pump = Pump.new(ordered)
+            let win = ui.Window.headless(.Dark)
+            defer win.close()
+            let scene = ui.Scene.open<PumpMsg>(16, 240.0, 120.0)
+            let n = 0u64
+            assert !pump.present(mut win, mut scene, .Idle)
+            let kind = scene.step_host_with(n, mut win, pump_draw)
+            assert win.has_pending_submit()
+            assert !pump.present(mut win, mut scene, kind, true)
+            assert pump.present(mut win, mut scene, .Idle)
+            // The windowless host returns no events. Simulate an overdue timer.
+            scene.rebase_clock(1u64)
+            ui.dispatch_with(mut scene, mut n, .Arm, pump_draw, pump_on)
+            assert scene.next_deadline_ns() is .Some(_)
+            let _ = pump.present(mut win, mut scene, .Idle, true)
+            pump.event = .Shortcut { code: 13, mods: 0u32 }
+            assert pump.poll(mut win, mut scene, mut n, pump_draw, pump_on, 0)
+            assert n == 1 && pump.event is .None
+            assert scene.next_deadline_ns() is .None
+            scene.quit = true
+            assert !pump.poll(mut win, mut scene, mut n, pump_draw, pump_on)
+        }
+    }
+}
+
+test "pump ordered native polling preserves queued keys and submits one final idle frame" {
+    provide { ui.WindowHost } {
+        let pump = Pump.new(true)
+        let win = ui.Window.open(200.0, 100.0, "Pump test", .Dark, .Headless {})
+        defer win.close()
+        if ui.host_capabilities().is_empty() { return }
+        assert win.is_open()
+        let scene = ui.Scene.open<PumpMsg>(16, 200.0, 100.0)
+        let n = 0u64
+        let kind = scene.step_host_with(n, mut win, pump_draw)
+        let _ = win.present(mut scene, kind, true)
+        assert pump.present(mut win, mut scene, .Idle)
+        assert !pump.present(mut win, mut scene, .Idle)
+        let host = win.host_handle()
+        assert ui.WindowHost.post_event(host, ui.engine.EV_KEY.to_u64(), 8, 97, 0) == 1
+        assert ui.WindowHost.post_event(host, ui.engine.EV_SCROLL.to_u64(), 0, 16, -48) == 1
+        assert pump.poll(mut win, mut scene, mut n, pump_draw, pump_on, 0)
+        assert pump.event == .Shortcut { code: 97, mods: 8u32 }
+        assert pump.poll(mut win, mut scene, mut n, pump_draw, pump_on, 0)
+        assert pump.event == .Scroll { dx: 1.0, dy: -3.0 }
+        assert pump.poll(mut win, mut scene, mut n, pump_draw, pump_on, 0)
+        assert pump.event is .None
+    }
+}
