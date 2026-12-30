@@ -13,6 +13,24 @@ fn tr(l: dracula.Locale, en: str) -> str {
     if l == .En { return en.clone() }
     let (hant, hans) = match en {
         "Displays" => ("顯示器", "显示器")
+        "Rename" => ("重新命名", "重命名")
+        "Display name" => ("顯示器名稱", "显示器名称")
+        "Clear to use the model name." => ("清空即可還原型號名稱。", "清空即可恢复型号名称。")
+        "Cancel" => ("取消", "取消\u{200b}")
+        "Identify" => ("識別", "识别")
+        "Use up to 31 characters." => ("請輸入最多 31 個字元。", "请输入最多 31 个字符。")
+        "Restore when the app closes" => ("程式結束時還原設定", "应用退出时恢复设置")
+        "Switching windows keeps this scene. Choosing another scene cancels the restore." => ("切換視窗會保留此情境。手動套用其他情境會取消還原。", "切换窗口会保留此场景。手动应用其他场景会取消恢复。")
+        "Click an output to switch to it." => ("按一下即可切換輸出裝置。", "单击即可切换输出设备。")
+        "Sound may lag slightly behind video." => ("聲音可能稍微落後於畫面。", "声音可能稍微落后于画面。")
+        "Tray panel" => ("系統匣面板", "托盘面板")
+        "Move {0} up" => ("上移「{0}」", "上移“{0}”")
+        "Move {0} down" => ("下移「{0}」", "下移“{0}”")
+        "Collapsed" => ("預設收合", "默认折叠")
+        "Expanded" => ("預設展開", "默认展开")
+        "Use the arrows to reorder sections. Collapsed sections open with a click." => ("用箭頭調整順序。點一下即可展開收合的區塊。", "用箭头调整顺序。单击即可展开折叠的区域。")
+        "Show on-screen controls" => ("顯示螢幕提示", "显示屏幕提示")
+        "Show brightness and volume when using shortcuts or the tray icon wheel." => ("使用快捷鍵或在系統匣圖示上捲動時，顯示亮度或音量。", "使用快捷键或在托盘图标上滚动时，显示亮度或音量。")
         "Sound" => ("聲音", "声音")
         "Settings" => ("設定", "设置")
         "Off" => ("關閉", "关闭")
@@ -275,7 +293,7 @@ fn tray_keys() -> Vec<str> {
         "Sound", "Scenes", "Setting everything up...", "Not everything could be set", "Apps",
         "System sounds", "RAM lights", "AshlarDisplay is still running",
         "Double-click the tray icon to open it. Quit from its menu.", "Open AshlarDisplay",
-        "Input %d", "AshlarDisplay controls",
+        "Input %d", "AshlarDisplay controls", "Displays", "Plugins", "Brightness", "Volume",
     ]
 }
 

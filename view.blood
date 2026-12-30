@@ -108,13 +108,15 @@ fn picked(s: State) -> u64 {
     at
 }
 
+fn model_name(d: Display) -> str { if d.model == "" { d.name.clone() } else { d.model.clone() } }
+
 /// The display a sound output belongs to, by name: Windows calls an HDMI output after its screen.
 /// 0 when none fits, or when two screens share the name.
 fn owner_of(s: State, x: Sound) -> u32 {
     let (name, _) = split_name(x.name)
     let found: u32 = 0u32
     let hits: i32 = 0i32
-    for d in s.displays { if d.name == name { hits += 1i32; if d.on { found = d.id } } }
+    for d in s.displays { if model_name(d) == name { hits += 1i32; if d.on { found = d.id } } }
     if hits == 1i32 { found } else { 0u32 }
 }
 
@@ -151,6 +153,11 @@ fn arrange(all: Vec<Display>, w: f32, h: f32) -> Vec<Spot> {
 }
 
 /// The screens as they stand on the desk. Clicking one selects it, dragging one moves it.
+fn display_number(all: Vec<Display>, index: u64) -> i32 {
+    let n = 1i32
+    for i in 0u64..index { if all[i].on { n += 1i32 } }
+    n
+}
 fn stage(s: State, mut v: ui.View<Msg>, now: u64) {
     let l = s.prefs.lang
     let w = page_w(mut v)
@@ -190,7 +197,8 @@ fn stage(s: State, mut v: ui.View<Msg>, now: u64) {
                         let (brand, model) = if p.w < 100.0 { first_word(d.name) } else { (d.name.clone(), "") }
                         say(mut v, "name", brand, 12.0, F_SEMI, tone)
                         if model != "" { say(mut v, "model", model, 12.0, F_SEMI, tone) }
-                        say(mut v, "state", if !d.on { tr(l, "Off") } else if d.primary { tr(l, "Main") } else { "${d.hz} Hz" }, 12.0, F_TEXT, c_soft())
+                        let status = if !d.on { tr(l, "Off") } else if d.primary { tr(l, "Main") } else { "${d.hz} Hz" }
+                        say(mut v, "state", if d.on { "${display_number(s.displays, i)} · ${status}" } else { status }, 12.0, F_TEXT, c_soft())
                     }
                 }
             }
@@ -219,12 +227,22 @@ fn display_controls(s: State, mut v: ui.View<Msg>, d: Display) {
     let full = page_w(mut v)
     v.row("who", ui.Box { w: .Fixed { pt: full }, align: .Center, gap: 10.0, pad: ui.Insets { left: 2.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.col("names", ui.Box { gap: 1.0 }) { mut v =>
-            say(mut v, "name", d.name, 18.0, F_SEMI, c_text())
+            say(mut v, "name", if d.on { "${display_number(s.displays, picked(s))} · ${d.name}" } else { d.name.clone() }, 18.0, F_SEMI, c_text())
             note(mut v, "mode", if d.on { dracula.format_text(tr(l, "{0} at {1} Hz"), ["${d.w} × ${d.h}", "${d.hz}"]) } else { tr(l, "Connected, but turned off") })
         }
         if !d.on { push(mut v, "on", tr(l, "Turn on"), .Main, .Hug, dset(d.id, D_ON, 1)) }
         if d.on && !d.primary { push(mut v, "main", tr(l, "Make main"), .Plain, .Hug, dset(d.id, D_PRIMARY, 1)) }
         if d.on && on_count(s) > 1 { push(mut v, "off", tr(l, "Turn off"), .Plain, .Hug, dset(d.id, D_ON, 0)) }
+    }
+    if s.rename_id == d.id {
+        group(mut v, "rename") { mut v =>
+            line(mut v, "edit", .Text, model_name(d), tr(l, "Clear to use the model name.")) { mut v =>
+                edit_box(mut v, "alias", tr(l, "Display name"), s.rename_text.clone(), 160.0) { move text => Msg.Rename { id: d.id, text: move text } }
+                push(mut v, "cancel", tr(l, "Cancel"), .Plain, .Hug, Msg.Rename { id: 0u32, text: "" })
+                push(mut v, "save", tr(l, "Save"), .Main, .Hug, Msg.SaveDisplay { id: d.id })
+            }
+        }
+        if s.rename_error { say(mut v, "error", tr(l, "Use up to 31 characters."), 13.0, F_TEXT, c_bad()) }
     }
     if !d.on { return }
     let third = (page_w(mut v) - 20.0) / 3.0
@@ -255,7 +273,7 @@ fn display_controls(s: State, mut v: ui.View<Msg>, d: Display) {
             slide_row(mut v, s.live, "sdr", .Hdr, tr(l, "SDR brightness"), "${d.sdr}%", d.sdr, c_fill(), DISPLAY, d.id, D_SDR)
         }
         // This display advertises VCP 0x12 even when its HDR preset ignores it.
-        let locked_contrast = d.hdr && (d.name == "VG279QM" || d.name == "ASUS VG279QM")
+        let locked_contrast = d.hdr && (model_name(d) == "VG279QM" || model_name(d) == "ASUS VG279QM")
         if d.contrast >= 0 && !locked_contrast { rule(mut v, "r1"); slide_row(mut v, s.live, "contrast", .Contrast, tr(l, "Contrast"), "${d.contrast}%", d.contrast, c_fill(), DISPLAY, d.id, D_CONTRAST) }
         if d.vol >= 0 {
             rule(mut v, "r_mvol")
@@ -325,7 +343,17 @@ fn displays_page(s: State, mut v: ui.View<Msg>) {
     if s.displays.len() == 0 { note(mut v, "none", tr(l, "Looking for displays...")); return }
     let now = picked(s)
     stage(s, mut v, now)
-    if on_count(s) > 1 { note(mut v, "drag", tr(l, "Drag a display to move it.")) }
+    v.row("tools", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        let d = s.displays[now]
+        v.col("help", ui.Box {}) { mut v =>
+            if on_count(s) > 1 { note(mut v, "drag", tr(l, "Drag a display to move it.")) }
+            else { note(mut v, "model", model_name(d)) }
+        }
+        if s.rename_id != d.id {
+            push(mut v, "rename", tr(l, "Rename"), .Plain, .Hug, Msg.Rename { id: d.id, text: if d.name == d.model { "" } else { d.name.clone() } })
+        }
+        push(mut v, "identify", tr(l, "Identify"), .Plain, .Hug, dset(0u32, D_IDENTIFY, 1))
+    }
     let fresh = enter(s, mut v, .Navigation, true)
     v.col("d${s.displays[now].id}", ui.Box { gap: 10.0, style: fresh }) { mut v => display_controls(s, mut v, s.displays[now]) }
     if s.displays.len() > 1 || s.mirror {
@@ -384,9 +412,9 @@ fn sound_row(s: State, mut v: ui.View<Msg>, x: Sound, kind: i32) {
     let (raw, maker) = split_name(x.name)
     let name = if raw == "System sounds" { tr(l, "System sounds") } else { raw }
     let wide = page_w(mut v)
-    let slide = if wide < 640.0 { 120.0 } else if kind == APP { 130.0 } else { 200.0 }
-    let pick_w = if wide < 640.0 { 200.0 } else { 264.0 }
-    let left = wide - 8.0 - ROW_PAD - 28.0 - slide - 48.0 - 24.0 - (if kind == APP && x.out >= 0 { pick_w + 8.0 } else { 0.0 })
+    let slide = if wide < 640.0 { 96.0 } else if kind == APP { 130.0 } else { 200.0 }
+    let pick_w = if wide < 640.0 { 154.0 } else { 208.0 }
+    let left = wide - 8.0 - ROW_PAD - 28.0 - slide - 48.0 - 24.0 - (if kind == APP && x.out >= 0 { pick_w + 64.0 } else { 0.0 })
     let live = x.level > 0
     // An app's long name may take two lines; a device is a button and needs a fixed height.
     let tall: ui.Sizing = if kind == APP { .Hug } else { .Fixed { pt: 44.0 } }
@@ -421,6 +449,7 @@ fn sound_row(s: State, mut v: ui.View<Msg>, x: Sound, kind: i32) {
                 names.push(short.clone())
                 values.push(d.tag)
             }
+            push(mut v, "eq", "EQ", if x.bad { .Danger } else if x.fx || s.eq_id == x.id { .Main } else { .Plain }, .Fixed { pt: 48.0 }, Msg.ExpandEq { id: x.id })
             picker(mut v, "out", fill(tr(l, "{0} plays through"), name), now, pick_w, names, forms, values, x.out, s.open == A_OUT && s.open_id == x.id, APP, x.id, A_OUT)
         }
         flip_button(mut v, "mute", if x.mute { fill(tr(l, "Unmute {0}"), name) } else { fill(tr(l, "Mute {0}"), name) }, if kind == MIC { .Mic } else { .Speaker }, if kind == MIC { .NoMic } else { .Muted }, !x.mute, mute_msg(x, kind))
@@ -433,8 +462,8 @@ fn sound_row(s: State, mut v: ui.View<Msg>, x: Sound, kind: i32) {
 fn effect_rows(s: State, mut v: ui.View<Msg>, x: Sound) {
     let l = s.prefs.lang
     let (name, _) = split_name(x.name)
-    let about = if x.bad { tr(l, "Windows would not hand over this app's sound.") } else if x.fx { tr(l, "On. Plays a moment later than usual.") } else { "" }
-    line_with(mut v, "top", picture_of(s, x.id), .Apps, name, about) { mut v =>
+    let about = if x.bad { tr(l, "Windows would not hand over this app's sound.") } else if x.fx { tr(l, "On. Plays a moment later than usual.") } else { tr(l, "Sound may lag slightly behind video.") }
+    line(mut v, "top", .Wave, tr(l, "Boost and equaliser"), about) { mut v =>
         toggle(mut v, "fx", fill(tr(l, "Boost and equaliser for {0}"), name), x.fx, Msg.Set { kind: APP, id: x.id, field: A_FX, value: flag(!x.fx) })
     }
     if !x.fx { return }
@@ -457,14 +486,9 @@ fn sound_page(s: State, mut v: ui.View<Msg>) {
     heading(mut v, tr(l, "Sound"))
     let others: u64 = 0u64
     for i in 0..s.devices.len() {
-        let owner = owner_of(s, s.devices[i])
-        if !s.devices[i].on { if owner == 0u32 { others += 1u64 }; continue }
+        if !s.devices[i].on { others += 1u64; continue }
         let x = s.devices[i]
         let (name, maker) = split_name(x.name)
-        if owner != 0u32 {
-            group(mut v, "now") { mut v => line(mut v, "top", output_icon(x.form), name, tr(l, "In use. Its volume is with the display.")) { mut v => playing(s, mut v, x); push(mut v, "show", tr(l, "Show display"), .Plain, .Hug, Msg.Pick { id: owner }) } }
-            continue
-        }
         group(mut v, "now") { mut v =>
             line(mut v, "top", output_icon(x.form), name, if maker == "" { tr(l, "In use") } else { fill(tr(l, "In use, {0}"), maker) }) { mut v => playing(s, mut v, x) }
             rule(mut v, "r")
@@ -474,17 +498,14 @@ fn sound_page(s: State, mut v: ui.View<Msg>) {
     section(mut v, "s_apps", tr(l, "Apps"))
     group(mut v, "apps") { mut v =>
         if s.apps.len() == 0 { line(mut v, "none", .Apps, tr(l, "No app is using sound right now"), "") { mut _v => } }
-        for i in 0..s.apps.len() { v.col("a${s.apps[i].id}", ui.Box { style: enter(s, mut v, .Navigation, true) }) { mut v => if i > 0u64 { rule(mut v, "r") }; sound_row(s, mut v, s.apps[i], APP) } }
-    }
-    // System sounds have no program behind them to process; they cannot be sent elsewhere either.
-    let able: Vec<u64> = []
-    for i in 0..s.apps.len() { if s.apps[i].out >= 0 { able.push(i) } }
-    if able.len() > 0u64 {
-        section(mut v, "s_fx", tr(l, "Boost and equaliser"))
-        group(mut v, "effects") { mut v =>
-            for n in 0..able.len() { v.col("e${s.apps[able[n]].id}", ui.Box {}) { mut v => if n > 0u64 { rule(mut v, "r") }; effect_rows(s, mut v, s.apps[able[n]]) } }
+        for i in 0..s.apps.len() {
+            let x = s.apps[i]
+            v.col("a${x.id}", ui.Box { style: enter(s, mut v, .Navigation, true) }) { mut v =>
+                if i > 0u64 { rule(mut v, "r") }
+                sound_row(s, mut v, x, APP)
+                if x.out >= 0 && s.eq_id == x.id { effect_rows(s, mut v, x) }
+            }
         }
-        note(mut v, "hint3", tr(l, "Turn it on for the apps you choose. AshlarDisplay has to stay open, and video may look slightly ahead of the sound."))
     }
     if s.mics.len() > 0u64 {
         section(mut v, "s_mics", tr(l, "Microphones"))
@@ -508,13 +529,13 @@ fn sound_page(s: State, mut v: ui.View<Msg>) {
         group(mut v, "devices") { mut v =>
             let first = true
             for i in 0..s.devices.len() {
-                if s.devices[i].on || owner_of(s, s.devices[i]) != 0u32 { continue }
+                if s.devices[i].on { continue }
                 if !first { v.col_at("rule", i, ui.Box {}) { mut v => rule(mut v, "r") } }
                 first = false
                 v.col_ix(i, ui.Box {}) { mut v => sound_row(s, mut v, s.devices[i], DEVICE) }
             }
         }
-        note(mut v, "hint", tr(l, "Click an output to switch to it. Screens with sound have it on the Displays page."))
+        note(mut v, "hint", tr(l, "Click an output to switch to it."))
     }
     if s.apps.len() > 0u64 { note(mut v, "hint2", tr(l, "Windows remembers an app's output. Some apps switch only after they restart.")) }
     // Room for a list opened near the end of the page.
@@ -643,6 +664,51 @@ fn update_line(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+/// Each digit is a section ID. Visibility and initial expansion follow that ID.
+fn panel_swap(order: i32, place: i32) -> i32 {
+    let delta = order / place % 10 - order / (place * 10) % 10
+    order + delta * 9 * place
+}
+fn panel_move(mut v: ui.View<Msg>, key: str, label: str, what: Ico, order: i32) {
+    if order == 0 { v.spacer(key, .Fixed { pt: 32.0 }, .Fixed { pt: 32.0 }); return }
+    v.stack(key, ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }) { mut v =>
+        press(mut v, label, 8.0, c_well(), Msg.Set { kind: PREF, id: 0u32, field: P_PANEL_ORDER, value: order })
+        icon(mut v, "arrow", what, 14.0, c_soft())
+    }
+}
+fn panel_settings(s: State, mut v: ui.View<Msg>) {
+    let l = s.prefs.lang
+    let order = s.prefs.panel_order
+    let hidden = s.prefs.panel_hidden
+    let folded = s.prefs.panel_folded
+    section(mut v, "s_panel", tr(l, "Tray panel"))
+    group(mut v, "panel") { mut v =>
+        for place in [10000i32, 1000i32, 100i32, 10i32, 1i32] {
+            let part = order / place % 10
+            let (title, what, bit) = match part {
+                1 => ("Scenes", Ico.Scenes, 1i32)
+                2 => ("Displays", Ico.Monitor, 2i32)
+                3 => ("Sound", Ico.Speaker, 4i32)
+                4 => ("Apps", Ico.Apps, 8i32)
+                _ => ("Plugins", Ico.Plug, 16i32)
+            }
+            let name = tr(l, title)
+            let show = !has(hidden, bit)
+            let closed = has(folded, bit)
+            if place != 10000 { rule(mut v, "r${part}") }
+            line(mut v, "part${part}", what, name, "") { mut v =>
+                panel_move(mut v, "up", fill(tr(l, "Move {0} up"), name), .Up, if place == 10000 { 0 } else { panel_swap(order, place) })
+                panel_move(mut v, "down", fill(tr(l, "Move {0} down"), name), .Down, if place == 1 { 0 } else { panel_swap(order, place / 10) })
+                if show {
+                    push(mut v, "fold", tr(l, if closed { "Collapsed" } else { "Expanded" }), if closed { .Main } else { .Plain }, .Fixed { pt: 112.0 }, Msg.Set { kind: PREF, id: 0u32, field: P_PANEL_FOLDED, value: if closed { folded - bit } else { folded + bit } })
+                } else { v.spacer("gap", .Fixed { pt: 112.0 }, .Fixed { pt: 1.0 }) }
+                toggle(mut v, "show", name, show, Msg.Set { kind: PREF, id: 0u32, field: P_PANEL_HIDDEN, value: if show { hidden + bit } else { hidden - bit } })
+            }
+        }
+    }
+    note(mut v, "panel_hint", tr(l, "Use the arrows to reorder sections. Collapsed sections open with a click."))
+}
+
 fn settings_page(s: State, mut v: ui.View<Msg>) {
     let l = s.prefs.lang
     heading(mut v, tr(l, "Settings"))
@@ -708,12 +774,15 @@ fn settings_page(s: State, mut v: ui.View<Msg>) {
         pref(mut v, "number", .Sun, tr(l, "Show brightness on the tray icon"), if mode == 2 { tr(l, "Shows the average brightness.") } else { tr(l, "Shows the brightness of each target.") }, s.prefs.tray_number, P_NUMBER)
         rule(mut v, "r_wheel")
         pref(mut v, "wheel", .Tray, tr(l, "Scroll over the tray icon"), tr(l, "Adjust the selected displays by 1% per notch."), s.prefs.tray_wheel, P_WHEEL)
+        rule(mut v, "r_osd")
+        pref(mut v, "osd", .Monitor, tr(l, "Show on-screen controls"), tr(l, "Show brightness and volume when using shortcuts or the tray icon wheel."), s.prefs.osd, P_OSD)
         rule(mut v, "r_tray")
         line(mut v, "tray", .Tray, tr(l, "Keep running in the tray"), tr(l, "The close button hides this window. Quit from the tray menu.")) { mut v =>
             push(mut v, "hide", tr(l, "Hide now"), .Plain, .Hug, Msg.Hide)
             toggle(mut v, "on", tr(l, "Keep running in the tray"), s.prefs.tray, Msg.Set { kind: PREF, id: 0u32, field: P_TRAY, value: flag(!s.prefs.tray) })
         }
     }
+    panel_settings(s, mut v)
     section(mut v, "s_plugins", tr(l, "Plugins"))
     group(mut v, "plugins") { mut v =>
         for i in 0..s.plugins.len() {

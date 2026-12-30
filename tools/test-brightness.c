@@ -1,17 +1,42 @@
 // Run from a Visual Studio developer prompt:
 // clang -std=c23 tools/test-brightness.c -o .blood/test-brightness.exe -luser32 -lgdi32 -ldxva2
 // Exercise the display queue directly, without starting the worker or touching any hardware.
+#include "../native/ash.h"
+static LONG fake_color(DISPLAYCONFIG_DEVICE_INFO_HEADER *header);
+#define DisplayConfigGetDeviceInfo fake_color
 #include "../native/display.c"
 #include <assert.h>
 
 static int allow_zero, sync_levels, dim[4];
+static int mode;
+static LONG fake_color(DISPLAYCONFIG_DEVICE_INFO_HEADER *header) {
+#if defined(NTDDI_WIN11_GA) && NTDDI_VERSION >= NTDDI_WIN11_GA
+    if (header->type == DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2 && mode >= 0) {
+        DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2 *info = (void *)header;
+        info->highDynamicRangeSupported = 1;
+        info->activeColorMode = mode;
+        info->advancedColorActive = 1;
+        return 0;
+    }
+#endif
+    if (header->type == DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO) {
+        DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO *info = (void *)header;
+        info->advancedColorEnabled = info->advancedColorSupported = 1;
+        return 0;
+    }
+    return ERROR_NOT_SUPPORTED;
+}
+static wchar_t stored[128];
+void cfg_text_in(const wchar_t *s, const wchar_t *k, wchar_t *out, DWORD cap) { wcscpy_s(out, cap, stored); }
+void cfg_set_text_in(const wchar_t *s, const wchar_t *k, const wchar_t *v) { wcscpy_s(stored, 128, v ? v : L""); }
+void tray_prefs_changed(void) {}
 int cfg_int(const wchar_t *key, int fallback) {
     if (!wcscmp(key, L"allow_zero")) return allow_zero;
     if (!wcscmp(key, L"sync")) return sync_levels;
     return fallback;
 }
 void cfg_set_int(const wchar_t *key, int value) {
-    if (!wcsncmp(key, L"curve_", 6)) return;
+    if (!wcsncmp(key, L"curve_", 6) || !wcsncmp(key, L"gamma_", 6)) return;
     assert(!wcscmp(key, L"allow_zero"));
     allow_zero = value;
 }
@@ -23,7 +48,9 @@ int panel_visible(void) { return 0; }
 volatile LONG g_stop;
 void scene_event(int event) { abort(); }
 uint32_t ash_hash(const wchar_t *s) { abort(); }
-int ash_utf8(const wchar_t *w, uint8_t *out, size_t cap) { abort(); }
+int ash_utf8(const wchar_t *w, uint8_t *out, size_t cap) {
+    return WideCharToMultiByte(CP_UTF8, 0, w, -1, (char *)out, (int)cap, NULL, NULL) - 1;
+}
 
 int main(void) {
     assert(display_delay(0,0,0,1,0) == 300000);
@@ -37,6 +64,24 @@ int main(void) {
     S[0] = (Disp){ .id = 1, .hdr = 1, .bright = 65, .sdr = 40 };
     S[1] = (Disp){ .id = 2, .hdr = 1, .bright = -1, .sdr = 80 };
     S[2] = (Disp){ .id = 3, .bright = 50, .sdr = -1 };
+    Disp sample = {0};
+    mode = -1; read_color(&sample);
+    assert(sample.hdr && sample.hdr_ok);
+#if defined(NTDDI_WIN11_GA) && NTDDI_VERSION >= NTDDI_WIN11_GA
+    mode = DISPLAYCONFIG_ADVANCED_COLOR_MODE_WCG; read_color(&sample);
+    assert(!sample.hdr && sample.hdr_ok && sample.sdr == -1);
+    mode = DISPLAYCONFIG_ADVANCED_COLOR_MODE_HDR; read_color(&sample);
+    assert(sample.hdr && sample.hdr_ok);
+#endif
+    wcscpy_s(S[0].name, 80, L"Model");
+    uint8_t name[128], alias[] = "主螢幕";
+    assert(display_rename(1, alias, sizeof alias - 1));
+    memset(aliases, 0, sizeof aliases);
+    assert(display_text(1, name, sizeof name) == sizeof alias - 1 && !memcmp(name, alias, sizeof alias));
+    assert(!wcscmp(S[0].name, L"Model"));
+    assert(!display_rename(1, (const uint8_t *)"bad\n", 4));
+    assert(display_rename(1, NULL, 0));
+    assert(display_text(1, name, sizeof name) == 5 && !memcmp(name, "Model", 6));
 
     // HDR with and without DDC, including the old 30% boundary.
     for (int i = 1; i <= 2; i++) {
@@ -45,14 +90,22 @@ int main(void) {
             assert(dim[i] == (p ? p : 1));
             assert(display_get(i, D_LEVEL) == dim[i]);
         }
-        assert(Q[i - 1].bright == -1 && Q[i - 1].sdr == -1);
+        assert(QN == 0 && WaitForSingleObject(W.wake, 0) == WAIT_TIMEOUT);
     }
+    display_set(1, D_SDR, 40);
+    assert(QN == 0);
+    for (int p = 1; p <= 100; p++) display_set(1, D_SDR, p);
     display_set(1, D_SDR, 0);
-    assert(Q[0].sdr == 0 && S[1].sdr == 80 && dim[1] == 100);
+    assert(QN == 1 && Q[0].sdr == 0 && S[1].sdr == 80 && dim[1] == 100);
+    assert(WaitForSingleObject(W.wake, 0) == WAIT_OBJECT_0);
     display_set(3, D_SDR, 45);
-    assert(Q[2].sdr == -1);
+    assert(QN == 1 && Q[0].id == 1);
     display_set(3, D_LEVEL, 65);
-    assert(Q[2].bright == 50 && dim[3] == 100);
+    assert(QN == 1 && dim[3] == 100);
+    display_set(3, D_LEVEL, 70);
+    assert(QN == 2 && Q[1].id == 3 && Q[1].bright == 57);
+    display_set(3, D_LEVEL, 65);
+    assert(QN == 2 && Q[1].bright == 50 && !Q[1].picture);
     assert(raw_brightness(50, 30) == 15 && raw_brightness(1, 30) == 1);
     for (int c = 0; c <= 100; c++) {
         assert(!calibrated(0, c) && calibrated(100, c) == 100);
@@ -78,7 +131,7 @@ int main(void) {
     display_brightness(-10, 1);
     for (int i = 1; i <= 3; i++) assert(display_get(i, D_LEVEL) == 1);
     display_set_one(3, D_LEVEL, 0); // old scene
-    assert(Q[2].bright == 1 && dim[3] > 0);
+    assert(Q[1].bright == 1 && dim[3] > 0);
     display_set(1, D_LIT, 0);
     assert(dim[1] == 1);
 
@@ -90,6 +143,9 @@ int main(void) {
     S[1].off = 0;
     for (int i = 1; i <= 3; i++) assert(display_get(i, D_LEVEL) == 1 && dim[i] > 0);
     assert(S[0].sdr == 0 && S[0].bright == 65);
+    assert(!Q[0].picture && !Q[1].picture);
+    display_set_one(3, D_GAMMA, 62);
+    assert(Q[1].picture && Q[1].bright == 1);
     CloseHandle(W.wake);
     DeleteCriticalSection(&W.cs);
     puts("Brightness queue tests passed");

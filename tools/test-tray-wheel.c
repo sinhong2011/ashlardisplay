@@ -67,7 +67,7 @@ static LRESULT CALLBACK observe(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         else if (before != after) state = after == 98 && wheel_hook ? 1 : 0;
         return 0;
     }
-    if (msg == WM_DIM || msg == WM_LEVEL || (msg == WM_TIMER && (wp == 1 || wp == 4))) {
+    if (msg == WM_DIM || msg == WM_LEVEL || (msg == WM_TIMER && (wp == 1 || wp == 4 || wp == 6))) {
         proc(h, msg, wp, lp);
         if ((state == 2 || state == 4) && slots[0].value == (state == 2 ? 97 : 98)
             && alpha() == (100 - slots[0].value) * 255 / 100) {
@@ -125,7 +125,7 @@ int main(int argc, char **argv) {
     Shell_NotifyIconW(NIM_DELETE, &nid);
     if (nid.hIcon) DestroyIcon(nid.hIcon);
     if (valid_target()) display_set_one(primary, D_LEVEL, initial);
-    dim_apply();
+    dim_apply(0);
     note("final-overlay-alpha", alpha());
     if (state == 6 && valid_target() && display_get(primary, D_LEVEL) == initial && !alpha()) {
         result = L"PASS. Explorer hover, 98 to 97 to 98, overlay, hook removal and brightness restoration verified.";

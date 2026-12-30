@@ -21,7 +21,7 @@ int32_t ash_scene_app(uint32_t id, const uint8_t *s, size_t n);
 int32_t ash_plugin_text(uint32_t id, int32_t item, const uint8_t *s, size_t n);
 
 enum { UI_ATTACH, UI_CLOSE, UI_HIDE, UI_COUNT, UI_ID, UI_GET, UI_SET, UI_TEXT,
-       UI_ICON, UI_NOTES, UI_SCENE, UI_APP, UI_PLUGIN, UI_CHANGED };
+       UI_ICON, UI_NOTES, UI_SCENE, UI_APP, UI_PLUGIN, UI_CHANGED, UI_RENAME };
 typedef struct {
     WINDOWPLACEMENT placement;
     uint32_t page, pick, plugin, editing;
@@ -123,6 +123,7 @@ static int write_bytes(int op, uint32_t id, int field, const uint8_t *s, size_t 
 }
 uint32_t ash_ui_scene(uint32_t id, int32_t icon, const uint8_t *s, size_t n) { return write_bytes(UI_SCENE, id, icon, s, n); }
 int32_t ash_ui_scene_app(uint32_t id, const uint8_t *s, size_t n) { return write_bytes(UI_APP, id, 0, s, n); }
+int32_t ash_ui_rename_display(uint32_t id, const uint8_t *s, size_t n) { return write_bytes(UI_RENAME, id, 0, s, n); }
 int32_t ash_ui_plugin_text(uint32_t id, int32_t item, const uint8_t *s, size_t n) { return write_bytes(UI_PLUGIN, id, item, s, n); }
 
 // Compare cheap resident snapshots without transferring every field over IPC.
@@ -226,6 +227,7 @@ static int serve(Exchange *x, DWORD child, int *hidden) {
     case UI_NOTES: return ash_notes(x->bytes, n);
     case UI_SCENE: return (int)ash_scene(id, f, x->bytes, n);
     case UI_APP: return ash_scene_app(id, x->bytes, n);
+    case UI_RENAME: return display_rename(id, x->bytes, n);
     case UI_PLUGIN: return ash_plugin_text(id, f, x->bytes, n);
     default: return 0;
     }

@@ -16,7 +16,7 @@ enum { K_DISPLAY = 0, K_DEVICE = 1, K_APP = 2, K_PLUGIN = 3, K_PREF = 4, K_SHOP 
 // Display fields.
 enum { D_W, D_H, D_HZ, D_PRIMARY, D_BRIGHT, D_CONTRAST, D_HDR_OK, D_HDR, D_REVERT, D_KEEP, D_HZ_N, D_SDR, D_LEVEL,
     D_RES, D_RES_N, D_ROT, D_SCALE, D_SCALE_N, D_ON, D_WARM, D_GAMMA, D_SOFT, D_MIRROR, D_X, D_Y, D_LIT,
-    D_INPUT, D_INPUT_N, D_VOL, D_MUTE, D_RATIO, D_CURVE,
+    D_INPUT, D_INPUT_N, D_VOL, D_MUTE, D_RATIO, D_CURVE, D_MODEL, D_IDENTIFY,
     D_HZ_AT = 100, D_RES_AT = 200, D_SCALE_AT = 300, D_INPUT_AT = 400 };
 // Setting D_X and then D_Y moves a display. D_LIT switches between black and the brightness before it. D_REVERT, D_KEEP and D_MIRROR concern the whole layout and use id 0.
 // Fields of an output, app or microphone. A_OUT is the A_TAG of the output an app was sent to, 0 for the default one.
@@ -31,14 +31,15 @@ enum { PLUG_OFF, PLUG_ON, PLUG_FAILED, PLUG_OTHER_VERSION, PLUG_BUSY, PLUG_STUCK
 // Preference fields. P_TRAY hides the window on close. P_NOTES changes when ash_notes has new text.
 enum { P_HOTKEYS = 1, P_AUTOSTART, P_SYNC, P_BACKDROP, P_VISIBLE, P_LANG, P_LANG_NOW, P_UPDATE_AUTO, P_UPDATE, P_UPDATE_PCT, P_TRAY, P_NOTES,
     P_BRI_STEP, P_VOL_STEP, P_HK_BRI_UP, P_HK_BRI_DN, P_HK_VOL_UP, P_HK_VOL_DN, P_HK_MUTE,
-    P_LAT, P_LON, P_SUNRISE, P_SUNSET, P_ALLOW_ZERO = 25, P_NUMBER, P_WHEEL, P_TRAY_MODE, P_TRAY_TARGET }; // 24 is the window's city selector
+    P_LAT, P_LON, P_SUNRISE, P_SUNSET, P_ALLOW_ZERO = 25, P_NUMBER, P_WHEEL, P_TRAY_MODE, P_TRAY_TARGET,
+    P_OSD, P_PANEL_ORDER, P_PANEL_HIDDEN, P_PANEL_FOLDED }; // 24 is the window's city selector
 
 // P_UPDATE reads what the updater is doing, and is set to what it should do.
 enum { UP_IDLE, UP_CHECK, UP_NEWEST, UP_FOUND, UP_LOAD, UP_INSTALL, UP_OFFLINE, UP_BAD, UP_FOLDER, UP_REFUSED };
 enum { S_STATE, S_HERE }; // a published plugin: how its download goes, as UP_*, and whether it is installed. Setting S_STATE installs it.
 // A scene. SCN_HAS and SCN_SKIP are made of 1 displays, 2 sound, 4 plugins. SCN_ACTIVE: what is set now matches it. Setting SCN_APPLY, SCN_STORE (take the current setup) or SCN_DELETE does that.
 enum { SCN_ICON = 1, SCN_ACTIVE, SCN_BUSY, SCN_MISSED, SCN_HAS, SCN_SKIP, SCN_APPLY, SCN_STORE, SCN_DELETE,
-    SCN_HOTKEY, SCN_SCHED, SCN_TIME, SCN_EVENTS, SCN_APP };
+    SCN_HOTKEY, SCN_SCHED, SCN_TIME, SCN_EVENTS, SCN_APP, SCN_RESTORE };
 enum { SCN_EV_CONNECT = 1, SCN_EV_WAKE = 2 };
 enum { UP_DO_CHECK = 1, UP_DO_INSTALL, UP_DO_PAGE };
 
@@ -64,6 +65,14 @@ uint32_t display_primary(void);
 int display_count(void); uint32_t display_id(int ix);
 int display_get(uint32_t id, int f); void display_set(uint32_t id, int f, int v); void display_set_one(uint32_t id, int f, int v);
 int display_text(uint32_t id, uint8_t *out, size_t cap);
+void display_model(uint32_t id, wchar_t name[80]);
+int display_rename(uint32_t id, const uint8_t *s, size_t n);
+void tray_identify(void);
+void osd_brightness(uint32_t id);
+void osd_volume(void);
+void osd_identify(void);
+void osd_close(void);
+int panel_order(void);
 
 enum { PIC_PX = 48, PIC_BYTES = PIC_PX * PIC_PX * 4 };
 void pic_want(uint32_t id, DWORD pid); int pic_get(uint32_t id, uint8_t *out, size_t cap);

@@ -30,7 +30,7 @@ typedef struct {
     uint32_t count;
     uint8_t *rest;
     size_t bytes;
-    uint32_t nimages, nclips, total_clips;
+    uint32_t nimages, nruns, nclips, total_clips;
     struct {
         uint32_t start, count;
         bool used;
@@ -321,16 +321,52 @@ static void ash_glyphs(AshSurface *s, RECT dirty, uint32_t start, uint32_t n) {
 }
 #undef ASH_HALF
 typedef struct {
-    const void *data;
-    size_t size;
-} AshPart;
-static RECT ash_damage(AshSurface *s, const QuadInst *q, uint32_t n, const AshPart *parts, size_t count,
-                       bool *reshape) {
+    const ImageInst *images;
+    uint32_t ni;
+    const ClipRect *clips;
+    uint32_t nc;
+    const TextRun *runs;
+    uint32_t nr;
+    const uint8_t *text;
+    size_t len;
+} AshFrame;
+
+// DirectWrite clips each run to its shifted box. Text can change length
+// (9% to 10%) without moving or repainting any of the following labels.
+static bool ash_text_damage(const AshSurface *s, const AshFrame *frame, RECT *dirty) {
+    const TextRun *old = (const TextRun *)(s->rest + frame->ni * sizeof(ImageInst));
+    const uint8_t *text = (const uint8_t *)(old + frame->nr);
+    size_t len = s->bytes - (size_t)(text - s->rest);
+    for (uint32_t i = 0; i < frame->nr; i++) {
+        TextRun a = old[i], b = frame->runs[i];
+        if ((size_t)a.byte_off + a.byte_len > len || (size_t)b.byte_off + b.byte_len > frame->len) return false;
+        bool same = a.byte_len == b.byte_len &&
+                    (!a.byte_len || !memcmp(text + a.byte_off, frame->text + b.byte_off, a.byte_len));
+        a.byte_off = b.byte_off;
+        if (same && !memcmp(&a, &b, sizeof a)) continue;
+        // Feathered runs can extend to their parent clip.
+        if (a.fade_y > 0 || b.fade_y > 0) return false;
+        for (int j = 0; j < 2; ++j) {
+            const TextRun *run = j ? &b : &a;
+            blood_f32x4 box = run->rect;
+            box[0] += run->shift[0];
+            box[1] += run->shift[1];
+            RECT r = ash_rect(box, s->scale, 1);
+            UnionRect(dirty, dirty, &r);
+        }
+    }
+    return true;
+}
+static RECT ash_damage(AshSurface *s, const QuadInst *q, uint32_t n, const AshFrame *frame, bool *reshape) {
     RECT all = {0, 0, s->width, s->height}, dirty = {0};
-    size_t bytes = 0;
-    for (size_t i = 0; i < count; i++)
-        bytes += parts[i].size;
-    bool full = !s->valid || bytes != s->bytes;
+    size_t images = frame->ni * sizeof(ImageInst), runs = frame->nr * sizeof(TextRun);
+    size_t bytes = images + runs + frame->len;
+    bool full = !s->valid || s->nimages != frame->ni || s->nruns != frame->nr || s->nclips != frame->nc ||
+                (images && memcmp(s->rest, frame->images, images)) ||
+                (frame->nc && memcmp(s->clips, frame->clips, frame->nc * sizeof(ClipRect)));
+    bool text_changed = full || bytes != s->bytes || (runs && memcmp(s->rest + images, frame->runs, runs)) ||
+                        (frame->len && memcmp(s->rest + images + runs, frame->text, frame->len));
+    if (!full && text_changed && runs) full = !ash_text_damage(s, frame, &dirty);
     if (bytes > s->bytes) {
         void *p = realloc(s->rest, bytes);
         if (!p) {
@@ -339,15 +375,16 @@ static RECT ash_damage(AshSurface *s, const QuadInst *q, uint32_t n, const AshPa
         }
         s->rest = p;
     }
-    size_t offset = 0;
-    for (size_t i = 0; i < count; i++) {
-        size_t len = parts[i].size;
-        if (!len) continue;
-        if (!full && memcmp(s->rest + offset, parts[i].data, len)) full = true;
-        memcpy(s->rest + offset, parts[i].data, len);
-        offset += len;
+    if (text_changed) {
+        if (images) memcpy(s->rest, frame->images, images);
+        if (runs) memcpy(s->rest + images, frame->runs, runs);
+        if (frame->len) memcpy(s->rest + images + runs, frame->text, frame->len);
+        if (frame->nc) memcpy(s->clips, frame->clips, frame->nc * sizeof(ClipRect));
+        s->nclips = frame->nc;
+        s->nimages = frame->ni;
+        s->nruns = frame->nr;
+        s->bytes = bytes;
     }
-    s->bytes = bytes;
     if (!full) {
         // Hover may insert/remove a transparent background. Skip unchanged
         // prefixes and suffixes, and always include both old and new bounds.
@@ -382,7 +419,7 @@ static RECT ash_damage(AshSurface *s, const QuadInst *q, uint32_t n, const AshPa
     if (n) memcpy(s->quads, q, n * sizeof *q);
     s->count = n;
     s->valid = true;
-    *reshape = full;
+    *reshape = text_changed;
     return full ? all : dirty;
 }
 
@@ -438,22 +475,13 @@ static uint64_t ash_render(UiGpu *g, const QuadInst *q, uint32_t nq, const TriIn
     if (nc > UI_CLIP_CAP || (flags & UI_PRESENT_OFFSCREEN)) return 0;
     // Ashlar uses rounded boxes, text (including Fluent glyphs) and icons.
     // Retain the icons first so that the array stays aligned in the snapshot.
-    uint32_t sizes[] = {ni, nr, nc};
-    AshPart parts[] = {{images, ni * sizeof *images},
-                       {runs, nr * sizeof *runs},
-                       {clips, nc * sizeof *clips},
-                       {sizes, sizeof sizes},
-                       {bytes, len}};
+    AshFrame frame = {images, ni, clips, nc, runs, nr, bytes, len};
     bool reshape = false;
-    RECT dirty = ash_damage(s, q, nq, parts, _countof(parts), &reshape);
+    RECT dirty = ash_damage(s, q, nq, &frame, &reshape);
     if (!s->valid) return 0;
-    if (IsRectEmpty(&dirty)) return 1;
     if (reshape) {
         // Shape only when text or its layout changes. Keep glyphs in device
         // coordinates so hover and expose paints can reuse them directly.
-        if (nc) memcpy(s->clips, clips, nc * sizeof *clips);
-        s->nimages = ni;
-        s->nclips = nc;
         s->total_clips = nc;
         memset(s->layers, 0, sizeof s->layers);
         for (uint32_t i = 0; i < ni; i++)
@@ -475,6 +503,7 @@ static uint64_t ash_render(UiGpu *g, const QuadInst *q, uint32_t nq, const TriIn
     }
     for (uint32_t i = 0; i < nq; i++)
         s->layers[ash_layer(q[i].flags)].used = true;
+    if (IsRectEmpty(&dirty)) return 1;
     InvalidateRect(s->hwnd, &dirty, FALSE);
     UpdateWindow(s->hwnd);
     return 1;
