@@ -295,6 +295,62 @@ test "letting go of a slider keeps the value under the pointer" {
     assert s.displays[1].level == 50
 }
 
+test "SDR sends one changed release and no move, duplicate, stale or unchanged writes" {
+    let s = sample()
+    s.displays[1].hdr = true
+    s.displays[1].sdr = 36
+    for i in 0..1000u64 {
+        let value = (i % 2u64).to_i32() * 100
+        assert !drag_slider(mut s, DISPLAY, 8u32, D_SDR, value, true)
+        assert s.live && s.sdr_preview == value && s.displays[1].sdr == 36
+    }
+    assert drag_slider(mut s, DISPLAY, 8u32, D_SDR, 42, false)
+    assert !s.live && s.sdr_preview == -1 && s.displays[1].sdr == 42
+    assert !drag_slider(mut s, DISPLAY, 8u32, D_SDR, 31, false)
+    assert !drag_slider(mut s, DISPLAY, 8u32, D_SDR, 70, true)
+    assert !drag_slider(mut s, DISPLAY, 8u32, D_SDR, 42, false)
+    assert !drag_slider(mut s, DISPLAY, 8u32, D_SDR, 66, true)
+    navigate(mut s, .Sound)
+    assert !drag_slider(mut s, DISPLAY, 8u32, D_SDR, 66, false)
+    assert !s.live && s.sdr_preview == -1 && s.displays[1].sdr == 42
+    navigate(mut s, .Displays)
+    assert !drag_slider(mut s, DISPLAY, 8u32, D_SDR, 71, true)
+    s.displays[1].hdr = false
+    assert !drag_slider(mut s, DISPLAY, 8u32, D_SDR, 71, false)
+    assert !s.live && s.displays[1].sdr == 42
+    assert drag_slider(mut s, DISPLAY, 8u32, D_LEVEL, 65, true)
+    assert s.live && s.displays[1].level == 65
+    assert drag_slider(mut s, DISPLAY, 8u32, D_LEVEL, 60, false)
+    assert !s.live && s.displays[1].level == 60
+}
+
+test "main SDR control previews, cancels after paint, and commits the release position" {
+    let s = sample()
+    s.pick = 8u32
+    s.displays[1].hdr = true
+    s.displays[1].sdr = 36
+    let w = ui.Scene.open<Msg>(512, 980.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let knob = ui.key("window").child("root").child("p_displays").child("body").child("d8").child("light").child("sdr").child("bar").child("action")
+    let r = w.rect_of(knob) ?? ui.Rect.zero()
+    assert r.w > 200.0
+    let y = r.y + r.h / 2.0
+    let mid = r.x + r.w / 2.0
+    w.input_with(mut s, .Down { x: r.x + 9.0, y }, draw, on_test)
+    w.input_with(mut s, .Move { x: mid, y }, draw, on_test)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert s.live && s.sdr_preview == 50 && s.displays[1].sdr == 36
+    w.input_with(mut s, .Cancel, draw, on_test)
+    assert !s.live && s.sdr_preview == -1 && s.displays[1].sdr == 36
+    w.input_with(mut s, .Down { x: mid, y }, draw, on_test)
+    w.input_with(mut s, .Up { x: r.x + r.w - 9.0, y }, draw, on_test)
+    assert !s.live && s.sdr_preview == -1 && s.displays[1].sdr == 100
+    w.input_with(mut s, .Down { x: mid, y }, draw, on_test)
+    w.input_with(mut s, .Up { x: mid, y }, draw, on_test)
+    assert !s.live && s.displays[1].sdr == 50
+}
+
 test "one click outside an open list closes it" {
     let s = sample()
     s.pick = 7u32
@@ -339,7 +395,8 @@ fn on_test(mut s: State, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .Type { id, item, text } => typing(mut s, id, item, move text)
         .Set { kind, id, field, value } => apply(mut s, kind, id, field, value)
         .Open { id, field } => opening(mut s, id, field)
-        .Drag { kind, id, field, value, live } => { s.live = live; apply(mut s, kind, id, field, value) }
+        .Drag { kind, id, field, value, live } => { let _ = drag_slider(mut s, kind, id, field, value, live) }
+        .CancelSdr => stop_drag(mut s)
         .VolumeWheel { kind, id, delta } => { let _ = volume_wheel(mut s, kind, id, delta) }
         _ => {}
     }

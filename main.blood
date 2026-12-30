@@ -22,6 +22,7 @@ enum Msg {
     Hide
     /// A slider under the pointer; `live` until it is let go.
     Drag { kind: i32, id: u32, field: i32, value: i32, live: bool }
+    CancelSdr
     VolumeWheel { kind: i32, id: u32, delta: i32 }
     Pick { id: u32 }
     Rename { id: u32, text: str }
@@ -52,6 +53,8 @@ struct State {
     put_x: i32 = 0
     put_y: i32 = 0
     live: bool = false
+    sdr_id: u32 = 0u32
+    sdr_preview: i32 = -1
     wheel_kind: i32 = -1
     wheel_id: u32 = 0u32
     wheel_delta: i32 = 0
@@ -325,9 +328,41 @@ fn refresh(mut s: State) needs { Native, ui.WindowHost } {
     read_newer_news(mut s)
 }
 
+fn stop_drag(mut s: State) {
+    s.live = false
+    s.sdr_id = 0u32
+    s.sdr_preview = -1
+}
+
+/// Return true only when this event should be sent to the native process.
+/// Windows SDR writes affect the whole desktop. Keep moves local as in the tray.
+fn drag_slider(mut s: State, kind: i32, id: u32, field: i32, value: i32, live: bool) -> bool {
+    if kind == DISPLAY && field == D_SDR {
+        let finishing = s.sdr_id == id && s.sdr_preview >= 0
+        if !live { stop_drag(mut s) }
+        for d in mut s.displays {
+            if d.id == id && d.on && d.hdr && d.sdr >= 0 {
+                if live {
+                    s.live = true
+                    s.sdr_id = id
+                    s.sdr_preview = value
+                    return false
+                }
+                if !finishing || d.sdr == value { return false }
+                d.sdr = value
+                return true
+            }
+        }
+        return false
+    }
+    s.live = live
+    apply(mut s, kind, id, field, value)
+    true
+}
+
 /// The old page may disappear before its drag receives an End event.
 fn navigate(mut s: State, page: Page) {
-    s.live = false
+    stop_drag(mut s)
     s.rename_id = 0u32
     s.haul = 0u32
     s.open = 0
@@ -359,10 +394,9 @@ fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             if value >= 0 { Native.set(kind, id, if kind == DISPLAY { D_VOL } else { A_VOL }, value) }
         }
         .Drag { kind, id, field, value, live } => {
-            s.live = live
-            apply(mut s, kind, id, field, value)
-            Native.set(kind, id, field, value)
+            if drag_slider(mut s, kind, id, field, value, live) { Native.set(kind, id, field, value) }
         }
+        .CancelSdr => stop_drag(mut s)
         .GoPlugin { id } => { navigate(mut s, .Plugin); s.plugin = id }
         .Type { id, item, text } => typing(mut s, id, item, move text)
         .Save { id, item } => {

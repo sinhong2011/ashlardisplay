@@ -124,6 +124,7 @@ fn bar(mut v: ui.View<Msg>, live: bool, key: str, label: str, value: i32, w: f32
         match change {
             .Set(x) => Msg.Set { kind, id, field, value: x }
             .Drag { value: x, live: dragging } => Msg.Drag { kind, id, field, value: x, live: dragging }
+            .Cancel(x) => if kind == DISPLAY && field == D_SDR { Msg.CancelSdr } else { Msg.Drag { kind, id, field, value: x, live: false } }
             .Wheel(dy) => Msg.VolumeWheel { kind, id, delta: std.f32.round(dy * -5.0).to_i32() }
         }
     }
