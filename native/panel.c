@@ -817,6 +817,9 @@ static int current_slider(void) {
 static int brightness_slider(Hit a) {
     return a.kind == K_DISPLAY && (a.f == D_LEVEL || a.f == D_SDR);
 }
+static int sdr_slider(Hit a) {
+    return a.kind == K_DISPLAY && a.f == D_SDR;
+}
 static RECT track_rect(Hit a) {
     RECT r = a.r;
     r.left -= 1;
@@ -881,7 +884,8 @@ static void slide(int x) {
     if (v == drag_v) return;
     int local = brightness_slider(a) && (a.f == D_SDR || (!cfg_int(L"sync", 0) && v > 0 && drag_v > 0));
     drag_v = v;
-    apply(a, v);
+    // SDR sets a Windows display property. Preview it locally until mouse-up.
+    if (!sdr_slider(a)) apply(a, v);
     if (brightness_slider(a)) ease_set(key_of(a.kind, a.id, a.f), v / 100.0f);
     RECT r = track_rect(hits[drag]);
     InvalidateRect(win, local ? &r : NULL, FALSE);
@@ -973,10 +977,15 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONUP:
         if (drag >= 0) {
             if (brightness_slider(held_slider)) slide(x);
+            if (sdr_slider(held_slider) && current_slider() && drag_v != held_slider.v)
+                apply(held_slider, drag_v);
             drag = -1; ReleaseCapture(); InvalidateRect(h, NULL, FALSE);
         } else { int i = at(x, y); if (i >= 0) act(i); }
         return 0;
-    case WM_CAPTURECHANGED: drag = -1; return 0;
+    case WM_CAPTURECHANGED:
+        if (drag >= 0 && sdr_slider(held_slider)) InvalidateRect(h, NULL, FALSE);
+        drag = -1;
+        return 0;
     case WM_SETCURSOR: SetCursor(LoadCursorW(NULL, hot >= 0 ? IDC_HAND : IDC_ARROW)); return TRUE;
     case WM_KEYDOWN: {
         if (wp == VK_ESCAPE) { if (pick.f) back(); else hide(); return 0; }

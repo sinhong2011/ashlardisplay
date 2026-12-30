@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.2 - 2026-12-30
+
+### Fixes
+
+- **Less desktop stutter when dragging the SDR brightness slider.** With HDR on, the main window and tray panel now preview the percentage as you drag. Windows applies the brightness once when you release the slider. Cancelling the drag or returning to the starting value leaves brightness unchanged.
+
 ## 0.8.1 - 2026-12-30
 
 ### Highlights

@@ -16,6 +16,7 @@ pub fn hover_style<Msg>(mut v: ui.View<Msg>, key: str, base: ui.Style) -> ui.Sty
 pub enum PercentChange {
     Set(i32)
     Drag { value: i32, live: bool }
+    Cancel(i32)
     Wheel(f32)
 }
 
@@ -44,7 +45,7 @@ pub fn percent_slider<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: i32
         v.describe_u64(0u8, n.to_u64())
         v.describe_range(n.to_f32(), 0.0, 100.0, true, true)
         v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
-            if ev.kind is .Cancel { return .Some(change(.Drag { value: n, live: false })) }
+            if ev.kind is .Cancel { return .Some(change(.Cancel(n))) }
             let span = ev.rect.w - 18.0
             let ratio = if span > 0.0 { ui.clamp01((ev.x - ev.rect.x - 9.0) / span) } else { 0.0f32 }
             let next = std.f32.round((if rtl { 1.0 - ratio } else { ratio }) * 100.0).to_i32()
