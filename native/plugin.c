@@ -84,7 +84,12 @@ static void scan(void) {
         if (!P[i].there && P[i].state == PLUG_OFF) { AcquireSRWLockExclusive(&gate); memmove(&P[i], &P[i + 1], sizeof *P * (size_t)(PN - i - 1)); PN--; ReleaseSRWLockExclusive(&gate); }
     }
 }
-static DWORD WINAPI run(void *arg) { (void)arg; while (!g_stop) { scan(); WaitForSingleObject(wake, INFINITE); } return 0; }
+static DWORD WINAPI run(void *arg) {
+    (void)arg;
+    SetThreadDescription(GetCurrentThread(), L"Ashlar.Plugin discovery");
+    while (!g_stop) { scan(); WaitForSingleObject(wake, INFINITE); }
+    return 0;
+}
 void plugin_start(void) { wake = CreateEventW(NULL, FALSE, FALSE, NULL); thread = CreateThread(NULL, 0, run, NULL, 0, NULL); }
 void plugin_stop(void) {                            // on exit: say goodbye, leave the unloading to Windows
     plugin_scan(); if (thread) WaitForSingleObject(thread, 1500);

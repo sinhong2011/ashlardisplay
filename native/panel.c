@@ -125,12 +125,17 @@ enum { W_PT = 344, PAD = 10, EDGE = 22, ROOM = W_PT - 2 * EDGE, SHOWN = 9 };
 // Use grayscale GDI text so the tray does not retain a Direct2D device after closing.
 enum { F_BODY, F_BOLD, F_SMALL, F_ICON, F_SIGN, F_MINI, F_COUNT };
 static struct { wchar_t s[128]; RECT r; int f, align; DWORD c; } said[192]; static int said_n;
-static HFONT forms[F_COUNT];
+static HFONT forms[F_COUNT], chinese[F_SMALL + 1];
 static float form_k;
+static int form_lang;
 static void release_fonts(void) {
     for (int i = 0; i < F_COUNT; i++) {
         if (forms[i]) DeleteObject(forms[i]);
         forms[i] = NULL;
+    }
+    for (int i = F_BODY; i <= F_SMALL; i++) {
+        if (chinese[i]) DeleteObject(chinese[i]);
+        chinese[i] = NULL;
     }
     form_k = 0;
 }
@@ -138,15 +143,38 @@ static const wchar_t *face(const wchar_t *want, const wchar_t *other) {
     HFONT f = CreateFontW(-20, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, want); HDC dc = GetDC(NULL); HGDIOBJ o = SelectObject(dc, f);
     wchar_t got[64] = L""; GetTextFaceW(dc, 64, got); SelectObject(dc, o); ReleaseDC(NULL, dc); DeleteObject(f); return _wcsicmp(got, want) ? other : want;
 }
+static HFONT make_font(const wchar_t *name, int weight, float pt) {
+    return CreateFontW(-(int)(pt * K + 0.5f), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, name);
+}
 static void fonts(void) {
-    if (form_k == K) return;
+    int lang = lang_now();
+    if (form_k == K && form_lang == lang) return;
     release_fonts();
     const wchar_t *t = face(L"Segoe UI Variable Text", L"Segoe UI"), *g = face(L"Segoe Fluent Icons", L"Segoe MDL2 Assets");
+    // At small sizes GDI can link Segoe UI to a bitmap Chinese font. Use
+    // the same UI families as the main window where they are installed.
+    const wchar_t *zh = NULL;
+    if (lang) {
+        zh = face(lang == 1 ? L"Microsoft JhengHei UI" : L"Microsoft YaHei UI", NULL);
+        if (!zh) zh = face(lang == 1 ? L"Noto Sans TC" : L"Noto Sans SC", NULL);
+    }
     const struct { const wchar_t *name; int weight; float pt; } want[F_COUNT] = { { t, 400, 14 }, { t, 600, 14 }, { t, 400, 12.5f }, { g, 400, 16 }, { g, 400, 14 }, { g, 400, 10 } };
-    for (int i = 0; i < F_COUNT; i++)
-        forms[i] = CreateFontW(-(int)(want[i].pt * K + 0.5f), 0, 0, 0, want[i].weight, 0, 0, 0,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, want[i].name);
+    for (int i = 0; i < F_COUNT; i++) {
+        forms[i] = make_font(want[i].name, want[i].weight, want[i].pt);
+        if (zh && i <= F_SMALL) chinese[i] = make_font(zh, want[i].weight, want[i].pt);
+    }
     form_k = K;
+    form_lang = lang;
+}
+// Measure and draw a label with the same font. Numeric values, Latin-only
+// names and Fluent icon glyphs retain their original faces and metrics.
+static HFONT label_font(int f, const wchar_t *s) {
+    if (f <= F_SMALL && chinese[f]) {
+        for (; *s; ++s)
+            if ((*s >= 0x3400 && *s <= 0x9fff) || (*s >= 0xf900 && *s <= 0xfaff)) return chinese[f];
+    }
+    return forms[f];
 }
 static void text(int f, DWORD c, int x, int y, int w, int h, int align, const wchar_t *s) {
     if (dry || said_n == 192) return;
@@ -161,7 +189,7 @@ static void text_out(HDC dc, const RECT *r) {       // every label at once, over
     SetBkMode(dc, TRANSPARENT);
     for (int i = 0; i < said_n; i++) {
         DWORD c = said[i].c;
-        SelectObject(dc, forms[said[i].f]);
+        SelectObject(dc, label_font(said[i].f, said[i].s));
         SetTextColor(dc, RGB(c >> 16 & 255, c >> 8 & 255, c & 255));
         UINT align = said[i].align == 1 ? DT_CENTER : said[i].align == 2 ? DT_RIGHT : DT_LEFT;
         DrawTextW(dc, said[i].s, -1, &said[i].r, align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
@@ -179,7 +207,7 @@ static int hit(int x, int y, int w, int h, Hit a) {
 static int wide(int f, const wchar_t *s) {          // in points, of text already in the language in use
     HDC dc = GetDC(NULL);
     if (!dc) return 0;
-    HGDIOBJ old = SelectObject(dc, forms[f]);
+    HGDIOBJ old = SelectObject(dc, label_font(f, s));
     SIZE size = {0};
     GetTextExtentPoint32W(dc, s, (int)wcslen(s), &size);
     SelectObject(dc, old);
@@ -241,7 +269,8 @@ static void card_off(void) { Y += 6; if (dry) card_h[card_n] = Y - card_y; card_
 // Three bars that dance with the sound: whatever they stand beside is playing. 13 points wide, `y` is the middle.
 static int dancing;
 static void bars(int x, int y, int level) {
-    if (dry || level <= 0) return; dancing = 1; R t = still ? 0 : (R)(GetTickCount64() % 60000) / 1000.0f;
+    if (dry || level <= 0 || y < -8 || y > tall + 8) return;
+    dancing = 1; R t = still ? 0 : (R)(GetTickCount64() % 60000) / 1000.0f;
     for (int i = 0; i < 3; i++) {
         R up = still ? 0.55f + 0.3f * (i == 1) : 0.35f + 0.65f * fabsf(sinf(t * (4.1f + 1.7f * i) + 1.3f * i)), h = 4 + 10 * up * (0.35f + 0.65f * level / 100.0f);
         box(x + 5 * i, y - h / 2, 3, h, 1.5f, 0xff8fb8ff);
@@ -575,6 +604,108 @@ static void apps_section(int apps) {
 }
 
 static int unfolded, panel_scroll, overflow, confirming;
+static int panel_sections(void) {
+    return ~(cfg_int(L"panel_hidden", 0) | (cfg_int(L"panel_folded", 0) & ~unfolded)) & 31;
+}
+static int needs_meters(int menu, int sections) {
+    return !menu && (sections & (2 | 4 | 8)) != 0; // display speakers, Sound or Apps
+}
+// The idle timer checks published values, not the layout. Never rebuild the
+// panel bitmap just because a timer fired. Meters animate separately.
+static uint32_t mix_panel(uint32_t stamp, uint32_t value) { return stamp * 16777619u ^ value; }
+static uint32_t mix_name(uint32_t stamp, int kind, uint32_t id) {
+    wchar_t name[201];
+    if (kind == K_SCENE) scene_name(id, name, _countof(name));
+    else name_of(kind, id, name);
+    for (int i = 0; name[i]; ++i) stamp = mix_panel(stamp, name[i]);
+    return mix_panel(stamp, id);
+}
+static uint32_t panel_stamp(void) {
+    int sections = panel_sections();
+    uint32_t stamp = mix_panel(lang_now(), display_get(0, D_REVERT));
+    if (pick.f) {
+        stamp = mix_panel(mix_panel(stamp, pick.kind), pick.f);
+        stamp = mix_panel(stamp, chosen());
+        if (pick.kind == K_APP || pick.kind == K_DISPLAY) stamp = mix_name(stamp, pick.kind, pick.id);
+        int n = choice_n();
+        for (int i = 0; i < n; ++i) {
+            int value = choice(i);
+            stamp = mix_panel(stamp, value);
+            if (pick.kind == K_SCENE) {
+                stamp = mix_name(stamp, K_SCENE, value);
+                stamp = mix_panel(stamp, scene_get(value, SCN_ICON));
+            } else if (of_sound() && value) {
+                uint32_t id = audio_id(K_DEVICE, i - (pick.kind == K_APP));
+                stamp = mix_name(stamp, K_DEVICE, id);
+                stamp = mix_panel(stamp, audio_get(K_DEVICE, id, A_FORM));
+            }
+        }
+        if (pick.kind == K_DISPLAY) stamp = mix_panel(stamp, display_get(pick.id, D_ON));
+        return stamp;
+    }
+    stamp = mix_panel(mix_panel(stamp, panel_order()), sections);
+    stamp = mix_panel(stamp, cfg_int(L"panel_hidden", 0));
+    int folded = cfg_int(L"panel_folded", 0);
+    stamp = mix_panel(stamp, folded);
+    if (folded & 1) stamp = mix_panel(stamp, scene_count() > 0);
+    if (folded & 2) stamp = mix_panel(stamp, display_count() > 0);
+    if (folded & 4) stamp = mix_panel(stamp, audio_count(K_DEVICE) + audio_count(K_MIC) > 0);
+    if (folded & 8) stamp = mix_panel(stamp, audio_count(K_APP) > 0);
+    stamp = mix_panel(stamp, display_allow_zero());
+    if (sections & 1) for (int i = 0, n = scene_count(); i < n; ++i) {
+        uint32_t id = scene_id(i);
+        stamp = mix_name(stamp, K_SCENE, id);
+        for (int f = SCN_ICON; f <= SCN_MISSED; ++f) stamp = mix_panel(stamp, scene_get(id, f));
+    }
+    if (sections & 2) for (int i = 0, n = display_count(); i < n; ++i) {
+        uint32_t id = display_id(i);
+        stamp = mix_name(stamp, K_DISPLAY, id);
+        const int fields[] = { D_ON, D_HDR_OK, D_HDR, D_LEVEL, D_SDR, D_RES, D_HZ, D_WARM,
+            D_VOL, D_MUTE, D_INPUT, D_INPUT_N, D_ROT, D_SCALE, D_PRIMARY };
+        for (int j = 0; j < _countof(fields); ++j) stamp = mix_panel(stamp, display_get(id, fields[j]));
+    }
+    if (needs_meters(0, sections)) {
+        const int kinds[] = { K_DEVICE, K_APP, K_MIC };
+        for (int k = 0; k < _countof(kinds); ++k) {
+            int kind = kinds[k];
+            if ((kind == K_APP && !(sections & 8)) || (kind == K_MIC && !(sections & 4))) continue;
+            for (int i = 0, n = audio_count(kind); i < n; ++i) {
+                uint32_t id = audio_id(kind, i);
+                stamp = kind == K_MIC ? mix_panel(stamp, id) : mix_name(stamp, kind, id);
+                if (kind == K_DEVICE) stamp = mix_panel(stamp, audio_get(kind, id, A_FORM));
+                stamp = mix_panel(stamp, audio_get(kind, id, A_VOL));
+                stamp = mix_panel(stamp, audio_get(kind, id, A_MUTE));
+                stamp = mix_panel(stamp, audio_get(kind, id, kind == K_APP ? A_OUT : A_DEFAULT));
+                if (kind != K_MIC) stamp = mix_panel(stamp, audio_get(kind, id, A_LEVEL) > 0);
+            }
+        }
+    }
+    if ((sections | folded) & 16) for (int i = 0, n = plugin_count(); i < n; ++i) {
+        uint32_t id = plugin_id(i);
+        stamp = mix_panel(stamp, id);
+        int state = plugin_get(id, PL_STATE);
+        stamp = mix_panel(stamp, state);
+        if (state != PLUG_ON || !(sections & 16)) continue;
+        static AshItem items[MAX_ITEMS];
+        int count = plugin_items(id, items, MAX_ITEMS);
+        for (int j = 0; j < count; ++j) if (items[j].flags & (ASH_TRAY | ASH_TRAY_HEAD)) {
+            stamp = mix_panel(stamp, items[j].kind);
+            stamp = mix_panel(stamp, items[j].icon);
+            stamp = mix_panel(stamp, items[j].partner);
+            for (const char *s = items[j].label; *s; ++s) stamp = mix_panel(stamp, (uint8_t)*s);
+            stamp = mix_panel(stamp, items[j].id);
+            stamp = mix_panel(stamp, items[j].flags);
+            stamp = mix_panel(stamp, items[j].value);
+        }
+    }
+    return stamp;
+}
+static uint32_t last_stamp;
+static int panel_changed(uint32_t stamp) {
+    int changed = last_stamp != stamp;
+    last_stamp = stamp;
+    return changed;
+}
 static void sections(void) {
     static const wchar_t *names[] = { L"Scenes", L"Displays", L"Sound", L"Apps", L"Plugins" };
     int order = panel_order(), hidden = cfg_int(L"panel_hidden", 0);
@@ -621,7 +752,7 @@ static void sections(void) {
 }
 static void layout(void) {
     wchar_t s[201]; hn = card_n = 0; Y = PAD; int left = display_get(0, D_REVERT);
-    if (pick.f && (pick.kind == K_SCENE ? scene_count() > 0 : pick.kind == K_DEVICE ? audio_count(K_DEVICE) > 0 : pick.kind == K_APP ? audio_get(K_APP, pick.id, A_OUT) >= 0 : display_get(pick.id, D_ON) == 1)) { choices(); return; }
+    if (!left && pick.f && (pick.kind == K_SCENE ? scene_count() > 0 : pick.kind == K_DEVICE ? audio_count(K_DEVICE) > 0 : pick.kind == K_APP ? audio_get(K_APP, pick.id, A_OUT) >= 0 : display_get(pick.id, D_ON) == 1)) { choices(); return; }
     pick.f = 0;
     if (left && !confirming) panel_scroll = 0;
     confirming = left > 0;
@@ -728,7 +859,11 @@ static void paint(HWND h) {
     text_out(D, &c); tip_out(D, &c); BitBlt(dc, 0, 0, c.right, c.bottom, D, 0, 0, SRCCOPY);
     SelectObject(D, o); DeleteObject(b); DeleteDC(D); EndPaint(h, &ps);
     frame_done(h);
-    if (dancing && !still && IsWindowVisible(h)) SetTimer(h, 4, 70, NULL);
+    if (IsWindowVisible(h)) {
+        audio_panel_watch(needs_meters(pick.f, panel_sections()));
+        if (dancing && !still) SetTimer(h, 4, 70, NULL);
+        else KillTimer(h, 4);
+    }
 }
 static int at(int x, int y) { POINT p = { x, y }; for (int i = 0; i < hn; i++) if (PtInRect(&hits[i].r, p)) return i; return -1; }
 static void apply(Hit a, int v) {
@@ -751,7 +886,7 @@ static void slide(int x) {
     RECT r = track_rect(hits[drag]);
     InvalidateRect(win, local ? &r : NULL, FALSE);
 }
-static void hide(void) { if (IsWindowVisible(win)) { closed_at = GetTickCount64(); drag = -1; KillTimer(win, 1); KillTimer(win, 2); KillTimer(win, 3); KillTimer(win, 4); animating = moving = 0; ShowWindow(win, SW_HIDE); release_fonts(); } }
+static void hide(void) { if (IsWindowVisible(win)) { closed_at = GetTickCount64(); drag = -1; KillTimer(win, 1); KillTimer(win, 2); KillTimer(win, 3); KillTimer(win, 4); animating = moving = 0; ShowWindow(win, SW_HIDE); audio_panel_watch(0); release_fonts(); } }
 static void choose(Hit a) {                         // opens the list with the current value in view
     pick.kind = a.kind; pick.id = a.id; pick.f = a.f; pick.n = choice_n(); pick.top = 0; int now = chosen();
     for (int i = 0; i < pick.n; i++) if (choice(i) == now) scroll(i - SHOWN / 2);
@@ -787,7 +922,11 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             step(h);
         }
         return 0;
-    case WM_TIMER: if (!IsWindowVisible(h)) return 0; if (wp == 3 || wp == 4) { KillTimer(h, wp); InvalidateRect(h, NULL, FALSE); return 0; } if (wp == 2 || !animating) step(h); return 0;
+    case WM_TIMER:
+        if (!IsWindowVisible(h)) return 0;
+        if (wp == 3 || wp == 4) { KillTimer(h, wp); InvalidateRect(h, NULL, FALSE); return 0; }
+        if (wp == 2 || (wp == 1 && !animating && drag < 0 && panel_changed(panel_stamp()))) step(h);
+        return 0;
     case WM_LBUTTONDOWN: { int i = at(x, y); keys = 0; if (i >= 0 && hits[i].what == H_SLIDER) { drag = i; held_slider = hits[i]; drag_v = hits[i].v; SetCapture(h); slide(x); } return 0; }
     case WM_MOUSEMOVE: {
         if (drag >= 0) { slide(x); return 0; }
@@ -894,5 +1033,7 @@ void panel_open(HWND owner, UINT uid) {
     still = reduced_motion(); opened = still ? 1.0f : 0.0f; seat = y; shown_at = GetTickCount64(); eased_n = 0;
     SetLayeredWindowAttributes(win, 0, still ? 255 : 0, LWA_ALPHA);
     SetWindowPos(win, HWND_TOPMOST, x, y + (still ? 0 : (int)(14 * K)), w, t, SWP_SHOWWINDOW); frame_done(win); SetForegroundWindow(win); SetTimer(win, 1, 400, NULL); InvalidateRect(win, NULL, FALSE);
-    audio_look(); display_look();
+    last_stamp = panel_stamp();
+    audio_panel_watch(needs_meters(pick.f, panel_sections()));
+    display_look();
 }

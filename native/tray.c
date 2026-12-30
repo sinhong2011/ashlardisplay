@@ -435,6 +435,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 }
 static DWORD WINAPI run(void *arg) {
     (void)arg;
+    SetThreadDescription(GetCurrentThread(), L"Ashlar.Tray and panel");
     WNDCLASSW wc = { .lpfnWndProc = proc, .hInstance = GetModuleHandleW(NULL), .lpszClassName = L"AshlarDisplayTray" };
     WNDCLASSW dc = { .lpfnWndProc = DefWindowProcW, .hInstance = wc.hInstance, .lpszClassName = L"AshlarDisplayDim", .hbrBackground = GetStockObject(BLACK_BRUSH) };
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

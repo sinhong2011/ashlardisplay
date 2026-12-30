@@ -244,7 +244,6 @@ fn scenes_page(s: State, mut v: ui.View<Msg>) {
     let l = s.prefs.lang
     heading(mut v, tr(l, "Scenes"))
     note(mut v, "what", tr(l, "Set everything the way you like it, keep it as a scene, and bring it back with one click here or in the tray."))
-    confirm_layout(s, mut v)
     for x in s.scenes {
         group(mut v, "s${x.id}") { mut v =>
             let about = if x.busy { tr(l, "Setting everything up...") } else if x.missed > 0 { tr(l, "Not everything could be set. A screen or device may be missing.") } else { scene_parts(l, x) }

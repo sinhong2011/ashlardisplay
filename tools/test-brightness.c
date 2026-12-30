@@ -107,6 +107,16 @@ int main(void) {
     display_set(3, D_LEVEL, 65);
     assert(QN == 2 && Q[1].bright == 50 && !Q[1].picture);
     assert(raw_brightness(50, 30) == 15 && raw_brightness(1, 30) == 1);
+    Disp probe = { .bright = 1, .bmax = 30, .verify_bright = 1 };
+    check_backlight(&probe, 3, 30); // nearest nonzero hardware step
+    assert(!probe.ddc_unconfirmed && !probe.verify_bright);
+    probe.bright = 50;
+    check_backlight(&probe, 80, 30); // preset ignored the request
+    assert(probe.ddc_unconfirmed && probe.bright == 80);
+    check_backlight(&probe, -1, 0);
+    assert(probe.ddc_unconfirmed && probe.bright == 80 && probe.bmax == 30);
+    check_backlight(&probe, 80, 30);
+    assert(!probe.ddc_unconfirmed);
     for (int c = 0; c <= 100; c++) {
         assert(!calibrated(0, c) && calibrated(100, c) == 100);
         for (int v = 1; v <= 100; v++) {
