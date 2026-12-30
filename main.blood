@@ -307,7 +307,9 @@ fn read_newer_news(mut s: State) needs { Native } {
 }
 fn refresh(mut s: State) needs { Native, ui.WindowHost } {
     s.displays = read_displays()
-    s.revert = Native.get(DISPLAY, 0u32, 8)
+    let remaining = Native.get(DISPLAY, 0u32, D_REVERT)
+    if remaining > 0 && s.revert == 0 { s.open = 0 }
+    s.revert = remaining
     s.mirror = Native.get(DISPLAY, 0u32, D_MIRROR) == 1
     s.devices = read_sounds(DEVICE)
     if s.page == Page.Sound {

@@ -304,6 +304,15 @@ fn display_controls(s: State, mut v: ui.View<Msg>, d: Display) {
         if d.hdr_ok { rule(mut v, "r2"); line(mut v, "hdr", .Hdr, "HDR", "") { mut v => toggle(mut v, "on", "HDR", d.hdr, dset(d.id, D_HDR, flag(!d.hdr))) } }
     }
     section(mut v, "s_picture", tr(l, "Picture"))
+    if d.bright >= 0 {
+        if d.ddc_unconfirmed {
+            say(mut v, "ddc_status", tr(l, "The monitor did not confirm this brightness. Check its DDC/CI and picture settings."), 12.5, F_TEXT, c_warn())
+        } else if d.hdr {
+            note(mut v, "ddc_status", tr(l, "Brightness dims the desktop in HDR. Some monitors lock their DDC/CI control."))
+        } else {
+            note(mut v, "ddc_status", tr(l, "Brightness uses DDC/CI. At low levels, AshlarDisplay also dims the desktop."))
+        }
+    }
     group(mut v, "picture") { mut v =>
         slide_row(mut v, s.live, "curve", .Sun, tr(l, "Brightness curve"), "${30 + (d.curve * 40 + 50) / 100}%", d.curve, c_accent(), DISPLAY, d.id, D_CURVE)
         line(mut v, "midpoint", .Contrast, tr(l, "Output at 50% brightness"), tr(l, "Adjust the midpoint. The endpoints stay fixed.")) { mut v =>
@@ -327,7 +336,8 @@ fn display_controls(s: State, mut v: ui.View<Msg>, d: Display) {
 fn confirm_layout(s: State, mut v: ui.View<Msg>) {
     let l = s.prefs.lang
     if s.revert > 0 {
-        group(mut v, "confirm") { mut v =>
+        let st = v.style(ui.Style { bg: .Some(c_card()) })
+        v.col("confirm", ui.Box { w: .Fill, h: .Hug, style: st }) { mut v =>
             line(mut v, "line", .Refresh, tr(l, "Keep this display layout?"), fill(tr(l, "Going back in {0} s."), "${s.revert}")) { mut v =>
                 push(mut v, "back", tr(l, "Go back"), .Plain, .Hug, dset(0u32, D_KEEP, 0))
                 push(mut v, "keep", tr(l, "Keep"), .Main, .Hug, dset(0u32, D_KEEP, 1))
@@ -339,7 +349,6 @@ fn confirm_layout(s: State, mut v: ui.View<Msg>) {
 fn displays_page(s: State, mut v: ui.View<Msg>) {
     let l = s.prefs.lang
     heading(mut v, tr(l, "Displays"))
-    confirm_layout(s, mut v)
     if s.displays.len() == 0 { note(mut v, "none", tr(l, "Looking for displays...")); return }
     let now = picked(s)
     stage(s, mut v, now)
@@ -834,7 +843,10 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let root = v.style(ui.Style { bg: .Some(if s.prefs.mica { ui.Color.clear() } else { c_solid() }) })
     let page = v.style(ui.Style { pad: ui.Insets { left: 20.0, top: 14.0, right: 36.0, bottom: 28.0 } })
     v.stack("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.row("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        // Rotation is below the fold. Keep the countdown and both actions
+        // outside the scroller, including when a scene changes the layout.
+        let inset = if s.revert > 0 { 74.0f32 } else { 0.0f32 }
+        v.row("root", ui.Box { h: .Fill, style: root, pad: ui.Insets { top: inset } }) { mut v =>
             v.col("side", ui.Box { w: .Fixed { pt: SIDE_W }, h: .Fill, gap: 4.0, pad: ui.Insets.all(12.0) }) { mut v =>
                 nav(mut v, "displays", tr(l, "Displays"), .Monitor, s.page == Page.Displays, Msg.Go { page: .Displays })
                 nav(mut v, "sound", tr(l, "Sound"), .Speaker, s.page == Page.Sound, Msg.Go { page: .Sound })
@@ -864,5 +876,6 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             v.key(.Escape, ui.Mods {}, Msg.Open { id: s.open_id, field: s.open })
             press(mut v, tr(l, "Close the list"), 0.0, ui.Color.clear(), Msg.Open { id: s.open_id, field: s.open })
         }
+        confirm_layout(s, mut v)
     }
 }

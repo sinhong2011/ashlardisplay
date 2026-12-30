@@ -281,6 +281,7 @@ void update_begin(void) {
     SetEvent(up); CloseHandle(up); if (old) { WaitForSingleObject(old, 20000); CloseHandle(old); }
 }
 static DWORD WINAPI work(void *arg) {
+    SetThreadDescription(GetCurrentThread(), L"Ashlar.Updates");
     (void)arg; WaitForSingleObject(wake, 20000);
     wchar_t dir[MAX_PATH], exe[MAX_PATH], tmp[MAX_PATH]; if (home(dir, exe) && !g_stop) { join(tmp, dir, L".update"); clear(tmp); }
     for (; !g_stop; WaitForSingleObject(wake, 3600000)) {

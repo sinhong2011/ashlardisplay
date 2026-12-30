@@ -16,7 +16,7 @@ enum { K_DISPLAY = 0, K_DEVICE = 1, K_APP = 2, K_PLUGIN = 3, K_PREF = 4, K_SHOP 
 // Display fields.
 enum { D_W, D_H, D_HZ, D_PRIMARY, D_BRIGHT, D_CONTRAST, D_HDR_OK, D_HDR, D_REVERT, D_KEEP, D_HZ_N, D_SDR, D_LEVEL,
     D_RES, D_RES_N, D_ROT, D_SCALE, D_SCALE_N, D_ON, D_WARM, D_GAMMA, D_SOFT, D_MIRROR, D_X, D_Y, D_LIT,
-    D_INPUT, D_INPUT_N, D_VOL, D_MUTE, D_RATIO, D_CURVE, D_MODEL, D_IDENTIFY,
+    D_INPUT, D_INPUT_N, D_VOL, D_MUTE, D_RATIO, D_CURVE, D_MODEL, D_IDENTIFY, D_DDC_UNCONFIRMED,
     D_HZ_AT = 100, D_RES_AT = 200, D_SCALE_AT = 300, D_INPUT_AT = 400 };
 // Setting D_X and then D_Y moves a display. D_LIT switches between black and the brightness before it. D_REVERT, D_KEEP and D_MIRROR concern the whole layout and use id 0.
 // Fields of an output, app or microphone. A_OUT is the A_TAG of the output an app was sent to, 0 for the default one.
@@ -77,7 +77,7 @@ int panel_order(void);
 enum { PIC_PX = 48, PIC_BYTES = PIC_PX * PIC_PX * 4 };
 void pic_want(uint32_t id, DWORD pid); int pic_get(uint32_t id, uint8_t *out, size_t cap);
 void audio_start(void); void audio_look(void); void audio_toggle_mute(void); void audio_volume(int delta);
-void audio_watch(int enabled); void audio_stop(void); void audio_devices_changed(void);
+void audio_watch(int enabled); void audio_panel_watch(int enabled); void audio_stop(void); void audio_devices_changed(void);
 void fx_devices_changed(void);
 uint32_t audio_app(DWORD pid, wchar_t file[128]); int audio_route(DWORD pid, wchar_t key[300]);
 void fx_init(void); void fx_start(void); void fx_stop(void); int fx_get(uint32_t app, int f); void fx_set(uint32_t app, int f, int v);
