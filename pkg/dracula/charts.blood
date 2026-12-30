@@ -1,0 +1,89 @@
+/// Compact, non-animated charts for a fixed sample window.
+namespace dracula
+
+/// The caller chooses both IDs to keep existing automation and geometry stable.
+pub fn progress<Msg>(mut v: ui.View<Msg>, key: str, fill_key: str, size: ui.Size,
+    track: ui.Color, ink: ui.Color, value: f32, total: f32 = 1.0) {
+    let ratio = if total > 0.0 { ui.clamp01(value / total) } else { 0.0f32 }
+    let radius = std.f32.ceil(size.h * 0.5)
+    let background = v.style(ui.Style { bg: .Some(track), radius })
+    let foreground = v.style(ui.Style { bg: .Some(ink), radius })
+    v.row(key, ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: background }) { mut v =>
+        v.rect(fill_key, ui.Box { w: .Fixed(size.w * ratio), h: .Fill, style: foreground })
+    }
+}
+
+priv fn peak(samples: [u64]) -> f32 {
+    let high = 1u64
+    for value in samples { if value > high { high = value } }
+    high.to_f32()
+}
+
+/// A fixed sample window. If data is absent or incomplete, keep the baseline.
+/// Two triangles per segment fit up to 65 vertices in one Blood canvas.
+pub fn sparkline<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, samples: [u64], color: ui.Color, count: u64) {
+    v.canvas_static(key, size) { mut c => paint_sparkline(mut c, samples, color, count) }
+}
+
+priv fn paint_sparkline(mut c: ui.canvas.Ctx, samples: [u64], color: ui.Color, count: u64) {
+    let n = std.num.clamp(count, 2u64, 1 + ui.canvas.CTX_TRIS / 2)
+    let baseline = std.f32.max(0.0, c.bounds.h - 10.0)
+    let height = std.f32.max(0.0, baseline - 6.0)
+    let high = peak(samples)
+    let tint = color.scale_alpha(0.27)
+    let fade = color.scale_alpha(0.04)
+    let stroke = ui.canvas.StrokeStyle { ink: color, width: 1.8, caps: ui.CAP_ROUND }
+    let prev = ui.canvas.Pt.new(0.0, baseline)
+    for i in 0u64..n {
+        let x = i.to_f32() * c.bounds.w / (n - 1).to_f32()
+        let y = if samples.len == n { baseline - height * samples[i].to_f32() / high } else { baseline }
+        let p = ui.canvas.Pt.new(x, y)
+        if i > 0 {
+            let left = ui.canvas.Pt.new(prev.x, c.bounds.h)
+            c.tri(prev, p, left, tint, tint, fade, 0u32)
+            c.tri(p, ui.canvas.Pt.new(x, c.bounds.h), left, tint, fade, fade, 0u32)
+            c.line(prev, p, stroke)
+        }
+        prev = p
+    }
+}
+
+@derive(Copy)
+pub struct BarColors {
+    pub upper: ui.Color
+    pub lower: ui.Color
+    pub track: ui.Color
+    pub axis: ui.Color
+}
+
+/// Both series share the same peak. Incomplete or inactive series show only the grid.
+pub fn mirrored_bars<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size,
+    upper: [u64], lower: [u64], colors: BarColors, count: u64, active: bool = true) {
+    v.canvas_static(key, size) { mut c => paint_bars(mut c, upper, lower, colors, count, active) }
+}
+
+priv fn paint_bars(mut c: ui.canvas.Ctx, upper: [u64], lower: [u64], colors: BarColors, count: u64, active: bool) {
+    // Each column needs one guide and up to two bars. Reserve one stroke for the axis.
+    let n = std.num.min(count, (ui.canvas.CTX_STROKES - 1) / 3)
+    if n == 0 { return }
+    let complete = active && upper.len == n && lower.len == n
+    let high = if complete { std.f32.max(peak(upper), peak(lower)) } else { 1.0f32 }
+    let step = c.bounds.w / n.to_f32()
+    let mid = c.bounds.h * 0.5
+    let pad = std.f32.min(12.0, mid * 0.5)
+    let height = std.f32.max(0.0, mid - pad - 2.5)
+    let grid = ui.canvas.StrokeStyle { width: step * 0.6, ink: colors.track, caps: ui.CAP_ROUND }
+    let top = ui.canvas.StrokeStyle { ink: colors.upper, ..grid }
+    let bottom = ui.canvas.StrokeStyle { ink: colors.lower, ..grid }
+    for i in 0u64..n {
+        let x = step * (0.5 + i.to_f32())
+        c.line(ui.canvas.Pt.new(x, pad), ui.canvas.Pt.new(x, c.bounds.h - pad), grid)
+        if !complete || height == 0.0 { continue }
+        let a = upper[i].to_f32() / high
+        let b = lower[i].to_f32() / high
+        if a > 0.0 { c.line(ui.canvas.Pt.new(x, mid - 1.5), ui.canvas.Pt.new(x, mid - 2.5 - a * height), top) }
+        if b > 0.0 { c.line(ui.canvas.Pt.new(x, mid + 1.5), ui.canvas.Pt.new(x, mid + 2.5 + b * height), bottom) }
+    }
+    c.line(ui.canvas.Pt.new(0.0, mid), ui.canvas.Pt.new(c.bounds.w, mid),
+        ui.canvas.StrokeStyle { width: 3.0, ink: colors.axis })
+}

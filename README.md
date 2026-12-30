@@ -124,7 +124,7 @@ Install them from Settings with one click, and turn them on or off there. To rem
 
 ![The app in English, Traditional Chinese and Simplified Chinese](docs/media/languages.png)
 
-English, 繁體中文 and 简体中文. The app follows Windows unless you choose one in Settings. The matching change logs are in [CHANGELOG.md](CHANGELOG.md), [docs/changelog/zh-Hant.md](docs/changelog/zh-Hant.md) and [docs/changelog/zh-Hans.md](docs/changelog/zh-Hans.md).
+Choose English, 繁體中文, 简体中文 or Follow Windows in **Settings → General → Language**. The app remembers the choice and immediately applies it to the window, tray panel and notifications. The matching change logs are in [CHANGELOG.md](CHANGELOG.md), [docs/changelog/zh-Hant.md](docs/changelog/zh-Hant.md) and [docs/changelog/zh-Hans.md](docs/changelog/zh-Hans.md).
 
 ## Install
 
@@ -181,13 +181,13 @@ The app has no account and no telemetry. It contacts GitHub only when you check 
 
 ## Build it yourself
 
-You need [Blood](https://blood-lang.org/) 0.0.22, Clang, and the Visual Studio C++ tools with a Windows SDK. Use a Developer prompt, or set their paths in the `INCLUDE` and `LIB` user environment variables. An ARM64 build also needs the Visual Studio ARM64 C++ tools.
+You need [Blood](https://blood-lang.org/) 0.0.26, Clang, and the Visual Studio C++ tools with a Windows SDK. Use a Developer prompt, or set their paths in the `INCLUDE` and `LIB` user environment variables. An ARM64 build also needs the Visual Studio ARM64 C++ tools.
 
 ```powershell
 git clone https://github.com/sinhong2011/ashlardisplay.git
 cd ashlardisplay
 blood pkg fetch
-blood test
+blood test --engine native
 ./tools/build-app.ps1
 plugins\lgtv\build.cmd
 plugins\ram\build.cmd
@@ -237,7 +237,7 @@ A plugin runs inside the app with the same rights, so add only ones you trust. T
 
 ### Translate
 
-The text is in `lang.blood` (window), `native/lang.c` (tray), `plugins/lgtv/tv_text.h` and `plugins/ram/ram_text.h`. Chinese is drawn in Microsoft JhengHei UI or Microsoft YaHei UI, letters and digits in Segoe UI (`native/font.c`). Keep [CHANGELOG.md](CHANGELOG.md), both files in `docs/changelog/`, [README.zh-Hant.md](README.zh-Hant.md) and [README.zh-Hans.md](README.zh-Hans.md) in step when you change what a release or this page says.
+The window and tray use the same Dracula translations in `lang.blood`. The tray process keeps a native copy via `native/lang.c` so the panel still works when the window closes. Plugins use `plugins/lgtv/tv_text.h` and `plugins/ram/ram_text.h`. Chinese is drawn in Microsoft JhengHei UI or Microsoft YaHei UI, letters and digits in Segoe UI (`native/font.c`). Keep [CHANGELOG.md](CHANGELOG.md), both files in `docs/changelog/`, [README.zh-Hant.md](README.zh-Hant.md) and [README.zh-Hans.md](README.zh-Hans.md) in step when you change what a release or this page says.
 
 ## Contributing
 

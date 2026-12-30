@@ -1,0 +1,31 @@
+namespace dracula
+
+/// Use on stable controls and newly mounted panes. No outgoing content is
+/// retained, even when a page is replaced mid-animation. The host can opt
+/// out with Scene.prefer(.Instant) or reduce geometry with .Reduced.
+@derive(Copy, Eq)
+pub enum Effect { Control, Navigation, Pane, Popup }
+
+/// Use the same motion policy for an existing style or an unstyled layout.
+pub fn animated<Msg>(mut v: ui.View<Msg>, effect: Effect, base: ui.Style = ui.Style {}, immediate_input: bool = false) -> ui.StyleId {
+    v.style(transition(base, effect, immediate_input))
+}
+
+/// Zero-alpha elements cannot be focused or hit in Blood. Keep the short
+/// slide but skip the fade for a surface that must accept input on mount.
+pub fn transition(base: ui.Style, effect: Effect, immediate_input: bool = false) -> ui.Style {
+    let distance = match effect {
+        .Control => 0.0f32
+        .Navigation => 3.0f32
+        .Pane => 6.0f32
+        .Popup => -4.0f32
+    }
+    let duration = if effect is .Pane { 0.22f32 } else { 0.16f32 }
+    ui.Style {
+        transition: .Curve(.{ duration, bounce: 0.0 })
+        fade_enter: !immediate_input && !(effect is .Control)
+        fade_exit: false
+        enter_dy: distance
+        ..base
+    }
+}

@@ -19,7 +19,6 @@ enum Msg {
     SceneNew { icon: i32, name: str }
     SceneEdit { id: u32 }
     SceneSure
-    Location { lat: i32, lon: i32 }
     Hide
     /// A slider under the pointer; `live` until it is let go.
     Drag { kind: i32, id: u32, field: i32, value: i32, live: bool }
@@ -193,7 +192,10 @@ fn apply(mut s: State, kind: i32, id: u32, field: i32, value: i32) {
         if field == P_UPDATE_AUTO { s.prefs.update_auto = value == 1 }
         if field == P_UPDATE && value == DO_CHECK { s.prefs.update = UP_CHECK }
         if field == P_UPDATE && value == DO_INSTALL { s.prefs.update = UP_LOAD; s.prefs.update_pct = 0 }
-        if field == P_LANG { s.prefs.lang_pick = value; if value > 0 { s.prefs.lang = value - 1 } }
+        if field == P_LANG {
+            s.prefs.lang_pick = if value >= 0 && value <= 3 { value } else { 0 }
+            if s.prefs.lang_pick != 0 { s.prefs.lang = native_locale(value - 1) }
+        }
         if field == P_BRI_STEP { s.prefs.bri_step = value }
         if field == P_VOL_STEP { s.prefs.vol_step = value }
         if field == P_HK_BRI_UP { s.prefs.hk_bri_up = value }
@@ -310,21 +312,31 @@ fn refresh(mut s: State) needs { Native, ui.WindowHost } {
     read_newer_news(mut s)
 }
 
+/// The old page may disappear before its drag receives an End event.
+fn navigate(mut s: State, page: Page) {
+    s.live = false
+    s.haul = 0u32
+    s.open = 0
+    s.page = page
+}
+
 fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { Native, ui.WindowHost } {
     match move msg {
-        .Go { page } => { s.page = page; s.open = 0; refresh(mut s) }
+        .Go { page } => { navigate(mut s, page); refresh(mut s) }
         .Set { kind, id, field, value } => {
+            apply(mut s, kind, id, field, value)
             if kind == PREF && field == P_CITY {
-                let (lat, lon) = city_coords(value)
-                s.prefs.lat = lat
-                s.prefs.lon = lon
-                Native.set(PREF, 0u32, P_LAT, lat)
-                Native.set(PREF, 0u32, P_LON, lon)
+                Native.set(PREF, 0u32, P_LAT, s.prefs.lat)
+                Native.set(PREF, 0u32, P_LON, s.prefs.lon)
                 s.prefs.sunrise = Native.get(PREF, 0u32, P_SUNRISE)
                 s.prefs.sunset = Native.get(PREF, 0u32, P_SUNSET)
             } else {
-                apply(mut s, kind, id, field, value)
                 Native.set(kind, id, field, value)
+                if kind == PREF && field == P_LANG {
+                    // Follow Windows resolves in the supervisor, which also supplies the tray and plugins.
+                    s.prefs.lang = native_locale(Native.get(PREF, 0u32, P_LANG_NOW))
+                    read_newer_news(mut s)
+                }
             }
             if (s.open == field || s.open == field + 1000) && s.open_id == id { s.open = 0 }
         }
@@ -337,7 +349,7 @@ fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             apply(mut s, kind, id, field, value)
             Native.set(kind, id, field, value)
         }
-        .GoPlugin { id } => { s.page = .Plugin; s.plugin = id }
+        .GoPlugin { id } => { navigate(mut s, .Plugin); s.plugin = id }
         .Type { id, item, text } => typing(mut s, id, item, move text)
         .Save { id, item } => {
             if s.typed_item == item && s.typed_id == id {
@@ -362,16 +374,8 @@ fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .SceneNew { icon, name } => keep_scene(mut s, 0u32, icon, name)
         .SceneEdit { id } => editing(mut s, id)
         .SceneSure => s.sure = true
-        .Location { lat, lon } => {
-            s.prefs.lat = lat
-            s.prefs.lon = lon
-            Native.set(PREF, 0u32, P_LAT, lat)
-            Native.set(PREF, 0u32, P_LON, lon)
-            s.prefs.sunrise = Native.get(PREF, 0u32, P_SUNRISE)
-            s.prefs.sunset = Native.get(PREF, 0u32, P_SUNSET)
-        }
         .Hide => Native.hide()
-        .Pick { id } => { s.pick = id; s.open = 0; s.page = .Displays }
+        .Pick { id } => { s.pick = id; navigate(mut s, .Displays) }
         .Haul { id, dx, dy, k, live } => {
             let moved = hauled(mut s, id, dx, dy, k, live)
             if moved { Native.set(DISPLAY, id, D_X, s.put_x); Native.set(DISPLAY, id, D_Y, s.put_y) }
@@ -402,12 +406,7 @@ fn page_at(n: u32) -> Page {
 }
 
 fn draft_text(slot: i32) -> str needs { Native } {
-    let out: Vec<u8> = []
-    for _ in 0..1024u64 { out.push(0u8) }
-    let n = Native.draft(slot, mut out)
-    if n <= 0 { return "" }
-    out.truncate(n.to_u64())
-    std.text.from_utf8(out) ?? ""
+    dracula.read_fixed_utf8(1024, { mut out => Native.draft(slot, mut out) }) ?? ""
 }
 
 fn window_session(mut s: State) -> bool needs { ui.WindowHost, Native } {
@@ -422,25 +421,18 @@ fn window_session(mut s: State) -> bool needs { ui.WindowHost, Native } {
     }
     let w = ui.Scene.new<Msg>(980.0, 760.0)
     s.host = sh.host_handle()
-    // A recurring Cmds.after keeps Blood's display link armed even when
-    // nothing is moving. Let the host sleep until input or a snapshot check.
-    let empty = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
-    let events = std.buf.filled<ui.engine.HostEvent>(32u64, empty)
-    let active = false
+    // The native process checks for changes twice a second while idle.
+    let pump = dracula.Pump.new()
     loop {
-        if !s.live && s.haul == 0u32 && Native.changes(page_index(s.page)) != 0 {
+        let change = if s.live || s.haul != 0u32 { 0 } else { Native.changes(page_index(s.page)) }
+        if change != 0 {
+            w.prefer(if change < 0 { .Instant } else { .Full })
             refresh(mut s)
             w.invalidate()
         }
         let kind = w.step_host_with(s, mut sh, draw)
-        let moving = w.wants_frame_now()
-        if !(kind is ui.engine.FrameKind.Idle) || sh.has_pending_submit() || (active && !moving) {
-            let _ = sh.present(mut w, kind, moving)
-            s.mounted = true
-        }
-        active = moving
-        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0u64, 32u64)
-        if !sh.poll_inputs_with(if moving { 16u64 } else { 500u64 }, mut into, mut w, mut s, ui.OutlineText {}, draw, { mut s, move m, move c => handle(mut s, move m, move c) }) { break }
+        if pump.present(mut sh, mut w, kind) { s.mounted = true }
+        if !pump.poll(mut sh, mut w, mut s, draw, handle) { break }
     }
     Native.remember(page_index(s.page), s.pick, s.plugin, s.editing)
     Native.stash(0, s.typed_id, if s.naming { -1 } else { s.typed_item }, std.bytes.of_str(s.typed))
@@ -450,6 +442,8 @@ fn window_session(mut s: State) -> bool needs { ui.WindowHost, Native } {
 
 pub fn main() -> u8 {
     provide { ui.WindowHost, Native } {
+        // The tray can start hidden and must outlive the separate window process.
+        if !install_tray_labels() { return 2u8 }
         let result = Native.cli()
         if result >= 0 { return result.to_u8() }
         Native.fonts()

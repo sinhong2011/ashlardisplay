@@ -1,0 +1,37 @@
+namespace dracula.testing
+
+/// Resolve the center of a mounted control instead of hardcoding pixels.
+/// A true result means the pointer pair was delivered, check the resulting state.
+/// Accepts the same draw and message callbacks as Scene.input_with.
+@inline
+pub fn click<S, Msg: std.Clone + std.Storable>(
+    mut scene: ui.Scene<Msg>, mut state: S, id: ui.Id,
+    draw: |S, mut ui.View<Msg>| -> () from { draw },
+    on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { scene, on },
+) -> bool {
+    let .Some(rect) = scene.rect_of(id) else { return false }
+    if rect.w <= 0.0 || rect.h <= 0.0 { return false }
+    let x = rect.x + rect.w * 0.5
+    let y = rect.y + rect.h * 0.5
+    scene.input_with(mut state, .Down { x, y }, draw, on)
+    scene.input_with(mut state, .Up { x, y }, draw, on)
+    true
+}
+
+/// Send a native secondary press near the leading edge of a mounted row,
+/// away from the inline controls on its trailing edge.
+@inline
+pub fn right_click<S, Msg: std.Clone + std.Storable>(
+    mut scene: ui.Scene<Msg>, mut state: S, id: ui.Id,
+    draw: |S, mut ui.View<Msg>| -> () from { draw },
+    on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { scene, on },
+) -> bool {
+    let .Some(r) = scene.rect_of(id) else { return false }
+    if r.w <= 0.0 || r.h <= 0.0 { return false }
+    ui.engine.dispatch_host_event_with(ui.engine.HostEvent {
+        kind: ui.engine.EV_DOWN, mods: 1u32 << ui.engine.BUTTON_SHIFT
+        a: ((r.x + std.f32.min(16.0, r.w * 0.5)) * 16.0).to_i32()
+        b: ((r.y + r.h * 0.5) * 16.0).to_i32()
+        t_ns: scene.now_ns
+    }, mut scene, mut state, draw, on)
+}

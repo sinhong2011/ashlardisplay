@@ -1,0 +1,21 @@
+namespace dracula
+
+test "flow wraps at exact boundaries and never splits attached punctuation" {
+    let text: Vec<FlowItem> = [
+        FlowItem { width: 40.0 }, FlowItem { width: 50.0 },
+        FlowItem { width: 5.0, break_before: false }, FlowItem { width: 5.0, newline: true }
+    ]
+    let tight = wrap_rows(text, 99.0, 5.0)
+    assert tight == [(0u64,1u64,false),(1u64,3u64,true),(3u64,4u64,true)]
+    assert wrap_rows(text, 100.0, 5.0) == [(0u64,3u64,true),(3u64,4u64,true)]
+    assert wrap_rows(text, 1.0, 5.0) == tight
+    assert wrap_rows([], 100.0, 5.0).is_empty()
+}
+
+test "runner window specs carry the toolbar and system motion choice" {
+    let options = Window { title:"Example", toolbar:.Unified { sidebar_w:220.0 }, motion:.Instant }
+    let spec = options.spec(.Light, false)
+    assert spec.motion is .Instant && spec.theme is .Light
+    let .Standard { toolbar, visible, .. } = spec.kind else { assert false; return }
+    assert !visible && toolbar == ui.app.Toolbar.Unified { sidebar_w:220.0 }
+}

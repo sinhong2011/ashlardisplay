@@ -1,0 +1,44 @@
+namespace dracula.tests
+
+@derive(Copy, Eq) priv enum Win { Main, Panel }
+@derive(Copy) priv enum Msg { Toggle, Quit }
+
+priv fn subscribe(app: dracula.App<bool>, mut sh: ui.app.Shell<Win, Msg>) {
+    sh.on_close(.Quit)
+    if app.state {
+        sh.window_with(.Panel, "Lookup", ui.app.WindowSpec {
+            kind: .FloatingPanel { size: ui.Size { w: 240.0, h: 120.0 } }
+        })
+        sh.on_close(.Toggle)
+    }
+}
+
+priv fn draw(id: Win, _app: dracula.App<bool>, mut v: ui.View<Msg>) {
+    v.button("toggle", if id == .Main { "Look up" } else { "Dismiss" }, Msg.Toggle)
+}
+
+priv fn update(mut app: dracula.App<bool>, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Toggle => app.state = !app.state
+        .Quit => cmds.quit()
+    }
+}
+
+test "a transient panel shares main state and releases its window on dismissal" {
+    provide { ui.WindowHost } {
+        let r = ui.app.Runner.open_headless<Win, Msg>()
+        defer r.close()
+        let app = dracula.App.new(false)
+        let options = dracula.Window { title: "Lookup", idle_ms: 0 }
+        assert dracula.next_multi(mut r, Win.Main, options, mut app, subscribe, draw, update)
+        assert r.open_count() == 1 && !r.is_open(.Panel)
+        assert r.send(mut app, .Main, .Toggle, update)
+        assert dracula.next_multi(mut r, Win.Main, options, mut app, subscribe, draw, update)
+        assert r.open_count() == 2 && r.is_open(.Panel)
+        assert r.send(mut app, .Panel, .Toggle, update)
+        assert dracula.next_multi(mut r, Win.Main, options, mut app, subscribe, draw, update)
+        assert r.open_count() == 1 && !r.is_open(.Panel)
+        assert r.send(mut app, .Main, .Quit, update)
+        assert !dracula.next_multi(mut r, Win.Main, options, mut app, subscribe, draw, update)
+    }
+}

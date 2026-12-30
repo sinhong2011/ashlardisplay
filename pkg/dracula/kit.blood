@@ -1,0 +1,202 @@
+/// Shared desktop controls. The caller owns the model, the message type and every key.
+namespace dracula
+
+/// Override any role locally, e.g. Palette { accent: brand, ..palette(dark) }.
+pub struct Palette {
+    pub canvas: ui.Color
+    pub surface: ui.Color
+    pub line: ui.Color
+    pub ink: ui.Color
+    pub muted: ui.Color
+    pub accent: ui.Color
+    pub on_accent: ui.Color
+    pub success: ui.Color
+    pub warning: ui.Color
+    pub danger: ui.Color
+}
+
+priv fn opaque(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+pub fn palette(dark: bool) -> Palette {
+    if dark {
+        Palette {
+            canvas: opaque(0x17171d), surface: opaque(0x23232d), line: opaque(0x454552)
+            ink: opaque(0xf6f5fc), muted: opaque(0xb4b3c5), accent: opaque(0xc5aeff)
+            on_accent: opaque(0x231539), success: opaque(0x78dcb2)
+            warning: opaque(0xffcb77), danger: opaque(0xff999f)
+        }
+    } else {
+        Palette {
+            canvas: opaque(0xf7f7fb), surface: opaque(0xffffff), line: opaque(0xdcdce6)
+            ink: opaque(0x202031), muted: opaque(0x606073), accent: opaque(0x6540b8)
+            on_accent: opaque(0xffffff), success: opaque(0x13684c)
+            warning: opaque(0x85490b), danger: opaque(0xad233d)
+        }
+    }
+}
+
+@derive(Copy, Eq)
+pub enum TextRole { Title, Heading, Body, Muted, Caption }
+
+pub fn TextRole.font(role: TextRole) -> ui.Font {
+    match role {
+        .Title => ui.Font.sized(26.0, ui.FACE_SEMIBOLD)
+        .Heading => ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
+        .Body | .Muted => ui.Font.sized(14.0, ui.FACE_REGULAR)
+        .Caption => ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    }
+}
+
+priv fn text_style(p: Palette, role: TextRole) -> ui.Style {
+    let ink = if role == .Muted || role == .Caption { p.muted } else { p.ink }
+    ui.Style { font: role.font(), color: .Some(ink) }
+}
+
+/// One line in logical points. Keep whole grapheme clusters, including joined emoji.
+pub fn fit<Msg>(mut v: ui.View<Msg>, text: str, role: TextRole, width: f32) -> str {
+    fit_font(mut v, text, role.font(), width)
+}
+
+/// Measure with the same face and size used to draw the line.
+pub fn fit_font<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) -> str {
+    if !(width > 0.0) || text == "" { return "" }
+    let line = ui.field_single_line(text)
+    if v.measure_text(line, font) <= width { return line }
+    if v.measure_text("…", font) > width { return "" }
+    let ends: Vec<u64> = [0]
+    let at = 0u64
+    while at < line.len() {
+        at = line.next_grapheme(at)
+        ends.push(at)
+    }
+    let (lo, hi) = (0u64, ends.len() - 1)
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if v.measure_text("${line[0..ends[mid]]}…", font) <= width { lo = mid }
+        else { hi = mid }
+    }
+    "${std.text.trim_end(line[0..ends[lo]])}…"
+}
+
+/// Intrinsic-width text, suitable for a toolbar or a short label.
+pub fn label<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, text: str, role: TextRole) {
+    let style = v.style(text_style(p, role))
+    v.text(key, text, style)
+    if role == .Title || role == .Heading { v.describe_heading() }
+}
+
+/// Text wrapping to the available width.
+pub fn paragraph<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, text: str, role: TextRole) {
+    let style = v.style(text_style(p, role))
+    v.text_box(key, text, .Fill, .Hug, style)
+    if role == .Title || role == .Heading { v.describe_heading() }
+}
+
+@derive(Copy, Eq)
+pub enum ActionTone { Primary, Plain, Quiet, Danger }
+
+@derive(Copy, Eq)
+pub enum ActionRole { Button, Radio(bool), Switch(bool) }
+
+/// Attach input and accessibility to a custom row or card without changing its layout.
+pub fn activate<Msg>(mut v: ui.View<Msg>, label: str, move msg: Msg, role: ActionRole = .Button) {
+    v.on_click(move msg)
+    v.describe_label(label)
+    match role {
+        .Button => {}
+        .Radio(selected) => v.describe_radio(selected)
+        .Switch(enabled) => v.describe_switch(enabled)
+    }
+}
+
+/// Native button semantics include pointer, keyboard and accessibility activation.
+pub fn action<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, text: str, tone: ActionTone, move msg: Msg) {
+    let (bg, fg) = match tone {
+        .Primary => (p.accent, p.on_accent)
+        .Plain => (p.surface, p.ink)
+        .Quiet => (ui.Color.clear(), p.ink)
+        .Danger => (ui.Color.over_srgb(p.surface, p.danger, 0.09), p.danger)
+    }
+    let base = if tone == .Quiet { p.surface } else { bg }
+    let style = v.style(ui.Style {
+        font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center), color: .Some(fg)
+        bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(base, fg, 0.07))
+        pressed_bg: .Some(ui.Color.over_srgb(base, fg, 0.14))
+        pad: ui.Insets.xy(14.0, 6.0), radius: 8.0
+        border_w: if tone == .Plain { 1.0 } else { 0.0 }, border: .Some(p.line)
+        focus_for: v.scope_id().child(key)
+    })
+    v.button_box(key, text, .Hug, .Fixed { pt: 36.0 }, style, move msg)
+}
+
+/// A full-width sidebar action. Selection stays in the caller's route or page enum.
+pub fn nav_item<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, text: str, selected: bool, move msg: Msg) {
+    let ink = if selected { p.accent } else { p.ink }
+    let style = v.style(ui.Style {
+        font: ui.Font.sized(14.0, if selected { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+        text_align: .Some(.Left), color: .Some(ink)
+        bg: .Some(if selected { ui.Color.over_srgb(p.surface, p.accent, 0.11) } else { ui.Color.clear() })
+        hover_bg: .Some(ui.Color.over_srgb(p.surface, ink, if selected { 0.16 } else { 0.06 }))
+        pressed_bg: .Some(ui.Color.over_srgb(p.surface, ink, 0.19))
+        pad: ui.Insets.xy(12.0, 6.0), radius: 8.0, focus_for: v.scope_id().child(key)
+    })
+    v.button_box(key, text, .Fill, .Fixed { pt: 38.0 }, style, move msg)
+    v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+/// The field itself owns key. Apply changes with model.apply_change(change).
+/// Keep plain Enter local to this field and skip it while the model has marked text.
+pub fn field<Msg>(
+    mut v: ui.View<Msg>, p: Palette, key: str, hint: str, model: ui.TextField,
+    move submit: Msg, edit: |move ui.FieldChange| -> Msg,
+) {
+    let style = v.style(ui.Style {
+        font: ui.Font.sized(14.0, ui.FACE_REGULAR)
+        color: .Some(if model.value == "" { p.muted } else { p.ink }), caret_ink: .Some(p.ink)
+        bg: .Some(p.surface), pressed_bg: .Some(ui.Color.over_srgb(p.surface, p.ink, 0.04))
+        border_w: 1.0, border: .Some(p.line), hover_border: .Some(p.muted)
+        pressed_border: .Some(p.ink), pad: ui.Insets.xy(12.0, 8.0), radius: 8.0
+    })
+    styled_field(mut v, key, hint, model, ui.FieldSpec { style, h: .Fixed(38.0) }, move submit) { move change =>
+        edit(move change)
+    }
+}
+
+/// Custom font, height and focus treatment with the same IME rules as field().
+/// Use pressed_border and pressed_bg for neutral keyboard focus without a ring.
+pub fn styled_field<Msg>(
+    mut v: ui.View<Msg>, key: str, hint: str, model: ui.TextField, spec: ui.FieldSpec,
+    move submit: Msg, edit: |move ui.FieldChange| -> Msg,
+) {
+    v.text_field(key, hint, model, spec) { move change =>
+        edit(move change)
+    }
+    if !model.read_only && model.marked_line == "" {
+        v.on_key(.Enter, ui.Mods {}, move submit)
+    }
+}
+
+@derive(Copy, Eq)
+pub enum NoticeTone { Info, Success, Warning, Error }
+
+/// Inline feedback with a visible status symbol and a polite screen reader announcement.
+pub fn notice<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, text: str, tone: NoticeTone) {
+    let (symbol, ink) = match tone {
+        .Info => ("i", p.accent)
+        .Success => ("✓", p.success)
+        .Warning => ("!", p.warning)
+        .Error => ("×", p.danger)
+    }
+    let style = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(p.surface, ink, 0.08))
+        border_w: 1.0, border: .Some(ui.Color.over_srgb(p.surface, ink, 0.25))
+        radius: 8.0, pad: ui.Insets.xy(12.0, 10.0)
+    })
+    v.row(key, ui.Box { style, w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        let mark = v.style(ui.Style { color: .Some(ink), font: ui.Font.aligned(15.0, ui.FACE_BOLD, .Center) })
+        v.text_box("mark", symbol, .Fixed { pt: 16.0 }, .Hug, mark)
+        v.decorative()
+        paragraph(mut v, p, "message", text, .Body)
+        v.describe_live_polite()
+    }
+}

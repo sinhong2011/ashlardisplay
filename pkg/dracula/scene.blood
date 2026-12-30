@@ -1,0 +1,38 @@
+namespace dracula
+
+/// Mount the current view before restoring focus or scroll position. If
+/// restoration changed it, draw exactly one more time before presenting.
+@inline
+pub fn step_restored<A, Msg: std.Storable>(
+    mut win: ui.Window, mut scene: ui.Scene<Msg>, mut app: A,
+    draw: |A, mut ui.View<Msg>| -> () from { draw },
+    restore: |mut A, mut ui.Scene<Msg>| -> bool from { restore },
+) -> ui.engine.FrameKind needs { ui.WindowHost } {
+    let kind = scene.step_host_with(app, mut win, draw)
+    if !restore(mut app, mut scene) { return kind }
+    scene.invalidate()
+    scene.step_host_with(app, mut win, draw)
+}
+
+/// Scroll immediately and report whether a second layout pass is needed.
+pub fn scroll_to<Msg: std.Storable>(mut scene: ui.Scene<Msg>, id: ui.Id, y: f32) -> bool {
+    let .Some(range) = scene.scroll_range_of(id) else { return false }
+    if !std.f32.is_finite(y) { return false }
+    let target = std.f32.max(0.0, std.f32.min(y, range.most))
+    let dy = target - scene.scroll_of(id)
+    if std.f32.abs(dy) <= 0.5 { return false }
+    scene.eph.scroll_by(id, dy, range.most, scene.now_ns)
+}
+
+/// Reveal a fixed-height row with the smallest possible scroll, keeping
+/// the viewport's top and bottom padding free.
+pub fn reveal_row<Msg: std.Storable>(mut scene: ui.Scene<Msg>, id: ui.Id,
+    row: u64, height: f32, pad: f32 = 0.0) -> bool {
+    let .Some(box) = scene.rect_of(id) else { return false }
+    if height <= 0.0 || pad < 0.0 { return false }
+    let y = scene.scroll_of(id)
+    let top = row.to_f32() * height
+    let end = top + height - std.f32.max(height, box.h - 2.0 * pad)
+    let target = if top < y { top } else { std.f32.max(y, end) }
+    scroll_to(mut scene, id, target)
+}
