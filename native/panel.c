@@ -188,6 +188,8 @@ static void text_out(HDC dc, const RECT *r) {       // every label at once, over
     IntersectClipRect(dc, r->left, r->top, r->right, r->bottom);
     SetBkMode(dc, TRANSPARENT);
     for (int i = 0; i < said_n; i++) {
+        RECT overlap;
+        if (!IntersectRect(&overlap, r, &said[i].r)) continue;
         DWORD c = said[i].c;
         SelectObject(dc, label_font(said[i].f, said[i].s));
         SetTextColor(dc, RGB(c >> 16 & 255, c >> 8 & 255, c & 255));
@@ -267,10 +269,15 @@ static void card_on(void) {
 }
 static void card_off(void) { Y += 6; if (dry) card_h[card_n] = Y - card_y; card_n++; Y += 8; }
 // Three bars that dance with the sound: whatever they stand beside is playing. 13 points wide, `y` is the middle.
-static int dancing;
-static void bars(int x, int y, int level) {
-    if (dry || level <= 0 || y < -8 || y > tall + 8) return;
-    dancing = 1; R t = still ? 0 : (R)(GetTickCount64() % 60000) / 1000.0f;
+typedef struct { int x, y, kind; uint32_t id; int level; RECT rect; } Meter;
+static Meter meters[32]; // up to six displays, four outputs and twelve app rows
+static int dancing, meter_count, meter_frame;
+static void bars(int x, int y, int kind, uint32_t id, int level) {
+    if (dry || y < -8 || y > tall + 8 || meter_count == _countof(meters)) return;
+    meters[meter_count++] = (Meter){ x, y, kind, id, level };
+    if (level > 0) dancing = 1;
+}
+static void draw_bars(int x, int y, int level, R t) {
     for (int i = 0; i < 3; i++) {
         R up = still ? 0.55f + 0.3f * (i == 1) : 0.35f + 0.65f * fabsf(sinf(t * (4.1f + 1.7f * i) + 1.3f * i)), h = 4 + 10 * up * (0.35f + 0.65f * level / 100.0f);
         box(x + 5 * i, y - h / 2, 3, h, 1.5f, 0xff8fb8ff);
@@ -353,7 +360,7 @@ static void app_row(uint32_t id, const wchar_t *name, const wchar_t *out, const 
     hit(EDGE - 4, y - 2, 28, 28, (Hit){ .what = H_BUTTON, .kind = K_APP, .id = id, .f = A_MUTE, .v = !muted });
     if ((held = drag == hn)) v = drag_v;
     v = v < 0 ? 0 : v > 100 ? 100 : v; swprintf_s(num, 8, L"%d%%", v);
-    text(level > 0 ? F_BOLD : F_BODY, muted ? C_SOFT : C_TEXT, EDGE + 32, y, held ? 80 : level > 0 ? 104 : 124, 24, 0, name); if (held) text(F_SMALL, C_TEXT, EDGE + 112, y, 42, 24, 2, num); else bars(EDGE + 142, y + 12, level); // the number shows while it changes
+    text(level > 0 ? F_BOLD : F_BODY, muted ? C_SOFT : C_TEXT, EDGE + 32, y, held ? 80 : level > 0 ? 104 : 124, 24, 0, name); if (held) text(F_SMALL, C_TEXT, EDGE + 112, y, 42, 24, 2, num); else bars(EDGE + 142, y + 12, K_APP, id, level); // the number shows while it changes
     R part = ease(key_of(K_APP, id, A_VOL), v / 100.0f); if (held) { part = v / 100.0f; ease_set(key_of(K_APP, id, A_VOL), part); }
     R go = (w - 16) * part;
     box(x, y + 4, w, 16, 8, C_WELL); box(x, y + 4, go + 16, 16, 8, muted ? 0xff747985 : C_FILL); box(x + go + 2, y + 6, 12, 12, 6, muted ? 0xffc4c7ce : 0xffffffff);
@@ -530,10 +537,10 @@ static void displays_section(void) {
         name_of(K_DISPLAY, id, s); int was = Y; card_on();
         if (display_get(id, D_ON) != 1) { head(L"\xE7F4", s, 0, K_DISPLAY, id, D_ON, L"Off"); card_off(); continue; }
         head(L"\xE7F4", s, display_get(id, D_HDR_OK) == 1 ? display_get(id, D_HDR) == 1 : -1, K_DISPLAY, id, D_HDR, L"HDR");
-        int level = display_get(id, D_LEVEL); slider(level > 0 ? L"\xE706" : L"\xE708", level, level <= 0, C_FILL, K_DISPLAY, id, D_LEVEL, display_allow_zero() ? D_LIT : -1);
+        int level = display_get(id, D_TRAY_LEVEL); slider(level > 0 ? L"\xE706" : L"\xE708", level, level <= 0, C_FILL, K_DISPLAY, id, D_TRAY_LEVEL, display_allow_zero() ? D_TRAY_LIT : -1);
         int sdr = display_get(id, D_SDR);
         if (sdr >= 0 && display_get(id, D_HDR) == 1) slider(L"SDR", sdr, 0, C_FILL, K_DISPLAY, id, D_SDR, -1);
-        uint32_t snd = sound_of(id); if (snd) { int at = wide(F_BOLD, s), most = display_get(id, D_HDR_OK) == 1 ? ROOM - 124 : ROOM - 32; if (at > most - 20) at = most - 20; bars(EDGE + 32 + at + 8, was + 24, audio_get(K_DEVICE, snd, A_LEVEL)); }
+        uint32_t snd = sound_of(id); if (snd) { int at = wide(F_BOLD, s), most = display_get(id, D_HDR_OK) == 1 ? ROOM - 124 : ROOM - 32; if (at > most - 20) at = most - 20; bars(EDGE + 32 + at + 8, was + 24, K_DEVICE, snd, audio_get(K_DEVICE, snd, A_LEVEL)); }
         int plays = snd && audio_get(K_DEVICE, snd, A_DEFAULT) == 1, quiet = snd && audio_get(K_DEVICE, snd, A_MUTE) == 1;
         if (plays) slider(quiet ? L"\xE74F" : L"\xE767", audio_get(K_DEVICE, snd, A_VOL), quiet, C_FILL, K_DEVICE, snd, A_VOL, A_MUTE);
         int open = open_id == id, size = display_get(id, D_RES), y = Y;
@@ -564,12 +571,12 @@ static void sound_section(uint32_t out, int joined, int apps) {
         card_on();
         if (out) {                                  // the whole line opens the list
             out_name(out, s); lit(PAD + 5, Y, W_PT - 2 * PAD - 10, 36); text(F_MINI, C_SOFT, W_PT - EDGE - 12, Y, 12, 36, 2, L"\xE76C");
-            hit(PAD + 5, Y, W_PT - 2 * PAD - 10, 36, (Hit){ .what = H_MENU, .kind = K_DEVICE, .id = out, .f = A_DEFAULT }); text(F_SMALL, C_SOFT, EDGE + 92, Y, ROOM - 92 - 18, 36, 2, s); bars(EDGE + 32 + wide(F_BOLD, tr(L"Sound")) + 8, Y + 18, audio_get(K_DEVICE, out, A_LEVEL)); head(out_sign(out), tr(L"Sound"), -1, 0, 0, 0, NULL);
+            hit(PAD + 5, Y, W_PT - 2 * PAD - 10, 36, (Hit){ .what = H_MENU, .kind = K_DEVICE, .id = out, .f = A_DEFAULT }); text(F_SMALL, C_SOFT, EDGE + 92, Y, ROOM - 92 - 18, 36, 2, s); bars(EDGE + 32 + wide(F_BOLD, tr(L"Sound")) + 8, Y + 18, K_DEVICE, out, audio_get(K_DEVICE, out, A_LEVEL)); head(out_sign(out), tr(L"Sound"), -1, 0, 0, 0, NULL);
         }
         if (out && !joined) { int m = audio_get(K_DEVICE, out, A_MUTE) == 1; slider(m ? L"\xE74F" : L"\xE767", audio_get(K_DEVICE, out, A_VOL), m, C_FILL, K_DEVICE, out, A_VOL, A_MUTE); }
         for (int i = 0, n = audio_count(K_DEVICE), k = 0; i < n && k < 3; i++) { // other outputs, only while something plays on them
             uint32_t o = audio_id(K_DEVICE, i); int v = o && o != out ? audio_get(K_DEVICE, o, A_LEVEL) : 0; if (v <= 0) continue;
-            k++; out_name(o, s); text(F_SIGN, C_SOFT, EDGE - 2, Y, 24, 30, 1, out_sign(o)); text(F_BODY, C_TEXT, EDGE + 32, Y, ROOM - 32 - 24, 30, 0, s); bars(W_PT - EDGE - 13, Y + 15, v); Y += 30;
+            k++; out_name(o, s); text(F_SIGN, C_SOFT, EDGE - 2, Y, 24, 30, 1, out_sign(o)); text(F_BODY, C_TEXT, EDGE + 32, Y, ROOM - 32 - 24, 30, 0, s); bars(W_PT - EDGE - 13, Y + 15, K_DEVICE, o, v); Y += 30;
         }
         if (mic) {
             if (out) { box(EDGE, Y + 4, ROOM, 1, 0, 0xff3b3e45); text(F_SMALL, C_SOFT, EDGE + 32, Y + 8, ROOM - 32, 18, 0, tr(L"Microphone")); Y += 24; }
@@ -610,8 +617,30 @@ static int panel_sections(void) {
 static int needs_meters(int menu, int sections) {
     return !menu && (sections & (2 | 4 | 8)) != 0; // display speakers, Sound or Apps
 }
-// The idle timer checks published values, not the layout. Never rebuild the
-// panel bitmap just because a timer fired. Meters animate separately.
+// Coalesce worker publications on the panel thread. Never touch layout from a worker.
+#define WM_PANEL_DIRTY (WM_APP + 31)
+static PVOID volatile subscriber;
+static volatile LONG posted;
+void panel_dirty(void) {
+    HWND h = InterlockedCompareExchangePointer(&subscriber, NULL, NULL);
+    if (h && !InterlockedExchange(&posted, 1) && !PostMessageW(h, WM_PANEL_DIRTY, 0, 0))
+        InterlockedExchange(&posted, 0);
+}
+static int checking, playing_meter;
+static void check_later(HWND h) {
+    if (!checking) checking = SetTimer(h, 1, 400, NULL) != 0;
+}
+static void watch_panel(HWND h) {
+    int sections = panel_sections();
+    audio_panel_watch(needs_meters(pick.f, sections));
+    display_watch(1, pick.f ? pick.kind == K_DISPLAY : (sections & 2) != 0);
+    // Only countdowns and visible third-party plugin controls still need a clock.
+    if (display_get(0, D_REVERT) > 0) check_later(h);
+    int scenes = pick.f ? pick.kind == K_SCENE : (sections & 1) != 0;
+    if ((!pick.f && (sections & 16)) || (scenes && scene_uses_plugins()))
+        for (int i = 0; i < plugin_count(); i++)
+            if (plugin_get(plugin_id(i), PL_STATE) == PLUG_ON) { check_later(h); break; }
+}
 static uint32_t mix_panel(uint32_t stamp, uint32_t value) { return stamp * 16777619u ^ value; }
 static uint32_t mix_name(uint32_t stamp, int kind, uint32_t id) {
     wchar_t name[201];
@@ -621,6 +650,7 @@ static uint32_t mix_name(uint32_t stamp, int kind, uint32_t id) {
     return mix_panel(stamp, id);
 }
 static uint32_t panel_stamp(void) {
+    playing_meter = 0;
     int sections = panel_sections();
     uint32_t stamp = mix_panel(lang_now(), display_get(0, D_REVERT));
     if (pick.f) {
@@ -660,7 +690,7 @@ static uint32_t panel_stamp(void) {
     if (sections & 2) for (int i = 0, n = display_count(); i < n; ++i) {
         uint32_t id = display_id(i);
         stamp = mix_name(stamp, K_DISPLAY, id);
-        const int fields[] = { D_ON, D_HDR_OK, D_HDR, D_LEVEL, D_SDR, D_RES, D_HZ, D_WARM,
+        const int fields[] = { D_ON, D_HDR_OK, D_HDR, D_TRAY_LEVEL, D_SDR, D_RES, D_HZ, D_WARM,
             D_VOL, D_MUTE, D_INPUT, D_INPUT_N, D_ROT, D_SCALE, D_PRIMARY };
         for (int j = 0; j < _countof(fields); ++j) stamp = mix_panel(stamp, display_get(id, fields[j]));
     }
@@ -676,7 +706,14 @@ static uint32_t panel_stamp(void) {
                 stamp = mix_panel(stamp, audio_get(kind, id, A_VOL));
                 stamp = mix_panel(stamp, audio_get(kind, id, A_MUTE));
                 stamp = mix_panel(stamp, audio_get(kind, id, kind == K_APP ? A_OUT : A_DEFAULT));
-                if (kind != K_MIC) stamp = mix_panel(stamp, audio_get(kind, id, A_LEVEL) > 0);
+                if (kind != K_MIC) {
+                    int active = audio_get(kind, id, A_LEVEL) > 0;
+                    // Playback can move between two already-active outputs. The row's
+                    // route icon and tooltip are outside the animated rectangles.
+                    if (active && kind == K_APP) stamp = mix_panel(stamp, audio_get(kind, id, A_ON));
+                    playing_meter |= active;
+                    stamp = mix_panel(stamp, active);
+                }
             }
         }
     }
@@ -815,7 +852,7 @@ static int current_slider(void) {
     return a.what == H_SLIDER && a.kind == held_slider.kind && a.id == held_slider.id && a.f == held_slider.f;
 }
 static int brightness_slider(Hit a) {
-    return a.kind == K_DISPLAY && (a.f == D_LEVEL || a.f == D_SDR);
+    return a.kind == K_DISPLAY && (a.f == D_TRAY_LEVEL || a.f == D_SDR);
 }
 static int sdr_slider(Hit a) {
     return a.kind == K_DISPLAY && a.f == D_SDR;
@@ -844,7 +881,7 @@ static int paint_track(HDC dc, RECT dirty) {
     said_n = 0;
     GdipCreateFromHDC(buf, &G); GdipSetSmoothingMode(G, 4);
     GdipTranslateWorldTransform(G, (R)-r.left, (R)-r.top, 0);
-    slider_track(a.track_y, drag_v, a.f == D_LEVEL && drag_v == 0, C_FILL, drag_v / 100.0f);
+    slider_track(a.track_y, drag_v, a.f == D_TRAY_LEVEL && drag_v == 0, C_FILL, drag_v / 100.0f);
     GdipFlush(G, 1); GdipDeleteGraphics(G);
     OffsetRect(&said[0].r, -r.left, -r.top);
     text_out(buf, &local);
@@ -852,18 +889,99 @@ static int paint_track(HDC dc, RECT dirty) {
     SelectObject(buf, old); DeleteObject(bitmap); DeleteDC(buf);
     return 1;
 }
+// Cache just the pixels behind the bars, before the GDI text pass. Replay
+// intersecting labels on top so ellipses and long device names stay intact.
+static HDC tiles;
+static HBITMAP tile_bitmap;
+static HGDIOBJ tile_old;
+static int pitch;
+static void discard_tiles(void) {
+    if (tiles) {
+        if (tile_old) SelectObject(tiles, tile_old);
+        DeleteDC(tiles);
+    }
+    if (tile_bitmap) DeleteObject(tile_bitmap);
+    tiles = NULL; tile_bitmap = NULL; tile_old = NULL;
+    pitch = 0;
+}
+static int cache_tiles(HDC dc, RECT client) {
+    int size = (int)ceilf(18 * K) + 4;
+    if (size != pitch) {
+        discard_tiles();
+        tiles = CreateCompatibleDC(dc);
+        tile_bitmap = CreateCompatibleBitmap(dc, size, size * (1 + _countof(meters)));
+        if (!tiles || !tile_bitmap || !(tile_old = SelectObject(tiles, tile_bitmap))) {
+            discard_tiles(); return 0;
+        }
+        pitch = size;
+    }
+    for (int i = 0; i < meter_count; i++) {
+        Meter *m = &meters[i];
+        RECT r = { (LONG)(m->x * K) - 2, (LONG)(m->y * K - 7 * K) - 2,
+            (LONG)ceilf((m->x + 13) * K) + 2, (LONG)ceilf((m->y + 7) * K) + 2 };
+        if (m->level <= 0 || !IntersectRect(&m->rect, &r, &client)) continue;
+        r = m->rect;
+        if (!BitBlt(tiles, 0, (i + 1) * pitch, r.right - r.left, r.bottom - r.top, dc, r.left, r.top, SRCCOPY)) return 0;
+    }
+    return 1;
+}
+static R bar_time(void) { return still ? 0 : (R)(GetTickCount64() % 60000) / 1000.0f; }
+static int paint_meters(HDC dc, R t) {
+    for (int i = 0; i < meter_count; i++) {
+        Meter m = meters[i];
+        RECT r = m.rect;
+        if (m.level <= 0 || IsRectEmpty(&r)) continue;
+        int w = r.right - r.left, h = r.bottom - r.top;
+        // First tile is scratch. Use the exact fractional coordinates of the full pass.
+        if (!BitBlt(tiles, 0, 0, w, h, tiles, 0, (i + 1) * pitch, SRCCOPY)) return 0;
+        if (GdipCreateFromHDC(tiles, &G)) return 0;
+        GdipSetSmoothingMode(G, 4);
+        GdipTranslateWorldTransform(G, (R)-r.left, (R)-r.top, 0);
+        draw_bars(m.x, m.y, m.level, t);
+        GdipFlush(G, 1); GdipDeleteGraphics(G);
+        SetViewportOrgEx(tiles, -r.left, -r.top, NULL);
+        text_out(tiles, &r);
+        SetViewportOrgEx(tiles, 0, 0, NULL);
+        if (!BitBlt(dc, r.left, r.top, w, h, tiles, 0, 0, SRCCOPY)) return 0;
+    }
+    return 1;
+}
+static int tick_meters(HWND h) {
+    if (!tiles || still || animating || drag >= 0 || *tip || GetUpdateRect(h, NULL, FALSE)) return 0;
+    for (int i = 0; i < meter_count; i++) {
+        Meter *m = &meters[i];
+        int level = audio_get(m->kind, m->id, A_LEVEL);
+        if ((level > 0) != (m->level > 0)) return 0; // label weight or row visibility changed
+        m->level = level;
+    }
+    for (int i = 0; i < meter_count; i++) if (!IsRectEmpty(&meters[i].rect))
+        InvalidateRect(h, &meters[i].rect, FALSE);
+    meter_frame = 1;
+    UpdateWindow(h);
+    meter_frame = 0;
+    return 1;
+}
 static void paint(HWND h) {
     PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); RECT c; GetClientRect(h, &c);
-    if (paint_track(dc, ps.rcPaint)) { EndPaint(h, &ps); return; }
+    if (meter_frame && paint_meters(dc, bar_time())) { EndPaint(h, &ps); return; }
+    if (paint_track(dc, ps.rcPaint)) { discard_tiles(); EndPaint(h, &ps); return; }
     HDC D = CreateCompatibleDC(dc); HBITMAP b = CreateCompatibleBitmap(dc, c.right, c.bottom); HGDIOBJ o = SelectObject(D, b);
     HBRUSH bg = CreateSolidBrush(RGB(0x1c, 0x1d, 0x20)); FillRect(D, &c, bg); DeleteObject(bg);
-    dry = 1; layout(); dry = 0; said_n = 0; *tip = 0; dancing = 0; // measures the cards
+    dry = 1; layout(); dry = 0; said_n = 0; *tip = 0; dancing = meter_count = 0; // measures the cards
     GdipCreateFromHDC(D, &G); GdipSetSmoothingMode(G, 4); layout(); GdipFlush(G, 1); GdipDeleteGraphics(G); GdiFlush();
+    if (!dancing || still || *tip || !cache_tiles(D, c)) discard_tiles();
+    if (dancing) {
+        GdipCreateFromHDC(D, &G); GdipSetSmoothingMode(G, 4);
+        R t = bar_time();
+        for (int i = 0; i < meter_count; i++) if (meters[i].level > 0)
+            draw_bars(meters[i].x, meters[i].y, meters[i].level, t);
+        GdipFlush(G, 1); GdipDeleteGraphics(G);
+    }
     text_out(D, &c); tip_out(D, &c); BitBlt(dc, 0, 0, c.right, c.bottom, D, 0, 0, SRCCOPY);
     SelectObject(D, o); DeleteObject(b); DeleteDC(D); EndPaint(h, &ps);
     frame_done(h);
     if (IsWindowVisible(h)) {
-        audio_panel_watch(needs_meters(pick.f, panel_sections()));
+        watch_panel(h);
         if (dancing && !still) SetTimer(h, 4, 70, NULL);
         else KillTimer(h, 4);
     }
@@ -879,7 +997,7 @@ static void slide(int x) {
     Hit a = held_slider;
     if (!current_slider()) return;
     R w = a.r.right - a.r.left - 16 * K; int v = (int)((x - a.r.left - 8 * K) * 100 / w + 0.5f);
-    if (a.kind == K_DISPLAY && a.f == D_LEVEL && v < 1 && !display_allow_zero()) v = 1;
+    if (a.kind == K_DISPLAY && a.f == D_TRAY_LEVEL && v < 1 && !display_allow_zero()) v = 1;
     v = v < 0 ? 0 : v > 100 ? 100 : v;
     if (v == drag_v) return;
     int local = brightness_slider(a) && (a.f == D_SDR || (!cfg_int(L"sync", 0) && v > 0 && drag_v > 0));
@@ -890,7 +1008,7 @@ static void slide(int x) {
     RECT r = track_rect(hits[drag]);
     InvalidateRect(win, local ? &r : NULL, FALSE);
 }
-static void hide(void) { if (IsWindowVisible(win)) { closed_at = GetTickCount64(); drag = -1; KillTimer(win, 1); KillTimer(win, 2); KillTimer(win, 3); KillTimer(win, 4); animating = moving = 0; ShowWindow(win, SW_HIDE); audio_panel_watch(0); release_fonts(); } }
+static void hide(void) { if (IsWindowVisible(win)) { closed_at = GetTickCount64(); InterlockedExchangePointer(&subscriber, NULL); checking = 0; display_watch(1, 0); drag = -1; KillTimer(win, 1); KillTimer(win, 2); KillTimer(win, 3); KillTimer(win, 4); animating = moving = 0; ShowWindow(win, SW_HIDE); audio_panel_watch(0); discard_tiles(); release_fonts(); } }
 static void choose(Hit a) {                         // opens the list with the current value in view
     pick.kind = a.kind; pick.id = a.id; pick.f = a.f; pick.n = choice_n(); pick.top = 0; int now = chosen();
     for (int i = 0; i < pick.n; i++) if (choice(i) == now) scroll(i - SHOWN / 2);
@@ -926,10 +1044,21 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             step(h);
         }
         return 0;
+    case WM_PANEL_DIRTY:
+        InterlockedExchange(&posted, 0);
+        if (IsWindowVisible(h)) check_later(h);
+        return 0;
     case WM_TIMER:
         if (!IsWindowVisible(h)) return 0;
+        if (wp == 1) {
+            if (checking) { KillTimer(h, 1); checking = 0; }
+            if (animating || drag >= 0) { check_later(h); return 0; }
+            watch_panel(h);
+        }
+        if (wp == 4 && tick_meters(h)) return 0;
         if (wp == 3 || wp == 4) { KillTimer(h, wp); InvalidateRect(h, NULL, FALSE); return 0; }
-        if (wp == 2 || (wp == 1 && !animating && drag < 0 && panel_changed(panel_stamp()))) step(h);
+        if (wp == 2 || (wp == 1 && panel_changed(panel_stamp()))) step(h);
+        if (wp == 1 && playing_meter) check_later(h);
         return 0;
     case WM_LBUTTONDOWN: { int i = at(x, y); keys = 0; if (i >= 0 && hits[i].what == H_SLIDER) { drag = i; held_slider = hits[i]; drag_v = hits[i].v; SetCapture(h); slide(x); } return 0; }
     case WM_MOUSEMOVE: {
@@ -955,7 +1084,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             static int wheel, last_kind, last_field; static uint32_t last_id;
             Hit a = hits[i];
             int audio = (a.kind == K_DEVICE || a.kind == K_MIC || a.kind == K_APP) && a.f == A_VOL;
-            if (!audio && !(a.kind == K_DISPLAY && (a.f == D_LEVEL || a.f == D_SDR || a.f == D_VOL))) return 0;
+            if (!audio && !(a.kind == K_DISPLAY && (a.f == D_TRAY_LEVEL || a.f == D_SDR || a.f == D_VOL))) return 0;
             if (a.kind != last_kind || a.id != last_id || a.f != last_field) {
                 wheel = 0; last_kind = a.kind; last_id = a.id; last_field = a.f;
             }
@@ -1041,8 +1170,9 @@ void panel_open(HWND owner, UINT uid) {
     int y = p.y > (mi.rcMonitor.top + mi.rcMonitor.bottom) / 2 ? k.bottom - t - gap : k.top + gap;
     still = reduced_motion(); opened = still ? 1.0f : 0.0f; seat = y; shown_at = GetTickCount64(); eased_n = 0;
     SetLayeredWindowAttributes(win, 0, still ? 255 : 0, LWA_ALPHA);
-    SetWindowPos(win, HWND_TOPMOST, x, y + (still ? 0 : (int)(14 * K)), w, t, SWP_SHOWWINDOW); frame_done(win); SetForegroundWindow(win); SetTimer(win, 1, 400, NULL); InvalidateRect(win, NULL, FALSE);
+    SetWindowPos(win, HWND_TOPMOST, x, y + (still ? 0 : (int)(14 * K)), w, t, SWP_SHOWWINDOW); frame_done(win); SetForegroundWindow(win); InterlockedExchangePointer(&subscriber, win); InvalidateRect(win, NULL, FALSE);
     last_stamp = panel_stamp();
-    audio_panel_watch(needs_meters(pick.f, panel_sections()));
+    if (playing_meter) check_later(win);
+    watch_panel(win);
     display_look();
 }

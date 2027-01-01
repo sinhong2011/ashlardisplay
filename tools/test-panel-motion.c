@@ -10,7 +10,7 @@
 static int visible = 1, arms, stops, reject;
 static int level, changes, partial, synced, last_field;
 static uint32_t last_id;
-static int remaining, app_level, invalidations;
+static int remaining, app_level, app_output, invalidations;
 static const wchar_t *scene_label = L"Work";
 #define display_get(id,f) ((f) == D_REVERT ? remaining : 0)
 #define display_count() 0
@@ -21,7 +21,7 @@ static const wchar_t *scene_label = L"Work";
 #define scene_name(id,out,cap) wcscpy_s(out,cap,scene_label)
 #define audio_count(kind) ((kind) == K_APP)
 #define audio_id(kind,i) 3u
-#define audio_get(kind,id,f) ((f) == A_LEVEL ? app_level : 0)
+#define audio_get(kind,id,f) ((f) == A_LEVEL ? app_level : (f) == A_ON ? app_output : 0)
 #define audio_text(kind,id,out,cap) 0
 static int invalidate(const RECT *r) { ++invalidations; partial = r != NULL; return 1; }
 #define InvalidateRect(h,r,clear) invalidate(r)
@@ -113,16 +113,67 @@ static int check_strip(float scale, int value, int field) {
     return 0;
 }
 
+static int check_meters(float scale) {
+    K = scale; fonts(); tall = 240;
+    int w = (int)(W_PT * K), h = (int)(tall * K);
+    BITMAPINFO info = {.bmiHeader = {.biSize = sizeof(BITMAPINFOHEADER), .biWidth = w, .biHeight = -h,
+        .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB}};
+    DWORD *pixels;
+    HDC dc = CreateCompatibleDC(NULL);
+    HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, (void **)&pixels, NULL, 0);
+    CHECK(dc && bitmap);
+    HGDIOBJ old = SelectObject(dc, bitmap);
+    RECT client = {0, 0, w, h};
+    int size = w * h * sizeof(DWORD);
+    DWORD *reference = malloc(size);
+    CHECK(reference);
+    dry = still = meter_count = said_n = dancing = 0;
+    bars(165, 83, K_APP, 3, 100);
+    bars(117, 156, K_DEVICE, 7, 60);
+    text(F_BOLD, C_TEXT, 54, 65, 265, 36, 0, L"Long output name over a meter");
+    CHECK(dancing && meter_count == 2);
+    SetDCBrushColor(dc, RGB(43, 45, 50));
+    FillRect(dc, &client, GetStockObject(DC_BRUSH));
+    CHECK(cache_tiles(dc, client));
+    // Leave a tall frame behind and shrink both meters, then compare the whole image.
+    text_out(dc, &client);
+    CHECK(paint_meters(dc, 1.72f));
+    meters[0].level = 1; meters[1].level = 14;
+    CHECK(paint_meters(dc, 2.31f));
+    GdiFlush();
+    memcpy(reference, pixels, size);
+    FillRect(dc, &client, GetStockObject(DC_BRUSH));
+    GdipCreateFromHDC(dc, &G); GdipSetSmoothingMode(G, 4);
+    draw_bars(165, 83, 1, 2.31f); draw_bars(117, 156, 14, 2.31f);
+    GdipDeleteGraphics(G);
+    text_out(dc, &client); GdiFlush();
+    for (int i = 0; i < w * h; ++i) CHECK(((pixels[i] ^ reference[i]) & 0xffffff) == 0);
+    discard_tiles(); CHECK(!tiles && !pitch);
+    free(reference); SelectObject(dc, old); DeleteObject(bitmap); DeleteDC(dc);
+    return 0;
+}
+
 int main(void) {
     CHECK(needs_meters(0, 31) && needs_meters(0, 2) && needs_meters(0, 4) && needs_meters(0, 8));
     CHECK(!needs_meters(SCN_APPLY, 31) && !needs_meters(D_ROT, 31) && !needs_meters(0, 17));
     lang_preview(1);
     last_stamp = panel_stamp();
-    // One minute of 400 ms timer messages. No window or graphics device required.
+    // A burst schedules one check. A static panel must leave no periodic timer.
+    proc(NULL, WM_PANEL_DIRTY, 0, 0);
+    proc(NULL, WM_PANEL_DIRTY, 0, 0);
+    CHECK(checking && arms == 1);
+    proc(NULL, WM_TIMER, 1, 0);
+    CHECK(!checking && stops == 1);
+    arms = stops = 0;
+    // Stale timer messages must not start a redraw cycle.
     for (int i = 0; i < 150; ++i) proc(NULL, WM_TIMER, 1, 0);
     CHECK(!invalidations);
     app_level = 20;
     CHECK(panel_changed(panel_stamp()) && !panel_changed(panel_stamp()));
+    app_level = 75;
+    CHECK(!panel_changed(panel_stamp())); // amplitude alone only repaints the bars
+    app_output = 7;
+    CHECK(panel_changed(panel_stamp())); // the output icon can change independently
     app_level = 0;
     CHECK(panel_changed(panel_stamp()));
     pick.kind = K_SCENE; pick.f = SCN_APPLY;
@@ -210,7 +261,7 @@ int main(void) {
     K = 1.5f;
     hn = 1;
     drag = 0;
-    held_slider = hits[0] = (Hit){ .r = {81, 90, 414, 132}, .what = H_SLIDER, .kind = K_DISPLAY, .id = 7, .f = D_LEVEL };
+    held_slider = hits[0] = (Hit){ .r = {81, 90, 414, 132}, .what = H_SLIDER, .kind = K_DISPLAY, .id = 7, .f = D_TRAY_LEVEL };
     drag_v = 20;
     RECT area = track_rect(held_slider);
     CHECK(area.left == 80 && area.right == 484 && area.top == 90 && area.bottom == 132);
@@ -269,7 +320,9 @@ int main(void) {
     CHECK(changes == 3);
     puts("ok: 1000 SDR drag moves, no intermediate writes, one final value, cancellation and stale rows");
     gp_init();
-    CHECK(!check_strip(1, 9, D_LEVEL) && !check_strip(1.25f, 55, D_LEVEL) && !check_strip(1.5f, 100, D_LEVEL) && !check_strip(2, 1, D_LEVEL));
+    CHECK(!check_meters(1) && !check_meters(1.25f) && !check_meters(1.5f) && !check_meters(2));
+    puts("ok: meter tiles match full frames with overlapping text at four DPI scales");
+    CHECK(!check_strip(1, 9, D_TRAY_LEVEL) && !check_strip(1.25f, 55, D_TRAY_LEVEL) && !check_strip(1.5f, 100, D_TRAY_LEVEL) && !check_strip(2, 1, D_TRAY_LEVEL));
     CHECK(!check_strip(1, 0, D_SDR) && !check_strip(1.25f, 55, D_SDR) && !check_strip(1.5f, 100, D_SDR) && !check_strip(2, 1, D_SDR));
     release_fonts();
     puts("ok: tray strip matches full paint at 100%, 125%, 150% and 200% DPI");

@@ -116,7 +116,7 @@ static void screens(uint32_t target, int type) {
         uint8_t utf[256]; wchar_t name[96] = {0};
         int n = display_text(id, utf, sizeof utf);
         if (n > 0) MultiByteToWideChar(CP_UTF8, 0, (const char *)utf, n, name, 95);
-        int value = type == IDENTIFY ? number : display_get(id, D_LEVEL);
+        int value = type == IDENTIFY ? number : display_get(id, D_TRAY_LEVEL);
         if (value >= 0) show(&overlays[i], id, type, value, 0, *name ? name : tr(L"Brightness"));
     }
 }

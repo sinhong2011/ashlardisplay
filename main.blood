@@ -150,6 +150,7 @@ fn apply(mut s: State, kind: i32, id: u32, field: i32, value: i32) {
                 if d.on {
                     let tv = (value * (50 + d.ratio) + r0 / 2) / r0
                     d.level = brightness(tv, s.prefs.allow_zero)
+                    if d.bright_mode == BR_NATIVE && d.bright >= 0 { d.bright = d.level }
                 }
             }
         }
@@ -171,6 +172,11 @@ fn apply(mut s: State, kind: i32, id: u32, field: i32, value: i32) {
                 if field == D_MUTE { d.mute = value == 1 }
                 if field == D_RATIO { d.ratio = value }
                 if field == D_CURVE { d.curve = value }
+                if field == D_BRIGHT_MODE { d.bright_mode = value }
+                if d.bright_mode == BR_NATIVE && d.bright >= 0 {
+                    if field == D_BRIGHT || field == D_BRIGHT_MODE { d.level = d.bright }
+                    if field == D_LEVEL { d.bright = d.level }
+                }
             }
         }
     } else if kind == DEVICE { set_sound(mut s.devices, id, field, value) }
@@ -196,6 +202,7 @@ fn apply(mut s: State, kind: i32, id: u32, field: i32, value: i32) {
         }
         if field == P_TRAY { s.prefs.tray = value == 1 }
         if field == P_NUMBER { s.prefs.tray_number = value == 1 }
+        if field == P_TRAY_BRIGHT && value >= 0 && value <= 3 { s.prefs.tray_bright = value }
         if field == P_TRAY_MODE { s.prefs.tray_mode = value }
         if field == P_TRAY_TARGET { s.prefs.tray_target = value }
         if field == P_OSD { s.prefs.osd = value == 1 }
@@ -308,6 +315,18 @@ fn read_newer_news(mut s: State) needs { Native } {
     let rev = Native.get(PREF, 0u32, P_NOTES)
     if s.page == Page.News && s.news_rev != rev { s.news = read_news(); s.news_rev = rev }
 }
+/// All readings come from the same UI_CHANGED reply. Rebuild if a row disappeared.
+fn update_meters(mut rows: Vec<Sound>, kind: i32) -> bool needs { Native } {
+    for x in mut rows {
+        let level = Native.meter(kind, x.id, A_LEVEL)
+        let at = Native.meter(kind, x.id, A_ON)
+        if level < 0 || at < 0 { return false }
+        x.level = level
+        x.at = at
+    }
+    true
+}
+
 fn refresh(mut s: State) needs { Native, ui.WindowHost } {
     s.displays = read_displays()
     let remaining = Native.get(DISPLAY, 0u32, D_REVERT)
@@ -483,7 +502,12 @@ fn window_session(mut s: State) -> bool needs { ui.WindowHost, Native } {
         let change = if s.live || s.haul != 0u32 { 0 } else { Native.changes(page_index(s.page)) }
         if change != 0 {
             w.prefer(if change < 0 { .Instant } else { .Full })
-            refresh(mut s)
+            if (change == 2 || change == -2) && s.page == Page.Sound &&
+                update_meters(mut s.devices, DEVICE) && update_meters(mut s.apps, APP) && update_meters(mut s.mics, MIC) {
+                read_pictures(s.host, s.apps, mut s.pictures)
+            } else {
+                refresh(mut s)
+            }
             w.invalidate()
         }
         let kind = w.step_host_with(s, mut sh, draw)

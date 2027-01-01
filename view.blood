@@ -263,6 +263,10 @@ fn display_controls(s: State, mut v: ui.View<Msg>, d: Display) {
         select(mut v, "scale", tr(l, "Scale"), "${d.scale}%", third, labels(d.scales, "%"), none, d.scales, d.scale, s.open == D_SCALE, d.id, D_SCALE)
     }
     group(mut v, "light") { mut v =>
+        line(mut v, "bright_mode", .Sun, tr(l, "Brightness mode"), "") { mut v =>
+            segments(mut v, "set", [tr(l, "Hybrid"), tr(l, "Native"), tr(l, "Software")], [BR_HYBRID, BR_NATIVE, BR_SOFTWARE], 84.0, d.bright_mode, DISPLAY, d.id, D_BRIGHT_MODE)
+        }
+        rule(mut v, "r_mode")
         if s.prefs.allow_zero {
             switch_row(mut v, s.live, "level", .Sun, .Moon, d.level > 0, dset(d.id, D_LIT, flag(d.level == 0)), tr(l, "Brightness"), "${d.level}%", d.level, DISPLAY, d.id, D_LEVEL)
         } else {
@@ -273,9 +277,6 @@ fn display_controls(s: State, mut v: ui.View<Msg>, d: Display) {
             let sdr = if s.sdr_id == d.id && s.sdr_preview >= 0 { s.sdr_preview } else { d.sdr }
             slide_row(mut v, s.live, "sdr", .Hdr, tr(l, "SDR brightness"), "${sdr}%", sdr, c_fill(), DISPLAY, d.id, D_SDR)
         }
-        // This display advertises VCP 0x12 even when its HDR preset ignores it.
-        let locked_contrast = d.hdr && (model_name(d) == "VG279QM" || model_name(d) == "ASUS VG279QM")
-        if d.contrast >= 0 && !locked_contrast { rule(mut v, "r1"); slide_row(mut v, s.live, "contrast", .Contrast, tr(l, "Contrast"), "${d.contrast}%", d.contrast, c_fill(), DISPLAY, d.id, D_CONTRAST) }
         if d.vol >= 0 {
             rule(mut v, "r_mvol")
             switch_row(mut v, s.live, "mvol", .Speaker, .Muted, !d.mute, dset(d.id, D_MUTE, flag(!d.mute)), if d.mute { tr(l, "Monitor speaker (muted)") } else { tr(l, "Monitor speaker") }, "${d.vol}%", d.vol, DISPLAY, d.id, D_VOL)
@@ -304,25 +305,46 @@ fn display_controls(s: State, mut v: ui.View<Msg>, d: Display) {
         }
         if d.hdr_ok { rule(mut v, "r2"); line(mut v, "hdr", .Hdr, "HDR", "") { mut v => toggle(mut v, "on", "HDR", d.hdr, dset(d.id, D_HDR, flag(!d.hdr))) } }
     }
-    section(mut v, "s_picture", tr(l, "Picture"))
-    if d.bright >= 0 {
-        if d.ddc_unconfirmed {
+    if d.bright_mode == BR_SOFTWARE {
+        note(mut v, "mode_hint", tr(l, "Software dims the desktop without changing the monitor backlight."))
+    } else if d.bright < 0 {
+        note(mut v, "mode_hint", tr(l, "DDC/CI brightness is unavailable. Using desktop dimming."))
+    } else if d.bright_mode == BR_NATIVE {
+        note(mut v, "mode_hint", tr(l, "Native controls the monitor directly. Some HDR presets lock brightness."))
+    } else if d.hdr {
+        note(mut v, "mode_hint", tr(l, "Brightness dims the desktop in HDR. Some monitors lock their DDC/CI control."))
+    } else {
+        note(mut v, "mode_hint", tr(l, "Brightness uses DDC/CI. At low levels, AshlarDisplay also dims the desktop."))
+    }
+    // This display advertises VCP 0x12 even when its HDR preset ignores it.
+    let locked_contrast = d.hdr && (model_name(d) == "VG279QM" || model_name(d) == "ASUS VG279QM")
+    let has_contrast = d.contrast >= 0 && !locked_contrast
+    if d.bright >= 0 || has_contrast {
+        section(mut v, "s_native", tr(l, "Native monitor controls (DDC/CI)"))
+        group(mut v, "native_controls") { mut v =>
+            if d.bright >= 0 {
+                slide_row(mut v, s.live, "backlight", .Sun, tr(l, "Brightness"), "${d.bright}%", d.bright, c_fill(), DISPLAY, d.id, D_BRIGHT)
+            }
+            if has_contrast {
+                if d.bright >= 0 { rule(mut v, "r_contrast") }
+                slide_row(mut v, s.live, "contrast", .Contrast, tr(l, "Contrast"), "${d.contrast}%", d.contrast, c_fill(), DISPLAY, d.id, D_CONTRAST)
+            }
+        }
+        if d.ddc_unconfirmed && d.bright >= 0 {
             say(mut v, "ddc_status", tr(l, "The monitor did not confirm this brightness. Check its DDC/CI and picture settings."), 12.5, F_TEXT, c_warn())
-        } else if d.hdr {
-            note(mut v, "ddc_status", tr(l, "Brightness dims the desktop in HDR. Some monitors lock their DDC/CI control."))
-        } else {
-            note(mut v, "ddc_status", tr(l, "Brightness uses DDC/CI. At low levels, AshlarDisplay also dims the desktop."))
+        }
+        if d.contrast_unconfirmed && has_contrast {
+            say(mut v, "contrast_status", tr(l, "The monitor did not confirm this contrast. Check its picture settings."), 12.5, F_TEXT, c_warn())
         }
     }
+    section(mut v, "s_picture", tr(l, "Picture"))
     group(mut v, "picture") { mut v =>
-        slide_row(mut v, s.live, "curve", .Sun, tr(l, "Brightness curve"), "${30 + (d.curve * 40 + 50) / 100}%", d.curve, c_accent(), DISPLAY, d.id, D_CURVE)
-        line(mut v, "midpoint", .Contrast, tr(l, "Output at 50% brightness"), tr(l, "Adjust the midpoint. The endpoints stay fixed.")) { mut v =>
-            push(mut v, "linear", tr(l, "Reset"), .Plain, .Hug, dset(d.id, D_CURVE, 50))
-        }
-        rule(mut v, "r_curve")
-        if d.hdr && d.bright >= 0 {
-            slide_row(mut v, s.live, "backlight", .Sun, tr(l, "Monitor (DDC/CI)"), "${d.bright}%", d.bright, c_fill(), DISPLAY, d.id, D_BRIGHT)
-            rule(mut v, "r_backlight")
+        if d.bright_mode == BR_HYBRID {
+            slide_row(mut v, s.live, "curve", .Sun, tr(l, "Brightness curve"), "${30 + (d.curve * 40 + 50) / 100}%", d.curve, c_accent(), DISPLAY, d.id, D_CURVE)
+            line(mut v, "midpoint", .Contrast, tr(l, "Output at 50% brightness"), tr(l, "Adjust the midpoint. The endpoints stay fixed.")) { mut v =>
+                push(mut v, "linear", tr(l, "Reset"), .Plain, .Hug, dset(d.id, D_CURVE, 50))
+            }
+            rule(mut v, "r_curve")
         }
         line(mut v, "rot", .Rotate, tr(l, "Rotation"), "") { mut v => segments(mut v, "set", ["0°", "90°", "180°", "270°"], [0i32, 1i32, 2i32, 3i32], 54.0, d.rot, DISPLAY, d.id, D_ROT) }
         rule(mut v, "r0")
@@ -757,6 +779,12 @@ fn settings_page(s: State, mut v: ui.View<Msg>) {
             picker(mut v, "set", tr(l, "Language"), choices[s.prefs.lang_pick.to_u64()], 200.0, choices, [], [0i32, 1i32, 2i32, 3i32], s.prefs.lang_pick, s.open == P_LANG && s.open_id == 0u32, PREF, 0u32, P_LANG)
         }
         rule(mut v, "r3")
+        let priority = s.prefs.tray_bright
+        let levels: Vec<str> = [tr(l, "Follow display mode"), tr(l, "Hybrid"), tr(l, "Native"), tr(l, "Software")]
+        line(mut v, "tray_brightness", .Sun, tr(l, "Tray brightness priority"), tr(l, "Applies to the panel, wheel and hotkeys.")) { mut v =>
+            picker(mut v, "priority", tr(l, "Tray brightness priority"), levels[priority.to_u64()], 234.0, levels, [], [0i32, 1i32, 2i32, 3i32], priority, s.open == P_TRAY_BRIGHT && s.open_id == 0u32, PREF, 0u32, P_TRAY_BRIGHT)
+        }
+        rule(mut v, "r_priority")
         let mode = s.prefs.tray_mode
         let modes: Vec<str> = [tr(l, "Primary screen"), tr(l, "Specific screen"), tr(l, "All displays"), tr(l, "One icon per display")]
         line(mut v, "tray_mode", .Tray, tr(l, "Tray icon control"), "") { mut v =>

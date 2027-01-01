@@ -401,7 +401,7 @@ static void pass(IMMDeviceEnumerator *en, int stopping) {
     for (int i = 0; i < MAX_RUN; i++) if (R[i].used) {
         int keep = 0; wchar_t key[300]; for (int j = 0; j < wn; j++) keep |= want[j].pid == R[i].pid;
         if (keep && !audio_route(R[i].pid, key)) wcscpy_s(key, 300, def);
-        if (R[i].dead) { EnterCriticalSection(&cs); Fx *f = fx_of(R[i].app); if (f && GetTickCount64() - R[i].born < 5000) f->bad++; LeaveCriticalSection(&cs); halt(&R[i]); continue; }
+        if (R[i].dead) { EnterCriticalSection(&cs); Fx *f = fx_of(R[i].app); if (f && GetTickCount64() - R[i].born < 5000) f->bad++; LeaveCriticalSection(&cs); ui_dirty(); halt(&R[i]); continue; }
         if (!keep || wcscmp(key, R[i].out)) { halt(&R[i]); if (keep) SetEvent(wake); continue; }
         InterlockedExchange(&R[i].verified, seen);
         if (R[i].ready && !R[i].ducked && seen == opened) { R[i].ducked_at = GetTickCount64(); MemoryBarrier(); InterlockedExchange(&R[i].ducked, 1); }
