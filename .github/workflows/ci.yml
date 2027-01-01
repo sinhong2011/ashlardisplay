@@ -82,6 +82,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./.blood/test-panel-motion.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $sources = (Get-ChildItem native/*.c | Where-Object Name -ne 'window.c').FullName
+          clang -std=c23 -DNOMINMAX -DUNICODE -D_UNICODE -DCOBJMACROS -D_CRT_SECURE_NO_WARNINGS tools/test-window-meters.c @sources -o .blood/test-window-meters.exe -luser32 -lgdi32 -lshell32 -lole32 -ldxva2 -lws2_32 -ladvapi32 -lgdiplus -ldwmapi -ld2d1 -lruntimeobject -lshlwapi -lversion -lmmdevapi -lavrt -lwinhttp -lbcrypt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./.blood/test-window-meters.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $sources = (Get-ChildItem native/*.c | Where-Object Name -ne 'tray.c').FullName
           clang -std=c23 -DNOMINMAX -DUNICODE -D_UNICODE -DCOBJMACROS -D_CRT_SECURE_NO_WARNINGS tools/test-dimming.c @sources -o .blood/test-dimming.exe -luser32 -lgdi32 -lshell32 -lole32 -ldxva2 -lws2_32 -ladvapi32 -lgdiplus -ldwmapi -ld2d1 -lruntimeobject -lshlwapi -lversion -lmmdevapi -lavrt -lwinhttp -lbcrypt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

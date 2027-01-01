@@ -30,13 +30,17 @@ static wchar_t stored[128];
 void cfg_text_in(const wchar_t *s, const wchar_t *k, wchar_t *out, DWORD cap) { wcscpy_s(out, cap, stored); }
 void cfg_set_text_in(const wchar_t *s, const wchar_t *k, const wchar_t *v) { wcscpy_s(stored, 128, v ? v : L""); }
 void tray_prefs_changed(void) {}
+static int priority, modes[4];
 int cfg_int(const wchar_t *key, int fallback) {
     if (!wcscmp(key, L"allow_zero")) return allow_zero;
+    if (!wcscmp(key, L"tray_brightness")) return priority;
+    if (!wcsncmp(key, L"brightness_mode_", 16)) return modes[_wtoi(key + 16)];
     if (!wcscmp(key, L"sync")) return sync_levels;
     return fallback;
 }
 void cfg_set_int(const wchar_t *key, int value) {
     if (!wcsncmp(key, L"curve_", 6) || !wcsncmp(key, L"gamma_", 6)) return;
+    if (!wcsncmp(key, L"brightness_mode_", 16)) { modes[_wtoi(key + 16)] = value; return; }
     assert(!wcscmp(key, L"allow_zero"));
     allow_zero = value;
 }
@@ -45,6 +49,7 @@ void dim_moved(uint32_t id, const wchar_t *gdi) {}
 void tray_level_changed(void) {}
 int main_visible(void) { return 0; }
 int panel_visible(void) { return 0; }
+void ui_dirty(void) {}
 volatile LONG g_stop;
 void scene_event(int event) { abort(); }
 uint32_t ash_hash(const wchar_t *s) { abort(); }
@@ -53,13 +58,56 @@ int ash_utf8(const wchar_t *w, uint8_t *out, size_t cap) {
 }
 
 int main(void) {
+    // A transition invalidates stale scales. Extra probes must eventually
+    // return the worker to its original wait, even for a silent display.
+    Disp link = { .bmax = 100, .cmax = 50, .bright = 90, .contrast = 30, .verify_bright = 1 };
+    assert(probe_delay(&link, 1, 100, INFINITE) == INFINITE);
+    color_changed(&link, 100);
+    assert(link.bright == -1 && link.contrast == -1 && !link.bmax && !link.cmax && !link.verify_bright);
+    assert(probe_delay(&link, 1, 100, INFINITE) == 2000);
+    assert(probe_delay(&link, 1, 100, 400) == 400);
+    assert(!probe_delay(&link, 1, 2100, INFINITE));
+    probe_done(&link, 2100);
+    assert(probe_delay(&link, 1, 2100, INFINITE) == 2500);
+    link.cmax = 100; link.contrast = 45;
+    probe_done(&link, 4600);
+    assert(!link.silent && link.contrast == 45 && link.probe_at == 9600);
+    link.bmax = 100;
+    probe_done(&link, 9600);
+    assert(!link.probe_at);
+    color_changed(&link, 10000);
+    link.bmax = link.cmax = 100;
+    probe_done(&link, 12000);
+    assert(!link.probe_at && !link.silent);
+    color_changed(&link, 13000);
+    link.off = 1;
+    assert(probe_delay(&link, 1, 16000, INFINITE) == INFINITE);
+    link.off = 0;
+    probe_done(&link, 15000);
+    probe_done(&link, 17500);
+    probe_done(&link, 22500);
+    assert(link.silent && link.retry_at == 322500 && probe_delay(&link, 1, 22500, INFINITE) == INFINITE);
     assert(display_delay(0,0,0,1,0) == 300000);
     assert(display_delay(0,0,1,1,0) == 5000);
     assert(display_delay(0,0,1,0,59000) == 1000);
     assert(display_delay(1,0,0,0,0) == 250);
     assert(display_delay(0,1,0,0,0) == 400);
+    assert(!controls_due(0, 60000, 0, 0));
+    assert(controls_due(0, 300000, 0, 0));
+    assert(controls_due(1, 300001, 300000, 0));
+    assert(!controls_due(1, 300001, 300000, 300000));
     InitializeCriticalSection(&W.cs);
     W.wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+    display_watch(0, 1);
+    assert(main_watch && WaitForSingleObject(W.wake, 0) == WAIT_OBJECT_0);
+    display_watch(0, 1);
+    assert(WaitForSingleObject(W.wake, 0) == WAIT_TIMEOUT);
+    display_watch(1, 1);
+    display_watch(0, 0);
+    assert(panel_watch && !main_watch);
+    display_watch(1, 0);
+    assert(!main_watch && !panel_watch);
+    WaitForSingleObject(W.wake, 0);
     N = 3;
     S[0] = (Disp){ .id = 1, .hdr = 1, .bright = 65, .sdr = 40 };
     S[1] = (Disp){ .id = 2, .hdr = 1, .bright = -1, .sdr = 80 };
@@ -156,6 +204,60 @@ int main(void) {
     assert(!Q[0].picture && !Q[1].picture);
     display_set_one(3, D_GAMMA, 62);
     assert(Q[1].picture && Q[1].bright == 1);
+    probe = (Disp){ .contrast = 51, .cmax = 30, .verify_contrast = 1 };
+    check_contrast(&probe, 50, 30);
+    assert(!probe.verify_contrast && !probe.contrast_unconfirmed && probe.contrast == 50);
+    check_contrast(&probe, 73, 30);
+    assert(probe.contrast_unconfirmed && probe.contrast == 73);
+    check_contrast(&probe, -1, 0);
+    assert(probe.contrast_unconfirmed && probe.cmax == 30 && !raw_contrast(0, 30));
+
+    sync_levels = QN = 0;
+    WaitForSingleObject(W.wake, 0);
+    display_set(3, D_BRIGHT_MODE, BR_SOFTWARE);
+    display_set(3, D_LEVEL, 42);
+    display_set(3, D_CURVE, 0);
+    assert(modes[3] == BR_SOFTWARE && display_get(3, D_TRAY_LEVEL) == 42 && S[2].bright == 1);
+    display_set(3, D_BRIGHT_MODE, BR_NATIVE);
+    assert(!QN && dim[3] == 100 && display_get(3, D_LEVEL) == 1);
+    display_set(3, D_BRIGHT_MODE, BR_SOFTWARE);
+    display_set(3, D_LEVEL, 42);
+    display_set(2, D_BRIGHT_MODE, BR_NATIVE); // no backlight, but contrast works
+    display_set(2, D_LEVEL, 43);
+    assert(dim[2] == 43 && !QN && WaitForSingleObject(W.wake, 0) == WAIT_TIMEOUT);
+    display_set(2, D_CONTRAST, 59);
+    assert(QN == 1 && Q[0].contrast == 59 && Q[0].bright == -1);
+    QN = 0;
+    priority = 2;
+    assert(display_get(3, D_TRAY_LEVEL) == 1);
+    display_set(3, D_TRAY_LEVEL, 33);
+    assert(QN == 1 && Q[0].bright == 33 && dim[3] == 100);
+    assert(display_get(3, D_BRIGHT_MODE) == BR_SOFTWARE);
+    display_set(1, D_BRIGHT_MODE, BR_NATIVE);
+    display_set(1, D_LEVEL, 12);
+    assert(S[0].bright == 12 && S[0].sdr == 0 && display_get(1, D_LEVEL) == 12);
+    QN = 0;
+    priority = 3;
+    display_set(1, D_TRAY_LEVEL, 37);
+    display_brightness(2, 1);
+    assert(!QN && dim[1] == 39 && display_get(1, D_LEVEL) == 12);
+    display_set_allow_zero(1);
+    display_set(1, D_TRAY_LIT, 0);
+    assert(!dim[1]);
+    display_set(1, D_TRAY_LIT, 1);
+    assert(dim[1] == 39);
+    display_set(1, D_TRAY_LIT, 0);
+    display_set_allow_zero(0);
+    assert(dim[1] > 0 && S[0].bright == 12);
+    priority = 1;
+    display_set(3, D_TRAY_LEVEL, 50);
+    assert(display_get(3, D_BRIGHT) == 1 && display_get(3, D_TRAY_LEVEL) == 50);
+    priority = 0;
+    sync_levels = 1;
+    display_set(1, D_TRAY_LEVEL, 60);
+    assert(S[0].bright == 60 && dim[2] == 20 && dim[3] == 40);
+    PN = 0;
+    assert(display_get(3, D_BRIGHT_MODE) == BR_SOFTWARE);
     CloseHandle(W.wake);
     DeleteCriticalSection(&W.cs);
     puts("Brightness queue tests passed");

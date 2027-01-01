@@ -289,11 +289,13 @@ static DWORD WINAPI run(void *arg) {
             WaitForMultipleObjects(app ? 2 : 1, signals, FALSE, wait_ms);
             continue;
         }
+        ui_dirty();
         int missed = run_one(&s, app);
         AcquireSRWLockExclusive(&lock);
         busy = -1; looked = 0;
         if (i >= 0 && S[i].used && want < 0) S[i].missed = missed;
         ReleaseSRWLockExclusive(&lock);
+        ui_dirty();
     }
     AcquireSRWLockExclusive(&lock);
     cancel_restore();
@@ -318,8 +320,19 @@ void scene_start(void) {
 void scene_stop(void) { if (wake) SetEvent(wake); if (thread) WaitForSingleObject(thread, 1000); }
 
 // ---- for the window and the tray panel. An id is the scene's place, counted from 1.
+static volatile LONG invalid;
+void scene_invalidate(void) { InterlockedExchange(&invalid, 1); }
+int scene_uses_plugins(void) {
+    int found = 0;
+    AcquireSRWLockShared(&lock);
+    for (int i = 0; i < MAX_S && !found; i++) if (S[i].used && !(S[i].skip & part(K_PLUGIN))) {
+        for (int j = 0; j < S[i].n; j++) if (S[i].g[j].kind == K_PLUGIN) { found = 1; break; }
+    }
+    ReleaseSRWLockShared(&lock);
+    return found;
+}
 static void look(void) {                            // lock held: which scenes match what is set now, volumes aside
-    static Reader r; ULONGLONG t = GetTickCount64(); if (looked && t - looked < 300) return;
+    static Reader r; ULONGLONG t = GetTickCount64(); if (!InterlockedExchange(&invalid, 0) && looked && t - looked < 300) return;
     looked = t; r.id = 0;
     for (int i = 0; i < MAX_S; i++) {
         Scene *s = &S[i]; int all = 0, bad = 0;
@@ -364,6 +377,7 @@ void scene_set(uint32_t id, int f, int v) {
         else if (f == SCN_DELETE) { hk_changed = s->hotkey != 0 || s->app[0]; memset(s, 0, sizeof *s); if (want == i) { discard_queued(); want = -1; } save(i); }
     }
     ReleaseSRWLockExclusive(&lock);
+    ui_dirty();
     if (hk_changed) tray_prefs_changed();
     if (wake && (f == SCN_APPLY || f == SCN_SCHED || f == SCN_TIME || f == SCN_DELETE || f == SCN_RESTORE)) SetEvent(wake);
 }
@@ -397,7 +411,7 @@ int32_t ash_scene_app(uint32_t id, const uint8_t *text, size_t n) {
         last_app[0] = 0; save(at);
     }
     ReleaseSRWLockExclusive(&lock);
-    if (ok) { tray_prefs_changed(); if (wake) SetEvent(wake); }
+    if (ok) { ui_dirty(); tray_prefs_changed(); if (wake) SetEvent(wake); }
     return ok;
 }
 static void focus_app(const wchar_t *app, HANDLE process) {
@@ -409,7 +423,7 @@ static void focus_app(const wchar_t *app, HANDLE process) {
             if (want < 0 && busy != i) {
                 if (S[i].restore && !DuplicateHandle(GetCurrentProcess(), process,
                         GetCurrentProcess(), &queued_app, SYNCHRONIZE, FALSE, 0)) {
-                    queued_app = NULL; S[i].missed = 1;
+                    queued_app = NULL; S[i].missed = 1; ui_dirty();
                     break;
                 }
                 want = i; S[i].missed = 0; fire = 1;
@@ -447,5 +461,5 @@ uint32_t scene_keep(uint32_t id, int icon, const uint8_t *text, size_t n) {
     if (fresh) for (i = 0; i < MAX_S && S[i].used; i++) { }
     if (i >= MAX_S || (!fresh && !S[i].used)) i = -1;
     else { if (fresh) { memset(&S[i], 0, sizeof S[i]); S[i].used = 1; S[i].icon = icon; take(&S[i]); } wcscpy_s(S[i].name, 32, w); looked = 0; save(i); }
-    ReleaseSRWLockExclusive(&lock); return (uint32_t)(i + 1);
+    ReleaseSRWLockExclusive(&lock); ui_dirty(); return (uint32_t)(i + 1);
 }

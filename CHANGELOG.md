@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.9.0 - 2027-01-01
+
+### Highlights
+
+- **Choose how each display adjusts brightness.** Hybrid keeps the existing behavior. Native controls the monitor directly through DDC/CI. Software dims the desktop without changing the backlight. If the monitor reports no brightness control, Native falls back to desktop dimming.
+- **Set a separate brightness mode for the tray.** Follow each display or choose a mode in Settings for the tray slider, icon wheel and brightness shortcuts. The icon and on-screen percentage follow that choice.
+- **Adjust monitor brightness and contrast independently.** Native monitor controls show each available setting in SDR and HDR. AshlarDisplay checks the result after you finish dragging and warns if the monitor does not confirm the change.
+
+### Fixes
+
+- **Monitor controls return after switching HDR on or off.** AshlarDisplay gives the display time to settle and retries missing controls automatically.
+- **Lower idle CPU use.** The tray repaints only the active meter areas. The Sound page updates playback levels without reloading the entire mixer.
+
 ## 0.8.2 - 2026-12-30
 
 ### Fixes

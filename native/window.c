@@ -29,6 +29,12 @@ typedef struct {
 } Session;
 typedef struct {
     Session session;
+    // Written by the supervisor before signalling the synchronous UI_CHANGED
+    // reply. No worker writes these rows while the child is consuming them.
+    struct { int kind; uint32_t id; int level, output; } meters[96];
+    int meter_count;
+    volatile LONG revision;
+    int polling;
     int portable, language;
     HWND window;
     int op, kind, field, value, result;
@@ -37,6 +43,17 @@ typedef struct {
     uint8_t bytes[65536];
 } Exchange;
 
+// Workers can publish while a renderer exits. Protect only the mapping lifetime,
+// never hold this lock across IPC or while reading worker state.
+static SRWLOCK channel_lock = SRWLOCK_INIT;
+static Exchange *resident;
+void ui_dirty(void) {
+    scene_invalidate();
+    AcquireSRWLockShared(&channel_lock);
+    if (resident) InterlockedIncrement(&resident->revision);
+    ReleaseSRWLockShared(&channel_lock);
+    panel_dirty();
+}
 static Exchange *client;
 static HANDLE request, answer, owner;
 static int call(int op, int kind, uint32_t id, int field, int value, size_t length) {
@@ -129,12 +146,27 @@ int32_t ash_ui_plugin_text(uint32_t id, int32_t item, const uint8_t *s, size_t n
 // Compare cheap resident snapshots without transferring every field over IPC.
 enum { PAGE_DISPLAYS, PAGE_SOUND, PAGE_SCENES, PAGE_PLUGIN, PAGE_SETTINGS, PAGE_NEWS };
 static uint32_t mix(uint32_t stamp, uint32_t value) { return stamp * 16777619u ^ value; }
+int32_t ash_ui_meter(int32_t kind, uint32_t id, int32_t field) {
+    for (int i = 0; i < client->meter_count; i++) {
+        if (client->meters[i].kind == kind && client->meters[i].id == id)
+            return field == A_LEVEL ? client->meters[i].level : client->meters[i].output;
+    }
+    return -1;
+}
+
 static int changed(int page) {
-    static uint32_t previous;
+    static uint32_t previous, previous_levels;
+    uint32_t levels = 0;
+    int count = 0;
     uint32_t stamp = page + 1;
     audio_watch(page == PAGE_SOUND);
-    stamp = mix(stamp, display_get(0, D_REVERT));
+    display_watch(0, page == PAGE_DISPLAYS);
+    // Plugin items have no change callback. Countdown labels also depend on time.
+    int remaining = display_get(0, D_REVERT);
+    resident->polling = remaining > 0;
+    stamp = mix(stamp, remaining);
     stamp = mix(stamp, tray_mode());
+    stamp = mix(stamp, tray_bright_pref());
     stamp = mix(stamp, cfg_int(L"tray_target", 0));
     stamp = mix(stamp, update_get(P_UPDATE));
     stamp = mix(stamp, update_get(P_UPDATE_PCT));
@@ -142,7 +174,10 @@ static int changed(int page) {
     int plugins = plugin_count();
     for (int i = 0; i < plugins; i++) {
         uint32_t id = plugin_id(i);
-        stamp = mix(mix(stamp, id), plugin_get(id, PL_STATE));
+        int state = plugin_get(id, PL_STATE);
+        stamp = mix(mix(stamp, id), state);
+        if (state == PLUG_ON && (page == PAGE_PLUGIN || (page == PAGE_SCENES && scene_uses_plugins())))
+            resident->polling = 1;
         if (page == PAGE_PLUGIN) {
             AshItem list[MAX_ITEMS] = {0};
             int count = plugin_items(id, list, MAX_ITEMS);
@@ -168,12 +203,27 @@ static int changed(int page) {
         for (int i = 0; i < n; i++) {
             uint32_t id = ash_id(k, i);
             stamp = mix(stamp, id);
-            if (k == K_DISPLAY) stamp = mix(stamp, display_get(id, D_DDC_UNCONFIRMED));
-            int last = k == K_DISPLAY ? D_CURVE : page == PAGE_SOUND ? A_ON : A_OUT;
+            if (k == K_DISPLAY) for (int field = D_DDC_UNCONFIRMED; field <= D_CONTRAST_UNCONFIRMED; field++)
+                stamp = mix(stamp, display_get(id, field));
+            int last = k == K_DISPLAY ? D_CURVE : page == PAGE_SOUND ? A_FORM : A_OUT;
+            if (page == PAGE_SOUND && k != K_DISPLAY) {
+                int level = ash_get(k, id, A_LEVEL), output = ash_get(k, id, A_ON);
+                if (level > 0 || output > 0) resident->polling = 1;
+                levels = mix(mix(levels, level), output);
+                if (count < _countof(resident->meters)) {
+                    resident->meters[count].kind = k;
+                    resident->meters[count].id = id;
+                    resident->meters[count].level = level;
+                    resident->meters[count].output = output;
+                }
+                count++;
+            }
             for (int f = 0; f <= last; f++) stamp = mix(stamp, ash_get(k, id, f));
         }
     }
-    int different = stamp != previous;
+    resident->meter_count = count <= _countof(resident->meters) ? count : 0;
+    int different = stamp != previous ? 1 : levels == previous_levels ? 0 : resident->meter_count ? 2 : 1;
+    previous_levels = levels;
     previous = stamp;
     return different;
 }
@@ -184,9 +234,11 @@ int32_t ash_changes(uint32_t page) {
     static ULONGLONG next, reconcile;
     static uint32_t last_page;
     static BOOL last_motion = TRUE, watching;
+    static LONG seen;
     ULONGLONG now = GetTickCount64();
     if (page == last_page && now < next) return 0;
     next = now + 500;
+    int switched = page != last_page;
     last_page = page;
     if (WaitForSingleObject(owner, 0) != WAIT_TIMEOUT) ExitProcess(2);
     if (!main_visible()) {
@@ -194,15 +246,22 @@ int32_t ash_changes(uint32_t page) {
         watching = FALSE;
         return 0;
     }
-    watching = page == PAGE_SOUND;
-    int changed = call(UI_CHANGED, (int)page, 0, 0, 0, 0);
+    LONG revision = InterlockedCompareExchange(&client->revision, 0, 0);
+    int changed = 0;
+    if (!watching || switched || revision != seen || client->polling || now >= reconcile) {
+        // Snapshot before the request so a concurrent publication is checked next time.
+        seen = revision;
+        watching = TRUE;
+        changed = call(UI_CHANGED, (int)page, 0, 0, 0, 0);
+    }
     BOOL motion = TRUE;
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &motion, 0);
-    changed |= motion != last_motion;
+    if (motion != last_motion || switched || now >= reconcile) changed = 1;
     last_motion = motion;
     // Always read the first snapshot in a new child, even when the resident
     // retained the same fingerprint. Reconcile untracked labels periodically.
-    if (!changed && now < reconcile) return 0;
+    if (!changed) return 0;
+    if (changed == 2) return motion ? 2 : -2;
     reconcile = now + 60000;
     return motion ? 1 : -1;
 }
@@ -212,7 +271,7 @@ static int serve(Exchange *x, DWORD child, int *hidden) {
     uint32_t id = x->id, n = x->length;
     if (n > sizeof x->bytes) return 0;
     switch (x->op) {
-    case UI_CHANGED: if (k < 0) { audio_watch(0); return 0; } return changed(k);
+    case UI_CHANGED: if (k < 0) { display_watch(0, 0); audio_watch(0); return 0; } return changed(k);
     case UI_ATTACH: {
         DWORD pid = 0;
         HWND h = x->window;
@@ -269,6 +328,9 @@ static int window_run(Session *session) {
     swprintf_s(cmd, _countof(cmd), L"\"%s\" --ashlar-window %p %p %p %p", path, pass[0], pass[1], pass[2], pass[3]);
     if (!CreateProcessW(path, cmd, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT,
                         NULL, NULL, &si.StartupInfo, &pi)) goto done;
+    AcquireSRWLockExclusive(&channel_lock);
+    resident = x;
+    ReleaseSRWLockExclusive(&channel_lock);
     CloseHandle(pi.hThread);
     HANDLE wait[] = { pi.hProcess, pass[1] };
     while (WaitForMultipleObjects(2, wait, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
@@ -278,6 +340,10 @@ static int window_run(Session *session) {
     DWORD code = 2;
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess);
+    AcquireSRWLockExclusive(&channel_lock);
+    resident = NULL;
+    ReleaseSRWLockExclusive(&channel_lock);
+    display_watch(0, 0);
     audio_watch(0);
     if (hidden) *session = x->session;
     else tray_unbind(0);

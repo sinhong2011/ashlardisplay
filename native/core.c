@@ -135,6 +135,7 @@ int32_t ash_get(int32_t kind, uint32_t id, int32_t f) {
     case K_PREF:
         if (f == P_TRAY) return cfg_int(L"close_hides", 1);
         if (f == P_ALLOW_ZERO) return display_allow_zero();
+        if (f == P_TRAY_BRIGHT) return tray_bright_pref();
         if (f == P_TRAY_MODE) return tray_mode();
         if (f == P_TRAY_TARGET) return cfg_int(L"tray_target", 0);
         if (f == P_OSD) return cfg_int(L"osd", 1);
@@ -187,6 +188,7 @@ void ash_set(int32_t kind, uint32_t id, int32_t f, int32_t v) {
         else if (f == P_PANEL_ORDER) cfg_set_int(L"panel_order", v);
         else if (f == P_PANEL_HIDDEN) cfg_set_int(L"panel_hidden", v & 31);
         else if (f == P_PANEL_FOLDED) cfg_set_int(L"panel_folded", v & 31);
+        else if (f == P_TRAY_BRIGHT && v >= 0 && v <= 3) { cfg_set_int(L"tray_brightness", v); tray_prefs_changed(); }
         else if (f == P_TRAY_MODE) tray_select(v, 0);
         else if (f == P_TRAY_TARGET && v > 0) tray_select(1, (uint32_t)v);
         else if (f == P_NUMBER || f == P_WHEEL) { cfg_set_int(f == P_NUMBER ? L"tray_number" : L"tray_wheel", v != 0); tray_prefs_changed(); }
@@ -204,6 +206,7 @@ void ash_set(int32_t kind, uint32_t id, int32_t f, int32_t v) {
         else if (f == P_UPDATE_AUTO || f == P_UPDATE || f == P_UPDATE_PCT || f == P_NOTES) update_set(f, v);
         break;
     }
+    ui_dirty();
 }
 // Writes UTF-8 without a terminator and returns its length.
 int32_t ash_text(int32_t kind, uint32_t id, int32_t f, uint8_t *out, size_t cap) {
