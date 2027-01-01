@@ -26,7 +26,7 @@ typedef struct { uint32_t id; wchar_t key[300]; wchar_t name[128]; int vol, mute
 typedef struct { int kind; uint32_t id; int vol, mute, def, out; } Want;
 
 static Worker W;
-static HANDLE worker, volume_event;
+static HANDLE worker, volume_event, write_event;
 static const GUID own_change = {0x8295d7ee,0xd68e,0x4989,{0x90,0xfa,0x04,0x43,0xc8,0x7c,0x15,0xd9}};
 static Item Dv[MAX_DEV], Ap[MAX_APP], Mi[MAX_DEV]; static int DN, AN, MN;
 static Item *list(int kind, int *n) { *n = kind == K_DEVICE ? DN : kind == K_MIC ? MN : AN; return kind == K_DEVICE ? Dv : kind == K_MIC ? Mi : Ap; }
@@ -193,7 +193,24 @@ static IAudioSessionManager2 *managers[MAX_DEV];
 static IAudioSessionControl *sessions[96];
 static IAudioEndpointVolume *volumes[MAX_DEV * 2];
 static int manager_n, session_n, volume_n, streams, retry_scan;
+// Worker-owned references, invalidated with the subscriptions on every scan.
+// Multiple sessions can share one app row. A write must reach all of them.
+typedef struct { int kind; uint32_t id; IAudioEndpointVolume *endpoint; ISimpleAudioVolume *app; } Target;
+static Target targets[2 * MAX_DEV + 96];
+static int target_n, incomplete;
+static void cache_target(Target target) {
+    if (target_n == _countof(targets)) { incomplete = 1; return; }
+    if (target.app) ISimpleAudioVolume_AddRef(target.app);
+    else IAudioEndpointVolume_AddRef(target.endpoint);
+    targets[target_n++] = target;
+}
 static void drop_watches(void) {
+    while (target_n) {
+        Target *t = &targets[--target_n];
+        if (t->app) ISimpleAudioVolume_Release(t->app);
+        else IAudioEndpointVolume_Release(t->endpoint);
+    }
+    incomplete = 0;
     while (session_n) {
         IAudioSessionControl *c = sessions[--session_n];
         IAudioSessionControl_UnregisterAudioSessionNotification(c, &session_sink);
@@ -246,6 +263,7 @@ static int scan_apps(IMMDevice *dev, const Item *on, const Item *dv, int dn, Ite
             else { IAudioSessionControl2_GetProcessId(c2, &pid); app_name(pid, file, it.name, 128); }
             if (it.name[0] && pid != GetCurrentProcessId()) { // this app plays only what fx.c processed
                 it.id = ash_hash(file);          // one row per program, however many streams it has
+                if (collect_peaks) cache_target((Target){ K_APP, it.id, NULL, sv });
                 pic_want(it.id, pid);
                 IAudioMeterInformation *m = NULL;
                 if (collect_peaks && st == AudioSessionStateActive && SUCCEEDED(IAudioSessionControl_QueryInterface(c, &IID_IAudioMeterInformation, (void **)&m))) meter_add(m, K_APP, it.id, tag_of(on->id));
@@ -308,6 +326,7 @@ static int scan_devices(IMMDeviceEnumerator *en, EDataFlow flow, Item *dv, const
                     volumes[volume_n++] = ev;
                 } else retry_scan = 1;
             }
+            cache_target((Target){ kind, it.id, ev, NULL });
             const Want *w = want_for(q, qn, kind, it.id);
             if (w && w->vol >= 0) IAudioEndpointVolume_SetMasterVolumeLevelScalar(ev, (float)w->vol / 100.0f, &own_change);
             if (w && w->mute >= 0) IAudioEndpointVolume_SetMute(ev, w->mute, &own_change);
@@ -397,11 +416,58 @@ static int refresh_master(IAudioEndpointVolume *endpoint) {
     if (!endpoint || FAILED(IAudioEndpointVolume_GetMasterVolumeLevelScalar(endpoint, &vol)) ||
         FAILED(IAudioEndpointVolume_GetMute(endpoint, &mute))) return 0;
     EnterCriticalSection(&W.cs);
-    if (!QN && !devices_dirty) for (int i = 0; i < DN; i++) if (Dv[i].def) {
+    if (!devices_dirty) for (int i = 0; i < DN; i++) if (Dv[i].def && !want_for(Q, QN, K_DEVICE, Dv[i].id)) {
         Dv[i].vol = to_pct(vol);
         Dv[i].mute = mute != 0;
     }
     LeaveCriticalSection(&W.cs);
+    ui_dirty();
+    return 1;
+}
+
+// Leave the request queued until COM confirms it. A failed write can then
+// fall back to the ordinary scan, and newer slider positions always win.
+static int write_volume(void) {
+    Want w;
+    EnterCriticalSection(&W.cs);
+    int n = QN;
+    if (n == 1) w = Q[0];
+    LeaveCriticalSection(&W.cs);
+    if (!n) return 1;
+    if (n != 1 || incomplete || devices_dirty || w.def >= 0 || w.out >= 0) return 0;
+    int found = 0;
+    float level = 0;
+    BOOL mute = FALSE;
+    for (int i = 0; i < target_n; i++) {
+        Target t = targets[i];
+        if (t.kind != w.kind || t.id != w.id) continue;
+        float v = w.vol / 100.0f;
+        if (t.app) {
+            if (w.vol >= 0 && FAILED(ISimpleAudioVolume_SetMasterVolume(t.app, v, &own_change))) return 0;
+            if (w.mute >= 0 && FAILED(ISimpleAudioVolume_SetMute(t.app, w.mute, &own_change))) return 0;
+            if (!found && (FAILED(ISimpleAudioVolume_GetMasterVolume(t.app, &level)) ||
+                           FAILED(ISimpleAudioVolume_GetMute(t.app, &mute)))) return 0;
+        } else {
+            if (w.vol >= 0 && FAILED(IAudioEndpointVolume_SetMasterVolumeLevelScalar(t.endpoint, v, &own_change))) return 0;
+            if (w.mute >= 0 && FAILED(IAudioEndpointVolume_SetMute(t.endpoint, w.mute, &own_change))) return 0;
+            if (FAILED(IAudioEndpointVolume_GetMasterVolumeLevelScalar(t.endpoint, &level)) ||
+                FAILED(IAudioEndpointVolume_GetMute(t.endpoint, &mute))) return 0;
+        }
+        found = 1;
+    }
+    if (!found) return 0;
+    EnterCriticalSection(&W.cs);
+    if (QN == 1 && Q[0].vol == w.vol && Q[0].mute == w.mute && Q[0].def < 0 && Q[0].out < 0) {
+        int count;
+        Item *a = list(w.kind, &count);
+        for (int i = 0; i < count; i++) if (a[i].id == w.id) {
+            a[i].vol = to_pct(level);
+            a[i].mute = !!mute;
+        }
+        QN = 0;
+    }
+    LeaveCriticalSection(&W.cs);
+    ui_dirty();
     return 1;
 }
 
@@ -414,13 +480,15 @@ void audio_panel_watch(int enabled) {
 }
 // A session may be running but emitting silence. Keep its meter, not a
 // repeated device scan. An inactive session wakes us through its callback.
-static DWORD meter_delay(int watching, int active, int recent) {
+static DWORD meter_delay(int watching, int active, ULONGLONG quiet_ms) {
     if (!watching || !active) return INFINITE;
-    return recent ? 100 : 500;
+    if (quiet_ms < PAUSE_MS) return 100;
+    if (quiet_ms < 5000) return 500;
+    return quiet_ms < 30000 ? 1000 : 2000;
 }
 static DWORD scan_delay(int watching, int notifications, int retry) {
     if (!notifications || (watching && retry)) return 4000;
-    return watching ? 60000 : INFINITE;
+    return watching ? 180000 : INFINITE;
 }
 static DWORD WINAPI run(void *arg) {
     (void)arg;
@@ -468,24 +536,31 @@ static DWORD WINAPI run(void *arg) {
         }
         int more = QN;
         LeaveCriticalSection(&W.cs);
+        ui_dirty();
         if (more) continue;
-        HANDLE events[] = { W.wake, volume_event };
+        HANDLE events[] = { W.wake, volume_event, write_event };
         ULONGLONG last_sound = 0, start = GetTickCount64();
         // Recover from missing notifications. Check infrequent changes such
         // as app routing only while the corresponding controls are visible.
         DWORD interval = scan_delay(collect_peaks, listening && subscribed, retry_scan);
         while (!g_stop) {
-            if (collect_peaks && streams && MtN && meters_read()) last_sound = GetTickCount64();
+            if (collect_peaks && streams && MtN && meters_read()) {
+                if (!last_sound || GetTickCount64() - last_sound >= PAUSE_MS) ui_dirty();
+                last_sound = GetTickCount64();
+            }
             ULONGLONG now = GetTickCount64();
-            DWORD delay = meter_delay(collect_peaks, streams && MtN, last_sound && now - last_sound < PAUSE_MS);
+            ULONGLONG quiet = last_sound ? now - last_sound : now - start + PAUSE_MS;
+            DWORD delay = meter_delay(collect_peaks, streams && MtN, quiet);
             if (interval != INFINITE) {
                 if (now - start >= interval) break;
                 DWORD left = interval - (DWORD)(now - start);
                 if (delay > left) delay = left;
             }
-            DWORD event = WaitForMultipleObjects(volume_event ? 2 : 1, events, FALSE, delay);
+            DWORD event = WaitForMultipleObjects(write_event ? 3 : volume_event ? 2 : 1, events, FALSE, delay);
             if (event == WAIT_OBJECT_0 + 1) {
                 if (!refresh_master(endpoint)) { subscribed = 0; break; }
+            } else if (event == WAIT_OBJECT_0 + 2) {
+                if (!write_volume()) break;
             } else if (event != WAIT_TIMEOUT) break;
         }
     }
@@ -502,6 +577,7 @@ void audio_start(void) {
     InitializeCriticalSection(&W.cs);
     W.wake = CreateEventW(NULL, FALSE, FALSE, NULL);
     volume_event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (volume_event) write_event = CreateEventW(NULL, FALSE, FALSE, NULL);
     worker = CreateThread(NULL, 0, run, NULL, 0, NULL);
 }
 void audio_stop(void) { audio_look(); if (worker) WaitForSingleObject(worker, 1500); }
@@ -531,7 +607,7 @@ void audio_set(int kind, uint32_t id, int f, int v) {
         else if (f == A_DEFAULT) q->def = 1;
         else if (f == A_OUT && kind == K_APP) i->out = q->out = v < 0 ? 0 : v;
     }
-    LeaveCriticalSection(&W.cs); SetEvent(W.wake);
+    LeaveCriticalSection(&W.cs); SetEvent(write_event ? write_event : W.wake);
 }
 void audio_toggle_mute(void) {
     uint32_t id = 0; int m = 0;

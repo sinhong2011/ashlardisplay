@@ -99,26 +99,52 @@ test "SDR slider requires both active HDR and a readable white level" {
     assert off.rect_of(light.child("sdr")) == .None
 }
 
-test "the main brightness slider controls SDR hardware and HDR exposes a separate backlight" {
+test "native controls follow independent monitor capabilities in SDR and HDR" {
     let s = sample()
     s.pick = 7u32
     let w = ui.Scene.open<Msg>(1024, 980.0, 1200.0)
     let sh = ui.FakeShell {}
     let card = ui.key("window").child("root").child("p_displays").child("body").child("d7")
-    let backlight = card.child("picture").child("backlight")
+    let controls = card.child("native_controls")
+    let backlight = controls.child("backlight")
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     assert w.rect_of(card.child("ddc_status")) == .None
+    assert w.rect_of(controls.child("contrast")) != .None
+    assert w.rect_of(backlight) == .None
     s.displays[0].bright = 50
+    s.displays[0].contrast = -1
     w.invalidate()
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-    assert w.rect_of(card.child("ddc_status")) != .None
-    assert w.rect_of(backlight) == .None
+    assert w.rect_of(card.child("ddc_status")) == .None
+    assert w.rect_of(backlight) != .None
+    assert w.rect_of(controls.child("contrast")) == .None
+    s.displays[0].contrast = 42
+    s.displays[0].contrast_unconfirmed = true
     s.displays[0].hdr = true
     s.displays[0].ddc_unconfirmed = true
     w.invalidate()
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     assert w.rect_of(card.child("ddc_status")) != .None
     assert w.rect_of(backlight) != .None
+    assert w.rect_of(card.child("contrast_status")) != .None
+    assert w.rect_of(controls.child("contrast")) != .None
+}
+
+test "tray priority leaves display brightness modes independent" {
+    let s = sample()
+    s.displays[0].bright = 24
+    apply(mut s, DISPLAY, 7u32, D_BRIGHT_MODE, BR_NATIVE)
+    assert s.displays[0].level == 24
+    apply(mut s, PREF, 0u32, P_TRAY_BRIGHT, 3)
+    assert s.prefs.tray_bright == 3 && s.displays[0].bright_mode == BR_NATIVE
+    assert s.displays[1].bright_mode == BR_HYBRID
+    apply(mut s, DISPLAY, 7u32, D_LEVEL, 45)
+    assert s.displays[0].bright == 45
+    apply(mut s, DISPLAY, 7u32, D_BRIGHT, 64)
+    assert s.displays[0].level == 64
+    apply(mut s, DISPLAY, 7u32, D_BRIGHT_MODE, BR_SOFTWARE)
+    apply(mut s, DISPLAY, 7u32, D_LEVEL, 90)
+    assert s.displays[0].bright == 64
 }
 
 test "choosing an output device clears the previous one" {

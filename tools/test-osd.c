@@ -28,7 +28,7 @@ uint32_t display_id(int i) { return i + 1; }
 uint32_t display_primary(void) { return 3; }
 int display_get(uint32_t id, int f) {
     if (f == D_ON) return id != 2;
-    if (f == D_LEVEL) return id * 25;
+    if (f == D_TRAY_LEVEL) return id * 25;
     return 0;
 }
 int display_text(uint32_t id, uint8_t *out, size_t cap) {

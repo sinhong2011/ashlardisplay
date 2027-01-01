@@ -21,7 +21,9 @@
 typedef struct {
     uint32_t id; wchar_t gdi[32]; wchar_t name[80];
     int w, h, hz, primary, bright, contrast, sdr, bmax, cmax, hdr_ok, hdr;
-    int hz_n, hz_at[MAX_HZ], silent, verify_bright, ddc_unconfirmed;
+    int hz_n, hz_at[MAX_HZ], silent, verify_bright, ddc_unconfirmed, verify_contrast, contrast_unconfirmed;
+    ULONGLONG retry_at, probe_at;
+    int probes;
     int res_n, res[MAX_RES], rot, off, x, y;        // sizes are packed as width << 16 | height
     int scale, scale_n, scale_at[MAX_SCALE];
     int input, input_n, input_at[MAX_IN];           // DDC/CI VCP 0x60 input source
@@ -42,6 +44,17 @@ static Disp *find(Disp *d, int n, uint32_t id) { for (int i = 0; i < n; i++) if 
 static int pct(DWORD v, DWORD max) { if (!max) return -1; if (v > max) v = max; return (int)((v * 100 + max / 2) / max); }
 
 typedef struct { Disp *d; int n; } Scan;
+static void open_physical(Disp *d, HMONITOR m) {
+    // The first physical monitor behind this desktop region; cloned outputs share its controls.
+    DWORD pn = 0;
+    if (GetNumberOfPhysicalMonitorsFromHMONITOR(m, &pn) && pn > 0 && pn <= 8) {
+        PHYSICAL_MONITOR pm[8];
+        if (GetPhysicalMonitorsFromHMONITOR(m, pn, pm)) {
+            d->phys = pm[0].hPhysicalMonitor; d->has_phys = 1;
+            for (DWORD i = 1; i < pn; i++) DestroyPhysicalMonitor(pm[i].hPhysicalMonitor);
+        }
+    }
+}
 static BOOL CALLBACK on_monitor(HMONITOR m, HDC dc, LPRECT r, LPARAM lp) {
     (void)dc; (void)r;
     Scan *s = (Scan *)lp;
@@ -77,15 +90,7 @@ static BOOL CALLBACK on_monitor(HMONITOR m, HDC dc, LPRECT r, LPARAM lp) {
             d->hz_at[k] = f; d->hz_n++;
         }
     }
-    // The first physical monitor behind this desktop region; cloned outputs share its controls.
-    DWORD pn = 0;
-    if (GetNumberOfPhysicalMonitorsFromHMONITOR(m, &pn) && pn > 0 && pn <= 8) {
-        PHYSICAL_MONITOR pm[8];
-        if (GetPhysicalMonitorsFromHMONITOR(m, pn, pm)) {
-            d->phys = pm[0].hPhysicalMonitor; d->has_phys = 1;
-            for (DWORD i = 1; i < pn; i++) DestroyPhysicalMonitor(pm[i].hPhysicalMonitor);
-        }
-    }
+    open_physical(d, m);
     s->n++;
     return TRUE;
 }
@@ -280,11 +285,13 @@ static void add_input_code(Disp *d, int code) {
 }
 static void input_read(Disp *d) {
     DWORD cur = 0, max = 0;
-    d->input = -1; d->input_n = 0;
+    d->input = -1;
     if (!d->has_phys || !vcp(d, 0x60, &cur, &max)) return;
     int now = (int)(cur & 0xFF);
     if (now <= 0) return;
     d->input = now;
+    // Supported input codes stay valid for the lifetime of the physical handle.
+    if (d->input_n) { add_input_code(d, now); return; }
     DWORD len = 0;
     if (GetCapabilitiesStringLength(d->phys, &len) && len > 0 && len < 4096) {
         char *buf = malloc(len + 1);
@@ -381,7 +388,7 @@ static int set_mode(const wchar_t *gdi, int res, int hz, int rot) {
 }
 
 // Picture adjustments and per-display synced brightness ratio (0..100, 50 = 100%, 0 = 50%, 100 = 150%).
-typedef struct { uint32_t id; int warm, gamma, soft, ratio, curve, live; WORD was[3][256]; } Pic;
+typedef struct { uint32_t id; int warm, gamma, soft, ratio, curve, mode, live; WORD was[3][256]; } Pic;
 static Pic P[MAX_D]; static int PN;                 // under W.cs
 static Pic *pic_of(uint32_t id) {
     for (int i = 0; i < PN; i++) if (P[i].id == id) return &P[i];
@@ -394,6 +401,8 @@ static Pic *pic_of(uint32_t id) {
     if (p->ratio < 0) p->ratio = 0; else if (p->ratio > 100) p->ratio = 100;
     swprintf_s(k, 32, L"curve_%u", id); p->curve = cfg_int(k, 50);
     if (p->curve < 0 || p->curve > 100) p->curve = 50;
+    swprintf_s(k, 32, L"brightness_mode_%u", id); p->mode = cfg_int(k, BR_HYBRID);
+    if (p->mode < BR_HYBRID || p->mode > BR_SOFTWARE) p->mode = BR_HYBRID;
     return p;
 }
 static int ratio_pct(uint32_t id) { const Pic *p = pic_of(id); return p ? 50 + p->ratio : 100; }
@@ -425,7 +434,7 @@ static int pic_apply(const Disp *d, int restore) {
 // Some monitors report a working backlight in HDR but ignore writes. Keep desktop dimming,
 // Windows SDR white and the optional monitor control independent in that mode.
 #define SPLIT 30
-typedef struct { uint32_t id; int level, base, dim, was; } Level;
+typedef struct { uint32_t id; int level, base, dim, was[3]; } Level;
 static Level L[MAX_D]; static int LN;               // under W.cs
 static Level *level_of(uint32_t id) { for (int i = 0; i < LN; i++) if (L[i].id == id) return &L[i]; return NULL; }
 int display_allow_zero(void) { return cfg_int(L"allow_zero", 0) == 1; }
@@ -458,12 +467,35 @@ static void check_backlight(Disp *d, int value, int max) {
     d->ddc_unconfirmed = value < 0 || value != expected;
     if (value >= 0) { d->bright = value; d->bmax = max; }
 }
-static int level_read(const Disp *d) {
+static DWORD raw_contrast(int value, int max) {
+    return (DWORD)((value * (uint64_t)max + 50) / 100);
+}
+static void check_contrast(Disp *d, int value, int max) {
+    int expected = pct(raw_contrast(d->contrast, d->cmax), d->cmax);
+    d->verify_contrast = 0;
+    d->contrast_unconfirmed = value < 0 || value != expected;
+    if (value >= 0) { d->contrast = value; d->cmax = max; }
+}
+static int brightness_mode(uint32_t id) {
+    const Pic *p = pic_of(id);
+    return p ? p->mode : BR_HYBRID;
+}
+static int control_mode(const Disp *d, int field) {
+    int pref = field == D_TRAY_LEVEL ? tray_bright_pref() : 0;
+    int mode = pref ? pref - 1 : brightness_mode(d->id);
+    return mode == BR_NATIVE && d->bright < 0 ? BR_SOFTWARE : mode;
+}
+static int read_level(const Disp *d, int field) {
+    int mode = control_mode(d, field);
+    if (mode == BR_NATIVE) return d->bright;
     const Level *l = level_of(d->id); int b = base_of(d);
+    if (mode == BR_SOFTWARE) return l ? l->dim : 100;
     if (l && l->base == b) return l->level;
     int out = b < 0 ? (l ? l->dim : 100) : l && l->dim < 100 ? (l->dim * SPLIT + 99) / 100 : SPLIT + b * (100 - SPLIT) / 100;
     return uncalibrated(out, curve_of(d->id));
 }
+
+static int level_read(const Disp *d) { return read_level(d, D_LEVEL); }
 
 static void publish(const Disp *d, int n) {
     EnterCriticalSection(&W.cs);
@@ -480,6 +512,7 @@ static void publish(const Disp *d, int n) {
     }
     LeaveCriticalSection(&W.cs);
     tray_level_changed();
+    ui_dirty();
 }
 
 // Remembers the layout from before the first unconfirmed change.
@@ -490,7 +523,14 @@ static void changed_layout(const Layout *before) {
     LeaveCriticalSection(&W.cs); SetEvent(W.wake);
 }
 static HANDLE thread;
-static volatile LONG inspect;
+static volatile LONG inspect, main_watch, panel_watch;
+void display_watch(int panel, int enabled) {
+    enabled = !!enabled;
+    if (InterlockedExchange(panel ? &panel_watch : &main_watch, enabled) != enabled && W.wake) {
+        if (enabled) InterlockedExchange(&inspect, 1);
+        SetEvent(W.wake);
+    }
+}
 void display_look(void) { InterlockedExchange(&inspect, 1); if (W.wake) SetEvent(W.wake); }
 
 // Physical monitor buttons don't send Windows notifications. Keep a slow
@@ -502,19 +542,87 @@ static DWORD display_delay(int waiting, int verify, int visible, int hdr, ULONGL
     DWORD left = age >= interval ? 0 : interval - (DWORD)age;
     return visible && hdr && left > 5000 ? 5000 : left;
 }
+// After a background brightness-only read the other controls can still be stale.
+static int controls_due(int visible, ULONGLONG now, ULONGLONG last, ULONGLONG full) {
+    return visible ? now - full >= 60000 : now - last >= 300000;
+}
+// A new HDR preset can change both the supported VCP codes and their scales.
+// Never use the previous preset's values for writes while the link settles.
+static void color_changed(Disp *d, ULONGLONG now) {
+    d->bright = d->contrast = -1;
+    d->bmax = d->cmax = d->silent = 0;
+    d->ddc_unconfirmed = d->contrast_unconfirmed = 0;
+    d->verify_bright = d->verify_contrast = 0;
+    d->probes = 0;
+    d->probe_at = now + 2000;
+}
+static void probe_done(Disp *d, ULONGLONG now) {
+    d->silent = !d->bmax && !d->cmax;
+    d->probe_at = 0;
+    if (++d->probes < 3 && (!d->bmax || !d->cmax))
+        d->probe_at = now + (d->probes == 1 ? 2500 : 5000);
+    else if (d->silent) d->retry_at = now + 300000;
+}
+static DWORD probe_delay(const Disp *d, int n, ULONGLONG now, DWORD delay) {
+    for (int i = 0; i < n; i++) if (d[i].probe_at && !d[i].off) {
+        if (d[i].probe_at <= now) return 0;
+        if (d[i].probe_at - now < delay) delay = (DWORD)(d[i].probe_at - now);
+    }
+    return delay;
+}
+static int probe_missing(Disp *d) {
+    // A mode change may temporarily leave Windows without a physical handle.
+    if (!d->has_phys) {
+        HMONITOR m = MonitorFromPoint((POINT){d->x, d->y}, MONITOR_DEFAULTTONULL);
+        MONITORINFOEXW mi = { .cbSize = sizeof mi };
+        if (m && GetMonitorInfoW(m, (MONITORINFO *)&mi) && !wcscmp(mi.szDevice, d->gdi))
+            open_physical(d, m);
+    }
+    int had = d->bmax || d->cmax, changed = 0;
+    if (d->has_phys) {
+        if (!d->bmax) {
+            d->bright = vcp_read(d, 0x10, &d->bmax);
+            changed |= d->bmax > 0;
+        }
+        if (!d->cmax) {
+            d->contrast = vcp_read(d, 0x12, &d->cmax);
+            changed |= d->cmax > 0;
+        }
+        if (!had && changed) {
+            d->input_n = 0;
+            input_read(d);
+            speaker_read(d);
+        }
+    }
+    probe_done(d, GetTickCount64());
+    return changed;
+}
 static DWORD WINAPI run(void *arg) {
     (void)arg;
     SetThreadDescription(GetCurrentThread(), L"Ashlar.Display");
-    static Disp d[MAX_D], was[MAX_D]; int n = 0, boot = 1; ULONGLONG last = 0;
+    static Disp d[MAX_D], was[MAX_D]; int n = 0, boot = 1; ULONGLONG last = 0, full = 0;
     while (!g_stop) {
         ULONGLONG now = GetTickCount64();
         int look = InterlockedExchange(&inspect, 0);
-        int visible = look || main_visible() || panel_visible();
+        int visible = main_watch || panel_watch;
         EnterCriticalSection(&W.cs);
-        int changed = rescan, need = rescan || now - last >= (visible ? 60000 : 300000);
+        int need = rescan;
+        int due = controls_due(visible, now, last, full);
         int confirming = revert.on;
         rescan = 0;
         LeaveCriticalSection(&W.cs);
+        if (!need && !confirming && (look || (visible && due))) {
+            for (int i = 0; i < n; i++) if (!d[i].off) {
+                Disp color = d[i];
+                read_color(&color);
+                scale_read(&color);
+                if (color.scale != d[i].scale || color.hdr != d[i].hdr || color.hdr_ok != d[i].hdr_ok) { need = 1; break; }
+                if (color.sdr >= 0 && color.sdr != d[i].sdr) {
+                    d[i].sdr = color.sdr;
+                    publish(d, n);
+                }
+            }
+        }
         if (need) {
             for (int i = 0; i < n; i++) if (d[i].has_phys) DestroyPhysicalMonitor(d[i].phys);
             int wn = n; memcpy(was, d, sizeof was);
@@ -527,8 +635,16 @@ static DWORD WINAPI run(void *arg) {
                 if (!d[i].id) d[i].id = ash_hash(d[i].gdi);
                 Disp *o = find(was, wn, d[i].id);   // hold the last values until the monitor answers
                 if (o) {
-                    if (o->hdr == d[i].hdr) d[i].ddc_unconfirmed = o->ddc_unconfirmed;
-                    d[i].bright = o->bright; d[i].contrast = o->contrast; d[i].bmax = o->bmax; d[i].cmax = o->cmax; d[i].silent = o->silent;
+                    if (!d[i].off && o->hdr != d[i].hdr) {
+                        color_changed(&d[i], GetTickCount64());
+                    } else if (!d[i].off) {
+                        // Duplicate WM_DISPLAYCHANGE notifications must not restart the budget.
+                        d[i].probe_at = o->probe_at; d[i].probes = o->probes;
+                        d[i].ddc_unconfirmed = o->ddc_unconfirmed;
+                        d[i].contrast_unconfirmed = o->contrast_unconfirmed;
+                        d[i].bright = o->bright; d[i].contrast = o->contrast;
+                        d[i].bmax = o->bmax; d[i].cmax = o->cmax; d[i].silent = o->silent;
+                    }
                     d[i].input = o->input; d[i].input_n = o->input_n; memcpy(d[i].input_at, o->input_at, sizeof o->input_at);
                     d[i].vol = o->vol; d[i].vmax = o->vmax; d[i].mute = o->mute; d[i].mute_ok = o->mute_ok; d[i].mute_was = o->mute_was;
                 } else if (!boot && !d[i].off) {
@@ -539,20 +655,54 @@ static DWORD WINAPI run(void *arg) {
             for (int i = 0; i < n; i++) pic_apply(&d[i], 0); // a mode change resets the ramp
             publish(d, n);                          // names and modes first; DDC reads are slow
             if (added) scene_event(SCN_EV_CONNECT);
+        }
+        // A physical button changes VCP values, not the monitor topology.
+        // In the background only brightness is needed for the tray and shortcuts.
+        if (need || due) {
             // Keep and Go back must not queue behind slow DDC probes.
             // Both decisions already request another scan.
             for (int i = 0; i < n && !confirming; i++) {
-                if (d[i].silent && !changed) continue; // a screen without DDC/CI takes seconds to time out
+                if (d[i].off || d[i].probe_at) continue;
+                if (!d[i].has_phys) {
+                    if (need) {
+                        d[i].bright = d[i].contrast = d[i].input = d[i].vol = d[i].mute = -1;
+                        d[i].input_n = d[i].bmax = d[i].cmax = d[i].vmax = 0;
+                        publish(d, n);
+                    }
+                    continue;
+                }
+                if (!need && d[i].silent && (!visible || now < d[i].retry_at)) continue;
+                if (!need && !visible) {
+                    if (!d[i].bmax) continue;
+                    int max, value = vcp_read(&d[i], 0x10, &max);
+                    if (value >= 0 && (value != d[i].bright || max != d[i].bmax)) {
+                        d[i].bright = value; d[i].bmax = max;
+                        publish(d, n);
+                    }
+                    continue;
+                }
+                Disp before = d[i];
+                if (need) d[i].input_n = 0;
                 d[i].bright = vcp_read(&d[i], 0x10, &d[i].bmax);
-                d[i].contrast = d[i].bmax ? vcp_read(&d[i], 0x12, &d[i].cmax) : -1;
-                d[i].silent = !d[i].bmax;
-                if (!d[i].silent) {
+                d[i].contrast = vcp_read(&d[i], 0x12, &d[i].cmax);
+                d[i].silent = !d[i].bmax && !d[i].cmax;
+                if (d[i].silent) {
+                    // Avoid spending seconds probing an unsupported monitor every minute.
+                    d[i].retry_at = GetTickCount64() + 300000;
+                } else {
                     input_read(&d[i]);
                     speaker_read(&d[i]);
                 }
-                publish(d, n);
+                if (memcmp(&before, &d[i], sizeof before)) publish(d, n);
             }
             last = GetTickCount64();
+            if (need || visible) full = last;
+        }
+        // Only the transitioning monitor gets extra reads. Leave the normal
+        // background scan and the silent-monitor cooldown on their own clocks.
+        for (int i = 0; i < n && !confirming && !g_stop; i++) {
+            if (!d[i].off && d[i].probe_at && GetTickCount64() >= d[i].probe_at
+                && probe_missing(&d[i])) publish(d, n);
         }
         Want q[MAX_D]; int qn, keep, mirror;
         EnterCriticalSection(&W.cs);
@@ -564,11 +714,15 @@ static DWORD WINAPI run(void *arg) {
                 p->verify_bright = 0;
                 if (SetVCPFeature(p->phys, 0x10, raw_brightness(q[i].bright, p->bmax))) {
                     p->bright = q[i].bright;
-                    p->verify_bright = p->hdr;
+                    p->verify_bright = 1;
                     p->ddc_unconfirmed = 0;
                 } else p->ddc_unconfirmed = 1;
             }
-            if (q[i].contrast >= 0 && p->cmax && SetVCPFeature(p->phys, 0x12, (DWORD)(q[i].contrast * p->cmax + 50) / 100)) p->contrast = q[i].contrast;
+            if (q[i].contrast >= 0 && p->has_phys && p->cmax > 0) {
+                p->verify_contrast = SetVCPFeature(p->phys, 0x12, raw_contrast(q[i].contrast, p->cmax)) != 0;
+                p->contrast_unconfirmed = !p->verify_contrast;
+                if (p->verify_contrast) p->contrast = q[i].contrast;
+            }
             if (q[i].input > 0 && p->has_phys && SetVCPFeature(p->phys, 0x60, (DWORD)q[i].input)) p->input = q[i].input;
             if (q[i].vol >= 0 && p->vmax && SetVCPFeature(p->phys, 0x62, (DWORD)(q[i].vol * p->vmax + 50) / 100)) {
                 p->vol = q[i].vol;
@@ -591,7 +745,8 @@ static DWORD WINAPI run(void *arg) {
             }
             if (q[i].hdr >= 0 && p->hdr_ok) {
                 if (set_hdr(p, q[i].hdr)) {
-                    p->hdr = q[i].hdr != 0; p->silent = 0; p->sdr = -1;
+                    if (p->hdr != (q[i].hdr != 0)) color_changed(p, GetTickCount64());
+                    p->hdr = q[i].hdr != 0; p->sdr = -1;
                     EnterCriticalSection(&W.cs); rescan = 1; LeaveCriticalSection(&W.cs); // HDR changes which controls work
                     SetEvent(W.wake);
                 }
@@ -625,15 +780,18 @@ static DWORD WINAPI run(void *arg) {
         if (back) layout_write(&undo, 0);
         else if (save) { Layout l; if (layout_read(&l)) layout_write(&l, SDC_SAVE_TO_DATABASE); }
         if (back || save || again) { Sleep(300); continue; } // let the screens settle before reading them
-        // An HDR monitor can acknowledge a write without changing the backlight. Check once
+        // A monitor can acknowledge a write while keeping a preset locked. Check once
         // after the drag settles, off the UI thread. Also pick up changes made in Settings.
-        int verify = 0, hdr = 0;
+        int verify = 0, hdr = 0, background = 0;
         for (int i = 0; i < n; i++) {
-            verify |= d[i].verify_bright;
+            verify |= d[i].verify_bright || d[i].verify_contrast;
+            background |= d[i].has_phys && !d[i].off && d[i].bmax > 0;
             hdr |= d[i].hdr && d[i].sdr >= 0;
         }
-        DWORD delay = display_delay(waiting, verify, visible, hdr, GetTickCount64() - last);
-        if ((look && !waiting && !need && !verify && hdr) || WaitForSingleObject(W.wake, delay) == WAIT_TIMEOUT) {
+        DWORD delay = display_delay(waiting, verify, visible, hdr, GetTickCount64() - (visible ? full : last));
+        if (!visible && !background && !verify && !waiting) delay = INFINITE;
+        if (!waiting && !verify) delay = probe_delay(d, n, GetTickCount64(), delay);
+        if (WaitForSingleObject(W.wake, delay) == WAIT_TIMEOUT) {
             if (waiting || g_stop) continue;
             int updated = 0;
             for (int i = 0; i < n; i++) {
@@ -642,7 +800,12 @@ static DWORD WINAPI run(void *arg) {
                     check_backlight(&d[i], value, max);
                     updated = 1;
                 }
-                if ((look || main_visible() || panel_visible()) && d[i].hdr && d[i].sdr >= 0) {
+                if (d[i].verify_contrast) {
+                    int max, value = vcp_read(&d[i], 0x12, &max);
+                    check_contrast(&d[i], value, max);
+                    updated = 1;
+                }
+                if ((main_watch || panel_watch) && d[i].hdr && d[i].sdr >= 0) {
                     int value = sdr_read(&d[i]);
                     if (value >= 0 && value != d[i].sdr) { d[i].sdr = value; updated = 1; }
                 }
@@ -650,7 +813,10 @@ static DWORD WINAPI run(void *arg) {
             if (updated) publish(d, n);
         }
     }
-    for (int i = 0; i < n; i++) pic_apply(&d[i], 1);
+    for (int i = 0; i < n; i++) {
+        pic_apply(&d[i], 1);
+        if (d[i].has_phys) DestroyPhysicalMonitor(d[i].phys);
+    }
     if (revert.on) layout_write(&undo, 0);          // quitting is not a confirmation
     return 0;
 }
@@ -686,6 +852,10 @@ int display_get(uint32_t id, int f) {
         case D_INPUT: v = d->input; break; case D_INPUT_N: v = d->input_n; break;
         case D_VOL: v = d->vol; break; case D_MUTE: v = d->mute; break;
         case D_CURVE: v = curve_of(id); break;
+        case D_BRIGHT_MODE: v = brightness_mode(id); break;
+        case D_TRAY_LEVEL: v = read_level(d, f); break;
+        case D_TRAY_LIT: v = read_level(d, D_TRAY_LEVEL) > 0; break;
+        case D_CONTRAST_UNCONFIRMED: v = d->contrast_unconfirmed; break;
         case D_DDC_UNCONFIRMED: v = d->ddc_unconfirmed; break;
         case D_WARM: case D_GAMMA: case D_SOFT: case D_RATIO: { const Pic *p = pic_of(id); v = !p ? -1 : f == D_WARM ? p->warm : f == D_GAMMA ? p->gamma : f == D_SOFT ? p->soft : p->ratio; break; }
         default:
@@ -697,36 +867,70 @@ int display_get(uint32_t id, int f) {
     LeaveCriticalSection(&W.cs);
     return v;
 }
+// Entering direct backlight control must not leave a previous dimmer in front of it.
+// Keep the current hardware value when switching modes, even on coarse VCP scales.
+static void clear_dimmer(const Disp *d, Level *l) {
+    if (!l || l->dim == 100) return;
+    l->base = -2;
+    l->dim = 100;
+    dim_set(d->id, d->gdi, 100);
+    tray_level_changed();
+}
 static void want(uint32_t id, int f, int v) { // W.cs held
     if (!id) { if (f == D_KEEP) want_keep = v != 0; else if (f == D_MIRROR) want_mirror = v != 0; return; }
     Disp *d = find(S, N, id); if (!d) return;
     int p = v < 0 ? 0 : v > 100 ? 100 : v;
     if (f == D_SDR && (!d->hdr || d->sdr < 0 || d->sdr == p)) return;
-    int minimum = (f == D_LEVEL || f == D_BRIGHT) && !display_allow_zero();
+    if (f == D_BRIGHT_MODE) {
+        Pic *c = pic_of(id);
+        if (!c || v < BR_HYBRID || v > BR_SOFTWARE || c->mode == v) return;
+        wchar_t key[32]; swprintf_s(key, 32, L"brightness_mode_%u", id);
+        c->mode = v; cfg_set_int(key, v);
+        if (v == BR_NATIVE && d->bright >= 0) clear_dimmer(d, level_of(id));
+        tray_level_changed();
+        return;
+    }
+    int minimum = (f == D_LEVEL || f == D_TRAY_LEVEL || f == D_BRIGHT) && !display_allow_zero();
     if (p < minimum) p = minimum;
     if (f == D_CURVE && !d->off) {
         Pic *c = pic_of(id); if (!c || c->curve == p) return;
         int level = level_read(d);
         wchar_t key[32]; swprintf_s(key, 32, L"curve_%u", id);
         c->curve = p; cfg_set_int(key, p);
-        want(id, D_LEVEL, level);
+        Level *l = level_of(id);
+        if (l) l->base = -2;
+        if (c->mode == BR_HYBRID) want(id, D_LEVEL, level);
         return;
     }
     // Software dimming is complete once the tray has the new opacity.
     // Allocate a worker request only for a real change to the backlight.
-    if (f == D_LEVEL) {
-        Level *l = level_of(id); int b = base_of(d);
-        if (!l) { if (LN >= MAX_D) return; l = &L[LN++]; l->id = id; }
-        l->level = p; p = calibrated(p, curve_of(id));
-        l->dim = b < 0 ? p : p < SPLIT ? p * 100 / SPLIT : 100;
-        l->base = b < 0 ? -1 : p < SPLIT ? 0 : ((p - SPLIT) * 100 + (100 - SPLIT) / 2) / (100 - SPLIT);
-        if (b >= 0 && l->base < minimum) l->base = minimum;
-        dim_set(id, d->gdi, l->dim);
-        tray_level_changed();
-        if (b < 0 || b == l->base) return;
+    if (f == D_LEVEL || f == D_TRAY_LEVEL) {
+        Level *l = level_of(id); int mode = control_mode(d, f);
+        if (!l) { if (LN >= MAX_D) return; l = &L[LN++]; l->id = id; l->dim = 100; }
+        if (mode == BR_SOFTWARE) {
+            l->base = -2; // invalidate the round-trip cache for Hybrid
+            l->dim = p;
+            dim_set(id, d->gdi, p);
+            tray_level_changed();
+            return;
+        }
+        if (mode == BR_NATIVE) {
+            clear_dimmer(d, l);
+        } else {
+            int b = base_of(d);
+            l->level = p; p = calibrated(p, curve_of(id));
+            l->dim = b < 0 ? p : p < SPLIT ? p * 100 / SPLIT : 100;
+            l->base = b < 0 ? -1 : p < SPLIT ? 0 : ((p - SPLIT) * 100 + (100 - SPLIT) / 2) / (100 - SPLIT);
+            if (b >= 0 && l->base < minimum) l->base = minimum;
+            dim_set(id, d->gdi, l->dim);
+            tray_level_changed();
+            if (b < 0) return;
+            p = l->base;
+        }
         f = D_BRIGHT;
-        p = l->base;
     }
+    if (f == D_BRIGHT && (d->bright < 0 || (p == d->bright && !d->ddc_unconfirmed))) return;
+    if (f == D_CONTRAST && (d->contrast < 0 || (p == d->contrast && !d->contrast_unconfirmed))) return;
     Want *q = NULL;
     for (int i = 0; i < QN; i++) if (Q[i].id == id) q = &Q[i];
     if (!q) { if (QN >= MAX_D) return; q = &Q[QN++]; *q = (Want){ id, -1, -1, -1, -1, 0, 0, -1, 0, 0, -1, 0, 0, 0, -1, -1, -1, 0 }; }
@@ -757,6 +961,7 @@ static void want(uint32_t id, int f, int v) { // W.cs held
 static void finish_request(void) {
     int work = QN || want_keep >= 0 || want_mirror >= 0;
     LeaveCriticalSection(&W.cs);
+    ui_dirty();
     if (work) SetEvent(W.wake);
 }
 void display_set_allow_zero(int allow) {
@@ -766,29 +971,36 @@ void display_set_allow_zero(int allow) {
         // A disconnected display may still have a blackout overlay waiting for its return.
         for (int i = 0; i < LN; i++) if (!L[i].dim) {
             Disp *d = find(S, N, L[i].id);
-            if (!d || d->off) {
-                L[i].level = L[i].dim = 1;
-                dim_set(L[i].id, L"", 1);
+            if (!d || d->off || level_read(d) > 0) {
+                // A tray override can black out the desktop while Native still reads nonzero.
+                L[i].base = -2;
+                L[i].dim = 1;
+                dim_set(L[i].id, d && !d->off ? d->gdi : L"", 1);
+                tray_level_changed();
             }
         }
         for (int i = 0; i < N; i++) if (!S[i].off) {
             if (!level_read(&S[i])) want(S[i].id, D_LEVEL, 1);
-            if (S[i].hdr && S[i].bright == 0) want(S[i].id, D_BRIGHT, 1);
+            if (S[i].bright == 0) want(S[i].id, D_BRIGHT, 1);
         }
     }
     finish_request();
 }
-static void light(uint32_t id, int on) {            // W.cs held
-    Disp *d = find(S, N, id); int now = d ? level_read(d) : 0; Level *l = level_of(id);
+static void light(uint32_t id, int field, int on) {            // W.cs held
+    Disp *d = find(S, N, id); int now = d ? read_level(d, field) : 0; Level *l = level_of(id);
     if (!d || d->off || (!on && !display_allow_zero()) || on == (now > 0)) return;
-    want(id, D_LEVEL, !on ? 0 : l && l->was > 0 ? l->was : 100);
-    if (!on && (l = level_of(id))) l->was = now;
+    int mode = control_mode(d, field);
+    want(id, field, !on ? 0 : l && l->was[mode] > 0 ? l->was[mode] : 100);
+    if (!on && (l = level_of(id))) l->was[mode] = now;
 }
 void display_set(uint32_t id, int f, int v) {
     EnterCriticalSection(&W.cs);
     int all = cfg_int(L"sync", 0);
-    if (f == D_LIT) { if (!all) light(id, v); else for (int i = 0; i < N; i++) light(S[i].id, v); }
-    else if (f == D_LEVEL && all) {
+    if (f == D_LIT || f == D_TRAY_LIT) {
+        int field = f == D_LIT ? D_LEVEL : D_TRAY_LEVEL;
+        if (!all) light(id, field, v); else for (int i = 0; i < N; i++) light(S[i].id, field, v);
+    }
+    else if ((f == D_LEVEL || f == D_TRAY_LEVEL) && all) {
         int r0 = ratio_pct(id);
         for (int i = 0; i < N; i++) if (!S[i].off) {
             int tv = S[i].id == id ? v : (v * ratio_pct(S[i].id) + r0 / 2) / r0;
@@ -809,7 +1021,7 @@ void display_brightness(int value, int relative) {
             delta = value >= 0 ? (value * r + 50) / 100 : -((-value * r + 50) / 100);
             if (!delta && value) delta = value > 0 ? 1 : -1;
         }
-        want(S[i].id, D_LEVEL, relative ? level_read(&S[i]) + delta : value);
+        want(S[i].id, D_TRAY_LEVEL, relative ? read_level(&S[i], D_TRAY_LEVEL) + delta : value);
     }
     finish_request();
 }

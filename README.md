@@ -44,12 +44,14 @@ AshlarDisplay is free and open source under the [MIT license](LICENSE). It puts 
 Use **Identify** to show matching numbers and names on each active display for three seconds. **Rename** gives a display a local name. Clear the field and save to use the original model again.
 
 - **Brightness.** The minimum is 1%. Turn on *Allow 0% brightness* in Settings to dim to black and enable the blackout button.
-- **HDR.** The main slider dims the desktop across its full range. *SDR brightness* adjusts Windows' SDR content separately when available. Its 0% is the lowest white level. For monitors that report a hardware brightness control, look under *Picture* for *Monitor (DDC/CI)*.
+- **Brightness mode.** Each display starts in *Hybrid*. *Native* sets DDC/CI brightness directly, bypassing the curve. If the monitor reports no brightness control, AshlarDisplay uses desktop dimming. *Software* adjusts desktop dimming alone, with 100% leaving the current backlight unobscured.
+- **Native monitor controls (DDC/CI).** In SDR and HDR, brightness and contrast appear independently when supported. After a drag, the app checks the monitor's response. Some presets lock these controls. *SDR brightness* adjusts Windows' SDR white level separately in HDR.
+- **Tray brightness priority.** In Settings, follow each display's mode or override it for the tray slider, icon wheel and brightness shortcuts. The icon and on-screen feedback use that same scale.
 - **Modes.** Resolution, refresh rate, scale, rotation, HDR, mirroring, and which screens are on. A risky change goes back by itself after 15 seconds unless you keep it.
 - **Arrangement.** Drag the displays into place.
 - **Picture.** Contrast, warmth, gamma and image contrast for each display.
 
-- **Brightness curve.** In Picture, choose how bright each monitor should look at the slider midpoint. A 50% input maps to 30–70% output. Reset returns to a straight line. The curve applies after sync ratios and stays with the monitor when scenes change.
+- **Brightness curve.** In Hybrid mode, open Picture and choose how bright each monitor should look at the slider midpoint. A 50% input maps to 30–70% output. Reset returns to a straight line. The curve applies after sync ratios and stays with the monitor when scenes change.
 
 ### Sound
 
@@ -174,7 +176,7 @@ The app has no account and no telemetry. It contacts GitHub only when you check 
 ## Things to know
 
 - Some monitors answer a locked control with their previous reply, so `display.c` cross-checks every DDC/CI reading before showing or writing it.
-- With HDR off, the main slider uses monitor brightness above 30% and a click-through overlay below it. In HDR or without DDC/CI, the overlay covers the full range. It cannot cover exclusive full-screen games or the mouse pointer.
+- In Hybrid mode with HDR off, the main slider uses monitor brightness above 30% and a click-through overlay below it. In HDR or without DDC/CI, the overlay covers the full range. It cannot cover exclusive full-screen games or the mouse pointer.
 - A change to resolution, refresh rate, rotation, main display, mirroring or which screens are on goes back after 15 seconds unless you keep it. Quitting also goes back.
 - A scene that turns a screen on or off asks the same question. It turns on the screens it needs before it turns others off, and waits up to 45 seconds for a TV that has to wake up.
 - Warmth, gamma and image contrast use the graphics card's gamma ramp. The original is restored on exit.
@@ -189,7 +191,7 @@ The app has no account and no telemetry. It contacts GitHub only when you check 
 
 ## Build it yourself
 
-You need [Blood](https://blood-lang.org/) 0.0.26, Clang, and the Visual Studio C++ tools with a Windows SDK. Use a Developer prompt, or set their paths in the `INCLUDE` and `LIB` user environment variables. An ARM64 build also needs the Visual Studio ARM64 C++ tools.
+This checkout includes [Dracula 0.6.0](docs/DRACULA.md). You need [Blood](https://blood-lang.org/) 0.0.30, Clang, and the Visual Studio C++ tools with a Windows SDK. Use a Developer prompt, or set their paths in the `INCLUDE` and `LIB` user environment variables. An ARM64 build also needs the Visual Studio ARM64 C++ tools.
 
 ```powershell
 git clone https://github.com/sinhong2011/ashlardisplay.git

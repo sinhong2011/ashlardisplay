@@ -56,7 +56,7 @@ static void load(int i) {                           // worker thread; only it ch
     AcquireSRWLockExclusive(&gate); P[i].state = state; P[i].dll = dll; P[i].api = a; P[i].host = h; ReleaseSRWLockExclusive(&gate);
 }
 static void unload(int i) {
-    AcquireSRWLockExclusive(&gate); const AshPlugin *a = P[i].api; P[i].api = NULL; P[i].state = PLUG_BUSY; ReleaseSRWLockExclusive(&gate);
+    AcquireSRWLockExclusive(&gate); const AshPlugin *a = P[i].api; P[i].api = NULL; P[i].state = PLUG_BUSY; ReleaseSRWLockExclusive(&gate); ui_dirty();
     int done = a->stop(20000);                      // a plugin still running after that keeps its DLL
     if (done) { FreeLibrary(P[i].dll); free(P[i].host); }
     AcquireSRWLockExclusive(&gate); P[i].state = done ? PLUG_OFF : PLUG_STUCK; P[i].dll = NULL; P[i].host = NULL; ReleaseSRWLockExclusive(&gate);
@@ -87,7 +87,7 @@ static void scan(void) {
 static DWORD WINAPI run(void *arg) {
     (void)arg;
     SetThreadDescription(GetCurrentThread(), L"Ashlar.Plugin discovery");
-    while (!g_stop) { scan(); WaitForSingleObject(wake, INFINITE); }
+    while (!g_stop) { scan(); ui_dirty(); WaitForSingleObject(wake, INFINITE); }
     return 0;
 }
 void plugin_start(void) { wake = CreateEventW(NULL, FALSE, FALSE, NULL); thread = CreateThread(NULL, 0, run, NULL, 0, NULL); }

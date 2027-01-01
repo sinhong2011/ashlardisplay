@@ -4,6 +4,7 @@
 #include "../native/cli.c"
 #include <assert.h>
 
+void ui_dirty(void) {}
 volatile LONG g_stop;
 int cfg_int(const wchar_t *k, int def) { return def; }
 int audio_count(int k) { return 0; }

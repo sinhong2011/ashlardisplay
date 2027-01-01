@@ -230,7 +230,7 @@ static void set_icon(int add) {
         uint32_t id = display_id(i);
         if (!id || display_get(id, D_ON) != 1) continue;
         ids[count] = id;
-        values[count] = display_get(id, D_LEVEL);
+        values[count] = display_get(id, D_TRAY_LEVEL);
         sum += values[count++];
     }
     int wanted = mode == TR_EACH && count ? count : 1;
@@ -238,7 +238,7 @@ static void set_icon(int add) {
     if (mode != TR_EACH || !count) {
         uint32_t id = mode == TR_SINGLE ? (uint32_t)cfg_int(L"tray_target", 0) : display_primary();
         ids[0] = id && display_get(id, D_ON) == 1 ? id : 0;
-        values[0] = !ids[0] ? -1 : mode == TR_ALL && count ? (sum + count / 2) / count : display_get(id, D_LEVEL);
+        values[0] = !ids[0] ? -1 : mode == TR_ALL && count ? (sum + count / 2) / count : display_get(id, D_TRAY_LEVEL);
     }
     for (int i = 0; i < wanted; i++) if (slots[i].id != ids[i]) changed = 1;
     if (changed || add == 1) stop_wheel();
@@ -389,7 +389,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         for (int i = 0; i < n; i++) {
             uint32_t id = all ? display_id(i) : slots[hovered - 1].id;
             if (id && display_get(id, D_ON) == 1)
-                display_set_one(id, D_LEVEL, display_get(id, D_LEVEL) + steps);
+                display_set_one(id, D_TRAY_LEVEL, display_get(id, D_TRAY_LEVEL) + steps);
         }
         osd_brightness(all ? 0 : slots[hovered - 1].id);
         return 0;
@@ -469,7 +469,7 @@ int tray_wait_main(void) {
 }
 void tray_start(void) { thread = CreateThread(NULL, 0, run, NULL, 0, NULL); }
 void tray_stop(void) { if (tray) { PostMessageW(tray, WM_QUITTRAY, 0, 0); WaitForSingleObject(thread, 1000); } }
-void tray_prefs_changed(void) { if (tray) PostMessageW(tray, WM_PREFS, 0, 0); }
+void tray_prefs_changed(void) { ui_dirty(); if (tray) PostMessageW(tray, WM_PREFS, 0, 0); }
 
 static const wchar_t RUN[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 int autostart_get(void) { return RegGetValueW(HKEY_CURRENT_USER, RUN, L"AshlarDisplay", RRF_RT_REG_SZ, NULL, NULL, NULL) == ERROR_SUCCESS; }

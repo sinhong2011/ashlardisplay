@@ -17,6 +17,7 @@ enum { K_DISPLAY = 0, K_DEVICE = 1, K_APP = 2, K_PLUGIN = 3, K_PREF = 4, K_SHOP 
 enum { D_W, D_H, D_HZ, D_PRIMARY, D_BRIGHT, D_CONTRAST, D_HDR_OK, D_HDR, D_REVERT, D_KEEP, D_HZ_N, D_SDR, D_LEVEL,
     D_RES, D_RES_N, D_ROT, D_SCALE, D_SCALE_N, D_ON, D_WARM, D_GAMMA, D_SOFT, D_MIRROR, D_X, D_Y, D_LIT,
     D_INPUT, D_INPUT_N, D_VOL, D_MUTE, D_RATIO, D_CURVE, D_MODEL, D_IDENTIFY, D_DDC_UNCONFIRMED,
+    D_BRIGHT_MODE, D_CONTRAST_UNCONFIRMED, D_TRAY_LEVEL, D_TRAY_LIT,
     D_HZ_AT = 100, D_RES_AT = 200, D_SCALE_AT = 300, D_INPUT_AT = 400 };
 // Setting D_X and then D_Y moves a display. D_LIT switches between black and the brightness before it. D_REVERT, D_KEEP and D_MIRROR concern the whole layout and use id 0.
 // Fields of an output, app or microphone. A_OUT is the A_TAG of the output an app was sent to, 0 for the default one.
@@ -32,7 +33,8 @@ enum { PLUG_OFF, PLUG_ON, PLUG_FAILED, PLUG_OTHER_VERSION, PLUG_BUSY, PLUG_STUCK
 enum { P_HOTKEYS = 1, P_AUTOSTART, P_SYNC, P_BACKDROP, P_VISIBLE, P_LANG, P_LANG_NOW, P_UPDATE_AUTO, P_UPDATE, P_UPDATE_PCT, P_TRAY, P_NOTES,
     P_BRI_STEP, P_VOL_STEP, P_HK_BRI_UP, P_HK_BRI_DN, P_HK_VOL_UP, P_HK_VOL_DN, P_HK_MUTE,
     P_LAT, P_LON, P_SUNRISE, P_SUNSET, P_ALLOW_ZERO = 25, P_NUMBER, P_WHEEL, P_TRAY_MODE, P_TRAY_TARGET,
-    P_OSD, P_PANEL_ORDER, P_PANEL_HIDDEN, P_PANEL_FOLDED }; // 24 is the window's city selector
+    P_OSD, P_PANEL_ORDER, P_PANEL_HIDDEN, P_PANEL_FOLDED, P_TRAY_BRIGHT };
+enum { BR_HYBRID, BR_NATIVE, BR_SOFTWARE }; // 24 is the window's city selector
 
 // P_UPDATE reads what the updater is doing, and is set to what it should do.
 enum { UP_IDLE, UP_CHECK, UP_NEWEST, UP_FOUND, UP_LOAD, UP_INSTALL, UP_OFFLINE, UP_BAD, UP_FOLDER, UP_REFUSED };
@@ -51,6 +53,11 @@ LRESULT cli_receive(HWND tray, HWND sender, const COPYDATASTRUCT *packet);
 uint32_t ash_hash(const wchar_t *s);
 int  ash_utf8(const wchar_t *w, uint8_t *out, size_t cap);
 int  cfg_int(const wchar_t *key, int def);
+// 0 follows each display, 1..3 override its mode for tray commands.
+static inline int tray_bright_pref(void) {
+    int v = cfg_int(L"tray_brightness", 0);
+    return v >= 1 && v <= 3 ? v : 0;
+}
 int lang_pick(void); void lang_set(int v); int lang_now(void); const wchar_t *tr(const wchar_t *en);
 void *font_fallback(void); int font_asked(void);
 void cfg_set_int(const wchar_t *key, int v);
@@ -92,6 +99,8 @@ int plugin_set_text(uint32_t id, int item, const uint8_t *s, size_t n); void plu
 
 void update_begin(void); void update_start(void); void update_stop(void); int update_get(int f); void update_set(int f, int v); void update_text(int f, wchar_t *out, size_t cap); int update_notes(uint8_t *out, size_t cap);
 int shop_count(void); int shop_get(uint32_t id, int f); void shop_fetch(uint32_t id); void shop_name(uint32_t id, wchar_t *out, size_t cap); int plugin_here(const wchar_t *file);
+int scene_uses_plugins(void);
+void scene_invalidate(void);
 void scene_start(void); void scene_stop(void); int scene_count(void); uint32_t scene_id(int ix); int scene_get(uint32_t id, int f); void scene_set(uint32_t id, int f, int v);
 void scene_name(uint32_t id, wchar_t *out, size_t cap); uint32_t scene_keep(uint32_t id, int icon, const uint8_t *text, size_t n);
 void scene_event(int ev); void scene_sun_times(int *sunrise, int *sunset); int scene_hotkey_get(uint32_t id);
@@ -111,5 +120,8 @@ HICON icon_tray(int px, int level); HICON icon_app(int px);
 void tray_level_changed(void);
 void panel_open(HWND owner, UINT uid); void panel_close(void); int panel_open_or_just_closed(void); int panel_visible(void); int backdrop_get(void); int main_visible(void);
 void display_look(void);
+void display_watch(int panel, int enabled);
+void ui_dirty(void);
+void panel_dirty(void);
 void dim_set(uint32_t id, const wchar_t *gdi, int dim); void dim_moved(uint32_t id, const wchar_t *gdi);
 int autostart_get(void); void autostart_set(int on);

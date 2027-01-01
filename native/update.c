@@ -85,7 +85,10 @@ static uint8_t *get(const wchar_t *path, wchar_t *to, DWORD to_cap, DWORD *size,
     if (code != 200 || !total || total > MAX_SIZE || !(body = malloc(total))) goto end;
     while (n < total && !g_stop) {
         DWORD got = 0; if (!WinHttpReadData(r, body + n, total - n, &got) || !got) break;
-        n += got; if (show) pct = (LONG)((ULONGLONG)n * 100 / total);
+        n += got; if (show) {
+            LONG progress = (LONG)((ULONGLONG)n * 100 / total);
+            if (progress != pct) { pct = progress; ui_dirty(); }
+        }
     }
     ok = n == total;
 end:
@@ -118,7 +121,7 @@ static void fetch_notes(const wchar_t *v) {         // without them the update s
     for (int i = 0; i < (int)_countof(OWN); i++) {
         DWORD n = 0; uint8_t *b = asset(v, OWN[i].file, &n, 0); if (!b) continue;
         if (n > NOTES_MAX || !genuine(b, n, sums, sn, OWN[i].file)) { free(b); continue; }
-        AcquireSRWLockExclusive(&text_lock); uint8_t *was = later[i].b; later[i].b = b; later[i].n = n; later_rev++; ReleaseSRWLockExclusive(&text_lock); free(was);
+        AcquireSRWLockExclusive(&text_lock); uint8_t *was = later[i].b; later[i].b = b; later[i].n = n; later_rev++; ReleaseSRWLockExclusive(&text_lock); free(was); ui_dirty();
     }
     free(sums);
 }
@@ -245,7 +248,7 @@ static int install(void) {
     }
     free(sums); if (bad) { clear(tmp); return bad; }
 
-    state = UP_INSTALL; AcquireSRWLockExclusive(&swapping);
+    state = UP_INSTALL; ui_dirty(); AcquireSRWLockExclusive(&swapping);
     if (g_stop || !swap(f, n, dir, old, fresh, exe)) { ReleaseSRWLockExclusive(&swapping); clear(tmp); return UP_FOLDER; }
     swprintf_s(ev, 64, L"Local\\AshlarDisplayUpdate-%lu", GetCurrentProcessId()); HANDLE up = CreateEventW(NULL, TRUE, FALSE, ev);
     join(p, dir, exe); swprintf_s(cmd, _countof(cmd), L"\"%s\" --updated %lu%s", p, GetCurrentProcessId(), portable ? L" --portable" : L"");
@@ -285,11 +288,12 @@ static DWORD WINAPI work(void *arg) {
     (void)arg; WaitForSingleObject(wake, 20000);
     wchar_t dir[MAX_PATH], exe[MAX_PATH], tmp[MAX_PATH]; if (home(dir, exe) && !g_stop) { join(tmp, dir, L".update"); clear(tmp); }
     for (; !g_stop; WaitForSingleObject(wake, 3600000)) {
-        for (int i = 0; i < (int)_countof(SHOP); i++) if (shop[i] == UP_LOAD) shop[i] = fetch_plugin(i);
+        for (int i = 0; i < (int)_countof(SHOP); i++) if (shop[i] == UP_LOAD) { shop[i] = fetch_plugin(i); ui_dirty(); }
         LONG w = InterlockedExchange(&want, 0); int due = (int)(time(NULL) / 3600) - cfg_int(L"update_at", 0);
         if (w == UP_DO_INSTALL) { state = UP_LOAD; state = install(); }
         else if (w == UP_DO_CHECK) { state = UP_CHECK; state = check(); }
         else if (cfg_int(L"update_auto", 0) && (due >= 24 || due < 0) && state != UP_FOUND) { int r = check(); if (r == UP_FOUND) state = r; } // quietly
+        ui_dirty();
     }
     return 0;
 }
