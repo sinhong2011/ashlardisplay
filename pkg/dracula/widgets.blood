@@ -1,0 +1,215 @@
+namespace dracula
+
+/// Allow a full em for fallback CJK glyphs on hosts using OutlineText.
+priv fn widget_width<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, em: f32) -> f32 {
+    let width = v.measure_text(text, font)
+    let at = 0u64
+    while at < text.len() {
+        let next = text.next_grapheme(at)
+        if next - at >= 3 {
+            width += std.f32.max(0.0, em - v.measure_text(text[at..next], font))
+        }
+        at = next
+    }
+    std.f32.ceil(width)
+}
+
+priv fn choice_row<Msg>(
+    mut v: ui.View<Msg>, p: Palette, key: str, text: str, checked: bool, radio: bool, move msg: Msg,
+) {
+    let id = v.scope_id().child(key)
+    let hot = v.is_hovered(id)
+    let ink = if hot { ui.Color.over_srgb(p.accent, p.ink, 0.12) } else { p.accent }
+    let mark = animated(mut v, .Control, ui.Style {
+        focus_for: id, radius: if radio { 9.0 } else { 5.0 }
+        bg: .Some(if checked { ink } else { p.surface }), border_w: 1.5
+        border: .Some(if checked || hot { ink } else { p.muted })
+    })
+    let font = p.text_font(TextRole.Body.font(), text)
+    let label = v.style(ui.Style { font, color: .Some(p.ink) })
+    let width = widget_width(mut v, text, font, 15.0)
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, gap: 9.0 }) { mut v =>
+        activate(mut v, text, move msg, if radio { .Radio(checked) } else { .Switch(checked) })
+        v.col("indicator", ui.Box { style: mark, w: .Fixed(18.0), h: .Fixed(18.0), align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            if checked {
+                if radio {
+                    let dot = v.style(ui.Style { bg: .Some(p.on_accent), corners: .Circle })
+                    v.rect("dot", ui.Box { style: dot, w: .Fixed(8.0), h: .Fixed(8.0) })
+                } else {
+                    menu_mark(mut v, p.on_accent, true, false)
+                }
+            }
+        }
+        v.text_box("label", text, .Fixed(width), .Hug, label)
+        v.decorative()
+    }
+}
+
+/// One hit target includes the label. Blood exposes a two-state checkbox
+/// through its switch role and CHECKED flag.
+pub fn checkbox<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, label: str, checked: bool, move msg: Msg) {
+    choice_row(mut v, p, key, label, checked, false, move msg)
+}
+
+@derive(Copy, Eq)
+pub struct RadioPick {
+    pub index: u64
+    pub id: ui.Id
+    /// True only when a navigation key requests a change of focus.
+    pub traversal: bool = false
+}
+
+/// Arrow, Home and End keys move focus to their destination. A click already
+/// focuses its target. Reissuing that focus request would show a keyboard ring.
+pub fn RadioPick.focus<Msg>(choice: RadioPick, mut cmds: ui.Cmds<Msg>) {
+    if choice.traversal { cmds.focus(choice.id) }
+}
+
+priv fn group_pick(group: ui.Id, prefix: str, index: u64, traversal: bool = false) -> RadioPick {
+    RadioPick { index, id: group.child("${prefix}-${index}"), traversal }
+}
+
+priv fn choice_keys<Msg>(
+    mut v: ui.View<Msg>, group: ui.Id, prefix: str, index: u64, first: u64, last: u64, pick: |RadioPick| -> Msg,
+) {
+    let prev = group_pick(group, prefix, if index == first { last } else { index - 1 }, true)
+    let next = group_pick(group, prefix, if index == last { first } else { index + 1 }, true)
+    let rtl = v.rtl()
+    v.on_key(.Up, ui.Mods {}, pick(prev))
+    v.on_key(.Down, ui.Mods {}, pick(next))
+    v.on_key(.Left, ui.Mods {}, pick(if rtl { next } else { prev }))
+    v.on_key(.Right, ui.Mods {}, pick(if rtl { prev } else { next }))
+    v.on_key(.Home, ui.Mods {}, pick(group_pick(group, prefix, first, true)))
+    v.on_key(.End, ui.Mods {}, pick(group_pick(group, prefix, last, true)))
+}
+
+/// Vertical, single-choice group. Store choice.index and call choice.focus(mut cmds)
+/// in update to move keyboard focus with the selected option.
+pub fn radio_group<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, labels: [str], selected: u64, pick: |RadioPick| -> Msg) {
+    if labels.len == 0 { return }
+    let n = labels.len
+    v.col(key, ui.Box.hug()) { mut v =>
+        let group = v.scope_id()
+        for i in 0u64..n {
+            choice_row(mut v, p, "option-${i}", labels[i], i == selected, true, pick(group_pick(group, "option", i)))
+            choice_keys(mut v, group, "option", i, 0, n - 1) { choice => pick(choice) }
+        }
+    }
+}
+
+/// A compact, non-interactive status. The text conveys the meaning without color.
+pub fn badge<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, text: str, tone: NoticeTone) {
+    if text == "" { return }
+    let ink = match tone { .Info => p.accent, .Success => p.success, .Warning => p.warning, .Error => p.danger }
+    let font = p.text_font(ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center), text)
+    let width = widget_width(mut v, text, font, 13.0) + 18.0
+    let style = v.style(ui.Style {
+        corners: .Capsule, bg: .Some(ui.Color.over_srgb(p.surface, ink, 0.10))
+        border: .Some(ui.Color.over_srgb(p.surface, ink, 0.20)), border_w: 1.0
+    })
+    let label = v.style(ui.Style { font, color: .Some(ink) })
+    v.row(key, ui.Box { style, w: .Fixed(width), h: .Fixed(26.0), align: .Center }) { mut v =>
+        v.text_box("label", text, .Fill, .Hug, label)
+    }
+}
+
+/// An initials avatar. The full display name is exposed as its accessible image label.
+/// Omitting initials uses the first grapheme of the display name.
+pub fn avatar<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, initials: str, name: str, size: f32) {
+    if !(size > 0.0) || (initials == "" && name == "") { return }
+    let text = if initials == "" { name[0..name.next_grapheme(0)] } else { initials }
+    let em = size * 0.36
+    let font = p.text_font(ui.Font.sized(em, ui.FACE_SEMIBOLD), text)
+    let measured = widget_width(mut v, text, font, em)
+    let pt = em * std.f32.min(1.0, size * 0.74 / std.f32.max(1.0, measured))
+    let label = v.style(ui.Style { font: ui.Font.aligned(pt, font.face, .Center), color: .Some(p.accent) })
+    let style = v.style(ui.Style { corners: .Circle, bg: .Some(ui.Color.over_srgb(p.surface, p.accent, 0.14)) })
+    v.row(key, ui.Box { style, w: .Fixed(size), h: .Fixed(size), align: .Center }) { mut v =>
+        v.describe_image(if name == "" { initials } else { name })
+        v.text_box("initials", text, .Fill, .Hug, label)
+        v.decorative()
+    }
+}
+
+priv fn chevron<Msg>(mut v: ui.View<Msg>, key: str, color: ui.Color, forward: bool) {
+    let left = v.rtl() == forward
+    let x = if left { 8.0f32 } else { 4.0f32 }
+    v.canvas_static(key, ui.Size { w: 12.0, h: 14.0 }) { mut c =>
+        let stroke = ui.canvas.StrokeStyle { ink: color, width: 1.5, caps: ui.CAP_ROUND }
+        let mid = ui.canvas.Pt.new(12.0 - x, 7.0)
+        c.line(ui.canvas.Pt.new(x, 3.0), mid, stroke)
+        c.line(mid, ui.canvas.Pt.new(x, 11.0), stroke)
+    }
+    v.decorative()
+}
+
+priv fn nav_button<Msg>(
+    mut v: ui.View<Msg>, p: Palette, key: str, text: str, active: bool, width: f32, move msg: Msg,
+) {
+    let bg = if active { p.accent } else { ui.Color.clear() }
+    let ink = if active { p.on_accent } else { p.ink }
+    let hover = ui.Color.over_srgb(if active { p.accent } else { p.surface }, ink, 0.08)
+    let style = hover_style(mut v, key, ui.Style {
+        radius: 8.0, bg: .Some(bg), hover_bg: .Some(hover), focus_for: v.scope_id().child(key)
+    })
+    let font = p.text_font(ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), text)
+    let label = v.style(ui.Style { font, text_align: .Some(.Center), color: .Some(ink) })
+    let span = widget_width(mut v, text, font, 14.0)
+    v.row(key, ui.Box { style, w: .Fixed(width), h: .Fixed(32.0), align: .Center, justify: .Center }) { mut v =>
+        activate(mut v, text, move msg)
+        v.describe(if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        v.text_box("label", text, .Fixed(span), .Hug, label)
+        v.decorative()
+    }
+}
+
+/// Show ancestors up through current. Current and picked indices are zero-based.
+pub fn breadcrumb<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, labels: [str], current: u64, pick: |u64| -> Msg) {
+    if labels.len == 0 { return }
+    let last = std.num.min(current, labels.len - 1)
+    let base = ui.Font.sized(13.0, ui.FACE_MEDIUM)
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(32.0), gap: 2.0, align: .Center }) { mut v =>
+        for i in 0u64..(last + 1) {
+            if i > 0 { chevron(mut v, "sep-${i}", p.muted, true) }
+            let width = widget_width(mut v, labels[i], p.text_font(base, labels[i]), 14.0) + 16.0
+            nav_button(mut v, p, "part-${i}", labels[i], i == last, width, pick(i))
+        }
+    }
+}
+
+priv fn page_arrow<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, label: str, forward: bool, disabled: bool, move msg: Msg,
+    flat: bool = false) {
+    let style = hover_style(mut v, key, ui.Style {
+        bg: .Some(p.surface), hover_bg: .Some(ui.Color.over_srgb(p.surface, p.ink, 0.08))
+        border_w: if flat { 0.0 } else { 1.0 }, border: .Some(p.line), radius: if flat { 4.0 } else { 8.0 }
+        focus_for: v.scope_id().child(key)
+    })
+    v.row(key, ui.Box { style, w: .Fixed(30.0), h: .Fixed(32.0), align: .Center, justify: .Center }) { mut v =>
+        activate(mut v, label, move msg)
+        if disabled { v.describe(ui.DISABLED, "") }
+        chevron(mut v, "arrow", if disabled { p.line } else { p.ink }, forward)
+    }
+}
+
+/// One-based pages, with up to five numbers around the current page.
+/// The localized previous and next buttons are disabled at either end.
+pub fn pagination<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, page: u64, total: u64, lang: Locale, pick: |u64| -> Msg) {
+    if total == 0 { return }
+    let active = std.num.clamp(page, 1u64, total)
+    let digits = v.measure_text("${total}", ui.Font.sized(13.0, ui.FACE_MEDIUM))
+    let cell = std.f32.max(30.0, std.f32.ceil(digits) + 10.0)
+    let width = std.f32.clamp(v.width() - 32.0, 120.0, 246.0)
+    let count = std.num.min(total, std.num.clamp(((width - 64.0) / (cell + 4.0)).to_u64(), 1u64, 5u64))
+    let start = if active > count / 2 { std.num.min(active - count / 2, total - count + 1) } else { 1u64 }
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(32.0), gap: 4.0, align: .Center }) { mut v =>
+        page_arrow(mut v, p, "previous", tr(lang, "Previous page", "上一頁", "上一页"), false, active == 1,
+            pick(if active > 1 { active - 1 } else { 1 }))
+        for i in 0u64..count {
+            let n = start + i
+            nav_button(mut v, p, "page-${n}", "${n}", n == active, cell, pick(n))
+        }
+        page_arrow(mut v, p, "next", tr(lang, "Next page", "下一頁", "下一页"), true, active == total,
+            pick(if active < total { active + 1 } else { total }))
+    }
+}

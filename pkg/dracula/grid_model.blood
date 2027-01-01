@@ -1,0 +1,196 @@
+namespace dracula
+
+/// Cached row indexes for an advanced grid. Use replace to load row-major
+/// data and the methods below to change the view. Source indexes stay stable
+/// until replace, including when a row is hidden or belongs to another page.
+pub struct GridModel {
+    pub columns: Vec<GridColumn> = []
+    pub cells: Vec<str> = []
+    pub state: GridState = GridState {}
+    pub rows: Vec<u64> = []
+    priv manual_rows: Vec<u64> = []
+    priv dragging_row: Option<GridRowDrag> = .None
+    priv row_sizes: Vec<f32> = []
+    priv default_height: f32 = 32.0
+    priv sections: Vec<str> = []
+    priv row_ends: Vec<f64> = []
+    priv section_starts: Vec<u64> = []
+    pub page: u64 = 1
+    pub page_size: u64 = 0
+    pub query: str = ""
+    pub filter_col: Option<u64> = .None
+    pub filter_value: str = ""
+    pub checked: Vec<bool> = []
+    pub checked_count: u64 = 0
+    pub offset: f32 = 0.0
+    pub widths: Vec<f32> = []
+    /// Explicit user widths by source column. Zero uses the column's default.
+    pub column_widths: Vec<f32> = []
+    priv resize_before: Vec<f32> = []
+    priv resize_shares: Vec<f32> = []
+    priv resize_col: Option<u64> = .None
+    priv resize_frozen: u64 = 0
+    priv resize_strip: bool = false
+    priv dragging_range: Option<GridDrag> = .None
+    priv drag_token: u64 = 0
+    pub order: Vec<u64> = []
+    pub anchor: Option<GridCell> = .None
+    pub horizontal: f32 = 0.0
+    pub horizontal_grab: f32 = 0.0
+    pub dragging_col: Option<u64> = .None
+    pub drop_slot: Option<u64> = .None
+    pub drag_origin: f32 = 0.0
+    pub scroll_grab: f32 = 0.0
+    pub search: ui.TextField = ui.TextField {}
+    pub editor: ui.TextField = ui.TextField {}
+    pub edit_invalid: bool = false
+    priv edit_cell: Option<GridCell> = .None
+    priv sorts: Vec<GridSort> = []
+    priv ordered: Vec<u64> = []
+    // Source index -> position in rows, or the total row count if hidden.
+    priv positions: Vec<u64> = []
+    priv page_checked: u64 = 0
+}
+
+/// Start with an empty, unpaged model. Load the columns and cells with replace.
+pub fn GridModel.new() -> GridModel { GridModel {} }
+
+priv fn GridModel.page_range(m: GridModel) -> Page {
+    let size = if m.page_size == 0 { m.rows.len() } else { m.page_size }
+    let offset = if m.page > 1 { std.u64.saturating_mul(m.page - 1, size) } else { 0u64 }
+    Page.at(m.rows.len(), size, offset)
+}
+
+/// Page numbers start at one. A grid with no matches has one empty page.
+pub fn GridModel.pages(m: GridModel) -> u64 { std.num.max(1u64, m.page_range().count) }
+
+/// The half-open range [start, end) indexes rows, which holds source indexes.
+pub fn GridModel.start(m: GridModel) -> u64 { m.page_range().start }
+pub fn GridModel.end(m: GridModel) -> u64 { m.page_range().end }
+
+pub fn GridModel.go(mut m: GridModel, page: u64) {
+    m.cancel_drag()
+    m.cancel_edit()
+    m.anchor = .None
+    m.page = std.num.clamp(page, 1u64, m.pages())
+    m.offset = 0.0
+    m.page_checked = 0
+    m.index_row_sizes()
+    if m.checked_count == 0 { return }
+    let range = m.page_range()
+    for pos in range.start..range.end {
+        if m.checked[m.rows[pos]] { m.page_checked += 1 }
+    }
+}
+
+/// Set zero for a single unpaged result. Changing page size returns to page one.
+pub fn GridModel.paginate(mut m: GridModel, page_size: u64) {
+    m.page_size = page_size
+    m.go(1)
+}
+
+priv fn GridModel.matches(m: GridModel, id: u64, needle: str) -> bool {
+    let width = m.columns.len()
+    let first = id * width
+    let count = std.num.min(width, m.cells.len() - first)
+    if m.filter_col is .Some(col) {
+        if col >= count {
+            if m.filter_value != "" { return false }
+        } else if m.cells[first + col] != m.filter_value { return false }
+    }
+    if needle == "" { return true }
+    for i in first..(first + count) {
+        if std.text.ascii_lower_str(m.cells[i]).contains(needle) { return true }
+    }
+    false
+}
+
+// Reuse the sort across edits. Scrolling, painting and toggling checkboxes
+// never scan the source cells or sort the data again.
+fn GridModel.refine(mut m: GridModel) {
+    let needle = std.text.ascii_lower_str(m.query.trim())
+    m.rows.clear()
+    for i in 0u64..m.ordered.len() {
+        let id = m.ordered[i]
+        let keep = m.matches(id, needle)
+        let pos = if keep { m.rows.len() } else { m.ordered.len() }
+        m.positions[id] = pos
+        if keep { m.rows.push(id) }
+    }
+    m.go(1)
+}
+
+/// Loading new data also clears search, filters, widths and all selections.
+pub fn GridModel.replace(mut m: GridModel, move columns: Vec<GridColumn>, move cells: Vec<str>) {
+    let order = grid_order(columns.view_of(), cells.view_of(), GridState {})
+    let count = order.len()
+    let size = m.page_size
+    let token = m.drag_token
+    m = GridModel {
+        columns: move columns, cells: move cells, page_size: size, ordered: move order, drag_token: token
+        positions: std.Vec.filled(count, 0u64), checked: std.Vec.filled(count, false)
+    }
+    m.refine()
+}
+
+/// Substring search across all columns. Fold ASCII case and match other text
+/// literally. Reusing the current field value preserves its caret and history.
+pub fn GridModel.find(mut m: GridModel, query: str) {
+    if m.search.value != query { m.search.set(query) }
+    if m.query == m.search.value { return }
+    m.query = m.search.value.clone()
+    m.refine()
+}
+
+/// Combine search with exact column equality. None removes the filter.
+/// An empty value also matches missing cells of an incomplete final row.
+pub fn GridModel.filter(mut m: GridModel, column: Option<u64>, value: str) {
+    if column is .Some(col) && col >= m.columns.len() { return }
+    m.filter_col = column
+    m.filter_value = if column is .Some(_) { value.clone() } else { "" }
+    m.refine()
+}
+
+/// A plain click keeps one sort key. Repeat the primary column to reverse it.
+pub fn GridModel.sort_by(mut m: GridModel, col: u64) {
+    let descending = m.state.sort == .Some(col) && !m.state.descending
+    let _ = m.set_sort([GridSort { col, descending }])
+}
+
+/// Toggle one source row, whether currently visible or not.
+pub fn GridModel.toggle(mut m: GridModel, row: u64) {
+    if row >= m.checked.len() { return }
+    let checked = !m.checked[row]
+    m.checked[row] = checked
+    if checked { m.checked_count += 1 } else { m.checked_count -= 1 }
+    let pos = m.positions[row]
+    let range = m.page_range()
+    if pos >= range.start && pos < range.end {
+        if checked { m.page_checked += 1 } else { m.page_checked -= 1 }
+    }
+}
+
+/// Constant-time header state, even for an unpaged grid.
+pub fn GridModel.all_checked(m: GridModel) -> bool {
+    let range = m.page_range()
+    range.end > range.start && m.page_checked == range.end - range.start
+}
+
+/// Select or clear every matching row on this page, including offscreen rows.
+pub fn GridModel.check_page(mut m: GridModel, checked: bool) {
+    let range = m.page_range()
+    for pos in range.start..range.end {
+        let id = m.rows[pos]
+        m.checked[id] = checked
+    }
+    m.checked_count -= m.page_checked
+    m.page_checked = if checked { range.end - range.start } else { 0u64 }
+    m.checked_count += m.page_checked
+}
+
+/// Clear selections across all pages and filters.
+pub fn GridModel.clear_checked(mut m: GridModel) {
+    for id in 0u64..m.checked.len() { m.checked[id] = false }
+    m.checked_count = 0
+    m.page_checked = 0
+}

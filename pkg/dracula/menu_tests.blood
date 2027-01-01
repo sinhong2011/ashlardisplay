@@ -1,0 +1,54 @@
+namespace dracula
+
+priv fn draw_menu(s: MenuState, mut v: ui.View<MenuChange>) {
+    menu(mut v, palette(false), "language", ["English", "繁體中文", "简体中文"], s, MenuSpec {}) { change => change }
+}
+
+priv fn apply_menu(mut s: MenuState, move msg: MenuChange, move cmds: ui.Cmds<MenuChange>) -> ui.Cmds<MenuChange> {
+    update_menu(mut s, mut cmds, msg)
+    cmds
+}
+
+test "a menu separates keyboard focus from selection and restores the trigger" {
+    let scene = ui.Scene.open<MenuChange>(96, 280.0, 220.0)
+    let sh = ui.FakeShell {}
+    let s = MenuState {}
+    let trigger = ui.key("language").child("anchor").child("trigger")
+    let panel = ui.key("language").child("layer").child("position").child("panel")
+    scene.prefer(.Instant)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_menu)
+    assert scene.rect_of(trigger) is .Some(t) && t.x == 40.0 && t.h == 38.0
+    assert testing.click(mut scene, mut s, trigger, draw_menu, apply_menu)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_menu)
+    assert s.open && scene.focused() == panel.child("row-0")
+    scene.input_with(mut s, .Key { key: .Up }, draw_menu, apply_menu)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_menu)
+    assert s.selected == 0 && scene.focused() == panel.child("row-2")
+    scene.input_with(mut s, .Key { key: .Enter }, draw_menu, apply_menu)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_menu)
+    assert !s.open && s.selected == 2 && scene.focused() == trigger
+    scene.input_with(mut s, .Key { key: .Down }, draw_menu, apply_menu)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_menu)
+    assert s.open && scene.focused() == panel.child("row-2")
+    scene.input_with(mut s, .Key { key: .Escape }, draw_menu, apply_menu)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_menu)
+    assert !s.open && s.selected == 2 && scene.focused() == trigger
+}
+
+priv fn draw_edge_menu(s: MenuState, mut v: ui.View<MenuChange>) {
+    menu(mut v, palette(true), "edge", ["One", "Two", "Three"], s, MenuSpec { x: 160.0, y: 180.0 }) { change => change }
+}
+
+test "a menu near the bottom right opens above, stays inset and dismisses on outside click" {
+    let scene = ui.Scene.open<MenuChange>(96, 280.0, 220.0)
+    let sh = ui.FakeShell {}
+    let s = MenuState { open: true, selected: 1 }
+    let panel = ui.key("edge").child("layer").child("position").child("panel")
+    scene.prefer(.Instant)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_edge_menu)
+    assert scene.rect_of(panel) is .Some(r) && r.x == 80.0 && r.y == 56.0 && r.h == 118.0
+    assert scene.rect_of(panel.child("row-1")) is .Some(row) && row.x == 85.0 && row.w == 190.0
+    scene.input_with(mut s, .Down { x: 8.0, y: 8.0 }, draw_edge_menu, apply_menu)
+    scene.input_with(mut s, .Up { x: 8.0, y: 8.0 }, draw_edge_menu, apply_menu)
+    assert !s.open && s.selected == 1
+}

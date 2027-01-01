@@ -1,0 +1,46 @@
+namespace dracula
+
+test "CJK font selection keeps the native size, alignment and custom face" {
+    let regular = ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center)
+    let p = palette(false, .ZhHans)
+    for text in ["Counter 109", "Ǎ", "😊", "✓", "−1", "✦", ""] {
+        assert p.text_font(regular, text).face == ui.FACE_REGULAR
+    }
+    for face in [ui.FACE_USER, ui.FACE_MONO] {
+        assert p.text_font(ui.Font.sized(12.0, face), "文字").face == face
+    }
+    let font = p.text_font(regular, "Page 1 · 计数器")
+    assert font.size_pt == 14.0 && font.align == .Center
+    if std.os.target_os() == 0 || std.os.target_os() == 2 {
+        assert font.face == 244
+        assert p.text_font(regular, "繁體").face == 240
+        assert palette(true, .ZhHant).text_font(ui.Font.sized(16.0, ui.FACE_SEMIBOLD), "計數器").face == 242
+        assert palette(true, .ZhHant).text_font(regular, "简体").face == 244
+    } else { assert font.face == ui.FACE_REGULAR }
+}
+
+@target(os: "windows")
+test "Chinese UI roles on Windows request the regional DirectWrite families" {
+    provide { SystemFontHost } {
+        assert system_family(.ZhHans) == "Microsoft YaHei UI"
+        assert system_family(.ZhHant) == "Microsoft JhengHei UI"
+        assert system_family(.En).is_empty()
+        let faces = system_fonts()
+        assert faces.len() == 8
+        assert faces[0].face == 240 && faces[7].face == 247 && faces[7].weight == 3
+        let defaults = windows_fonts()
+        assert defaults.len() == faces.len()
+        for i in 0u64..faces.len() {
+            assert defaults[i].spec == faces[i].spec && defaults[i].face == faces[i].face
+            assert defaults[i].weight == faces[i].weight
+        }
+    }
+}
+
+@target(os: "macos")
+test "Mac retains Core Text system fallback" {
+    provide { SystemFontHost } {
+        assert system_fonts().len() == 0
+        assert palette(true, .ZhHant).text_font(TextRole.Title.font(), "計數器").face == ui.FACE_SEMIBOLD
+    }
+}

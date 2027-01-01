@@ -1,0 +1,65 @@
+namespace dracula
+
+test "OpenUI resolves forward references and nested component calls in display order" {
+    let doc = "root = Stack([title, card])\r\ntitle = TextContent(\"旅程\", \"large-heavy\")\ncard = Card([\n TextContent(\"Booking\"), Buttons([accept, Button(\"Skip\", @ToAssistant(\"Later\"), \"secondary\")], \"row\")\n])\naccept = Button(\"Confirm\", @ToAssistant(\"Book\"), \"primary\")\n"
+    let .Some(nodes) = gen_openui(doc) else { assert false; return }
+    let items = std.buf.view_of(nodes)
+    assert items.len == 7
+    assert items[0].kind == .Stack && items[0].depth == 0
+    assert items[1].kind == .Title && items[1].text == "旅程" && items[1].depth == 1
+    assert items[2].kind == .Card && items[2].depth == 1
+    assert items[3].kind == .Text && items[3].text == "Booking" && items[3].depth == 2
+    assert items[4].kind == .Row && items[4].depth == 2
+    assert items[5].kind == .Button && items[5].depth == 3 && !items[5].secondary
+    assert items[5].text == "Confirm" && items[5].action == "ToAssistant" && items[5].payload == "Book"
+    assert items[6].kind == .Button && items[6].secondary && items[6].payload == "Later"
+}
+
+test "OpenUI treats quoted content as data and decodes escaped Unicode" {
+    let doc = "cta = Button(\"Say \\\"hi\\\"\", @ToAssistant(\"A\\\\B\\n\\u4e2d\\ud83d\\ude80, ]) @Run()\"))\nroot = Stack([cta, cta], \"row\")"
+    let .Some(nodes) = gen_openui(doc) else { assert false; return }
+    let items = std.buf.view_of(nodes)
+    assert items.len == 3 && items[0].kind == .Row
+    assert items[1].text == "Say \"hi\"" && items[1].payload == "A\\B\n中🚀, ]) @Run()"
+    assert items[2].payload == items[1].payload && items[2].depth == 1
+}
+
+test "OpenUI accepts the first declaration and native display extensions" {
+    let doc = "view = Stack([Title(\"Status\"), Badge(\"New\"), Divider(), Caption(\"Today\"), Progress(0.65), TextContent(\"Note\", \"small\")], \"column\")"
+    let .Some(nodes) = gen_openui(doc) else { assert false; return }
+    let items = std.buf.view_of(nodes)
+    assert items.len == 7 && items[0].kind == .Stack && items[1].kind == .Title
+    assert items[2].kind == .Badge && items[3].kind == .Divider && items[4].kind == .Caption
+    assert items[5].kind == .Progress && items[5].value == 0.65f32
+    assert items[6].kind == .Caption
+}
+
+test "OpenUI rejects unknown syntax cycles incomplete data and executable actions" {
+    for doc in [
+        "", "root = ", "root = Unlisted(\"abc\")", "root = Stack([missing])",
+        "root = Stack([card])\ncard = Card([root])", "a = b\nb = a", "root = root",
+        "root = Title(\"x\")\nroot = Title(\"y\")", "root = Divider()\nhidden = Run()",
+        "root = Stack([Title(\"unfinished\")", "root = Caption(\"unterminated)",
+        "root = Title(\"bad\\q\")", "root = TextContent(\"x\", \"unlisted\")",
+        "root = Stack([Title(\"x\"),])", "root = Buttons([Title(\"x\")])",
+        "root = Progress(1.1)", "root = Progress(-1)", "root = Progress(NaN)", "root = Progress(0.3x)",
+        "root = Divider() + Divider()", "root = Button(\"Open\", @Navigate(\"example\"))",
+        "root = Button(\"Do\", @ToAssistant(@Run()))", "root = Button(\"Do\", @ToAssistant(\"x\"), \"other\")"
+    ] {
+        assert gen_openui(doc) is .None
+    }
+}
+
+test "OpenUI bounds expanded nodes depth and text across repeated references" {
+    let opens = std.text.repeat("Stack([", 7)
+    let closes = std.text.repeat("])", 7)
+    let deep = "${opens}Divider()$closes"
+    assert gen_openui("root = $deep") is .Some(_)
+    assert gen_openui("root = Stack([$deep])") is .None
+    let copies = std.text.repeat("a,", 62)
+    let wide = "${copies}a"
+    assert gen_openui("root = Stack([$wide])\na = Divider()") is .Some(_)
+    assert gen_openui("root = Stack([$wide,a])\na = Divider()") is .None
+    let label = std.text.repeat("x", 1024)
+    assert gen_openui("root = Stack([$wide])\na = Caption(\"$label\")") is .None
+}

@@ -1,0 +1,141 @@
+namespace dracula
+
+priv fn section_model() -> GridModel {
+    let m = GridModel.new()
+    m.replace([GridColumn { label: "File", editable: true }], ["Ada", "Bea", "Cam", "Del", "Eve", "Fay"])
+    assert m.set_row_heights([44.0, 24.0, 56.0, 32.0, 36.0, 44.0])
+    assert m.set_sections(["A", "A", "B", "B", "B", ""])
+    m
+}
+
+test "grid row offsets locate partial edges, sections and page boundaries" {
+    let m = section_model()
+    let a = m.row_window(3)
+    assert a.first == 0 && a.end == 3 && a.height == 96.0 && a.limit == 188.0
+    assert m.row_top(0) == 24.0 && m.row_top(1) == 68.0 && m.row_top(2) == 116.0
+    assert m.row_at(67.5) == 0 && m.row_at(68.0) == 1 && m.row_at(92.0) == 2
+    assert m.row_at(283.5) == 5 && m.row_at(900.0) == 5
+    m.offset = 76.0
+    let b = m.row_window(3)
+    assert b.first == 1 && b.end == 3
+    assert b.pinned is .Some(sticky) && sticky.row == 0 && sticky.y == -8.0
+    assert m.set_sections(["甲", "甲", "乙", "乙", "乙", ""]) && m.offset == 76.0
+    assert m.set_row_heights([60.0, 24.0, 56.0, 32.0, 36.0, 44.0]) && m.offset == 92.0
+    assert m.set_row_heights([44.0, 24.0, 56.0, 32.0, 36.0, 44.0]) && m.offset == 76.0
+    assert m.reveal_row(0, 3) && m.offset == 0.0
+    assert m.reveal_row(5, 3) && m.offset == 188.0
+    assert m.reveal_row(2, 3) && m.offset == 92.0
+    assert !m.reveal_row(9, 3) && m.offset == 92.0
+    m.paginate(3)
+    m.go(2)
+    assert m.row_top(0) == 24.0 && m.row_top(2) == 92.0
+    assert !m.reveal_row(2, 3) && m.offset == 0.0
+    assert m.reveal_row(5, 3) && m.offset == 40.0
+    m.find("no matches")
+    let empty = m.row_window(3)
+    assert empty.first == 0 && empty.end == 0 && empty.pinned is .None && empty.limit == 0.0
+}
+
+test "grid heights follow data through sorting, filtering, edits, movement and replacement" {
+    let m = section_model()
+    m.sort_by(0)
+    assert m.begin_edit(0, 0)
+    m.editor.set("Zed")
+    assert m.commit_edit()
+    assert m.rows[5] == 0 && m.offset == m.row_start_offset(5)
+    assert m.offset == 240.0 && m.block_top(6) == 308.0
+    m.find("e")
+    assert m.rows.len() == 4 && m.rows[3] == 0
+    assert m.block_top(4) == 208.0
+    assert m.set_sort([])
+    assert m.move_row(0, 4)
+    assert m.rows[3] == 0 && m.row_top(3) == 164.0
+    m.replace([GridColumn { label: "File" }], ["Only"])
+    assert m.row_height(0) == 32.0 && m.row_top(0) == 0.0 && m.row_ends.is_empty()
+}
+
+test "grid row sizing validates all dimensions before replacing an index and measures the tallest cell" {
+    let m = section_model()
+    m.offset = 55.0
+    assert !m.set_row_height(23.0) && !m.set_row_height(4096.5)
+    assert !m.set_row_heights([42.0]) && !m.set_sections(["Unmatched"])
+    assert !m.set_row_heights([42.0, 55.0, 44.0, 48.0, 45.0, 0.0])
+    assert m.offset == 55.0 && m.row_top(1) == 68.0
+    assert m.set_sections([]) && m.set_row_height(24.0)
+    assert m.row_ends.is_empty() && m.row_top(4) == 96.0
+    // A partial first row still leaves room to see part of a fifth row.
+    assert m.offset > 0.0 && m.offset < 24.0 && m.row_window(3).end == 5
+    m.offset = 0.0
+    assert m.row_window(3).end == 4
+    m.replace([GridColumn { label: "A" }, GridColumn { label: "B" }], ["abc", "def", "ghi"])
+    let spec = GridSpec { width: 420.0 }
+    let measured = m.measure_rows(spec) { row, col, text, width =>
+        if col == 1 && text == "def" && width > 0.0 { 52.5f32 }
+        else if row == 1 { 30.0f32 } else { 34.0f32 }
+    }
+    assert measured && m.row_height(0) == 52.5 && m.row_height(1) == 32.0
+    let rejected = m.measure_rows(spec) { row, _, _, _ => if row == 1 { -1.0f32 } else { 88.0f32 } }
+    assert !rejected && m.row_height(0) == 52.5
+    assert m.set_row_heights([]) && m.scroll_limit(2) == 0.0
+}
+
+priv fn height_draw(m: GridModel, mut v: ui.View<GridChange>) {
+    advanced_grid(mut v, palette(false), "records", m, GridSpec { width: 360.0, visible: 3, ranges: true }) { move e => move e }
+}
+
+priv fn height_update(mut m: GridModel, move event: GridChange, move cmds: ui.Cmds<GridChange>) -> ui.Cmds<GridChange> {
+    update_grid_with(mut m, mut cmds, move event) { move e => move e }
+    cmds
+}
+
+priv fn height_frame(mut w: ui.Scene<GridChange>, m: GridModel) {
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(m, mut sh, ui.OutlineText {}, height_draw)
+}
+
+priv fn height_input(mut w: ui.Scene<GridChange>, mut m: GridModel, event: ui.Input) {
+    w.input_with(mut m, event, height_draw, height_update)
+    height_frame(mut w, m)
+}
+
+test "grid sticky section repels the next header and never activates covered cells" {
+    let w = ui.Scene.open<GridChange>(240, 360.0, 310.0)
+    w.prefer(.Instant)
+    let m = section_model()
+    height_frame(mut w, m)
+    let list = ui.key("records").child("grid").child("body").child("rows")
+    let base = w.rect_of(list) ?? ui.Rect.zero()
+    let first = w.rect_of(list.index(0)) ?? ui.Rect.zero()
+    assert first.y == base.y + 24.0 && first.h == 44.0
+    // Only the top of the second heading is visible, not its data.
+    assert w.rect_of(list.child("section-2")) is .Some(_)
+    assert w.rect_of(list.index(2)) is .None && w.rect_of(list.index(3)) is .None
+    m.offset = 76.0
+    w.invalidate()
+    height_frame(mut w, m)
+    let a = w.rect_of(list.child("section-0")) ?? ui.Rect.zero()
+    let b = w.rect_of(list.child("section-2")) ?? ui.Rect.zero()
+    assert a.h == 24.0 && b.h == 24.0 && a.y + a.h == b.y && b.y == base.y + 16.0
+    assert w.rect_of(list.index(1)) is .None
+    assert w.a11y.node(list.index(1).child("cells").child("check")) is .None
+    let cam = w.rect_of(list.index(2)) ?? ui.Rect.zero()
+    assert cam.y == base.y + 40.0
+    m.offset = 120.0
+    w.invalidate()
+    height_frame(mut w, m)
+    let pinned = w.rect_of(list.child("section-2")) ?? ui.Rect.zero()
+    assert pinned.y == base.y && w.rect_of(list.child("section-0")) is .None
+    let x = base.x + 88.0
+    height_input(mut w, mut m, .Down { x, y: base.y + 10.0 })
+    height_input(mut w, mut m, .Up { x, y: base.y + 10.0 })
+    assert m.state.selected is .None
+    height_input(mut w, mut m, .Down { x, y: base.y + 38.0 })
+    height_input(mut w, mut m, .Up { x, y: base.y + 38.0 })
+    assert m.state.selected == .Some(2)
+    height_input(mut w, mut m, .Key { key: .Up })
+    assert m.state.selected == .Some(1) && m.offset == 44.0
+    height_input(mut w, mut m, .Key { key: .PageDown })
+    assert m.state.selected == .Some(2) && m.offset == 76.0
+    height_input(mut w, mut m, .Key { key: .End })
+    assert w.focused() == list.index(2).child("cells").child("col-0")
+}

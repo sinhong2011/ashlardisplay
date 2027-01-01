@@ -1,0 +1,105 @@
+namespace dracula
+
+@derive(Copy)
+priv struct DisclosureState {
+    open: bool = false
+    section: Option<u64> = .Some(0)
+}
+
+@derive(Copy)
+priv enum DisclosureMsg { Toggle, Section(Option<u64>) }
+
+priv fn disclosure_draw(s: DisclosureState, mut v: ui.View<DisclosureMsg>) {
+    let p = palette(false)
+    v.col("test", ui.Box {}) { mut v =>
+        collapsible(mut v, p, "file", "Details", "One line\nTwo lines\nThree lines", s.open, .Toggle)
+        accordion(mut v, p, "faq", ["One", "Two"], ["First", "Second"], s.section) { n => .Section(n) }
+    }
+}
+
+priv fn disclosure_update(mut s: DisclosureState, move msg: DisclosureMsg,
+    move cmds: ui.Cmds<DisclosureMsg>) -> ui.Cmds<DisclosureMsg> {
+    match msg {
+        .Toggle => s.open = !s.open
+        .Section(n) => s.section = n
+    }
+    cmds
+}
+
+priv fn disclosure_frame(mut scene: ui.Scene<DisclosureMsg>, mut s: DisclosureState, ms: u64) {
+    let sh = ui.FakeShell {}
+    scene.input_with(mut s, .Tick { now_ns: ms * 1000000 }, disclosure_draw, disclosure_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, disclosure_draw)
+}
+
+test "disclosure multiline reflow is continuous in both directions and keeps its trigger fixed" {
+    let scene = ui.Scene.open<DisclosureMsg>(64, 250.0, 400.0)
+    scene.prefer(.Full)
+    let s = DisclosureState {}
+    let file = ui.key("test").child("file")
+    let toggle = file.child("toggle")
+    let faq = ui.key("test").child("faq")
+    disclosure_frame(mut scene, mut s, 1)
+    let .Some(start) = scene.rect_of(toggle) else { assert false; return }
+    assert scene.rect_of(faq) is .Some(r) && r.y == 40.0
+    ui.dispatch_with(mut scene, mut s, .Toggle, disclosure_draw, disclosure_update)
+    disclosure_frame(mut scene, mut s, 1)
+    assert scene.a11y.speak(toggle) == "Details, button, expanded"
+    assert scene.rect_of(faq) is .Some(r) && r.y < 41.0
+    disclosure_frame(mut scene, mut s, 41)
+    let .Some(opening) = scene.rect_of(faq) else { assert false; return }
+    assert opening.y > 41.0
+    assert scene.rect_of(toggle) is .Some(hit) && hit == start
+    disclosure_frame(mut scene, mut s, 1000)
+    let .Some(settled) = scene.rect_of(faq) else { assert false; return }
+    assert settled.y > 90.0 && settled.y > opening.y
+    assert !scene.wants_frame_now()
+    ui.dispatch_with(mut scene, mut s, .Toggle, disclosure_draw, disclosure_update)
+    disclosure_frame(mut scene, mut s, 1000)
+    assert scene.a11y.node(file.child("body").child("detail")) is .None
+    assert scene.a11y.speak(toggle) == "Details, button"
+    disclosure_frame(mut scene, mut s, 1040)
+    assert scene.rect_of(faq) is .Some(r) && r.y < settled.y && r.y > 40.0
+    disclosure_frame(mut scene, mut s, 1250)
+    assert scene.rect_of(file.child("body")) is .None
+    disclosure_frame(mut scene, mut s, 2000)
+    assert scene.rect_of(faq) is .Some(r) && r.y == 40.0
+    assert scene.rect_of(file.child("body")) is .None && !scene.wants_frame_now()
+}
+
+test "disclosure accordion moves a sibling continuously and can reverse in flight" {
+    let scene = ui.Scene.open<DisclosureMsg>(64, 250.0, 400.0)
+    scene.prefer(.Full)
+    let s = DisclosureState {}
+    let faq = ui.key("test").child("faq")
+    let second = faq.child("header-1")
+    disclosure_frame(mut scene, mut s, 1)
+    let .Some(start) = scene.rect_of(second) else { assert false; return }
+    let .Some(initial) = scene.rect_of(faq) else { assert false; return }
+    ui.dispatch_with(mut scene, mut s, .Section(.Some(1)), disclosure_draw, disclosure_update)
+    disclosure_frame(mut scene, mut s, 1)
+    disclosure_frame(mut scene, mut s, 41)
+    let .Some(changing) = scene.rect_of(second) else { assert false; return }
+    assert changing.y < start.y && changing.y > initial.y + 44.0
+    assert scene.rect_of(faq) is .Some(r) && std.f32.abs(r.h - initial.h) < 1.0
+    assert scene.a11y.speak(second) == "Two, button, expanded"
+    ui.dispatch_with(mut scene, mut s, .Section(.Some(0)), disclosure_draw, disclosure_update)
+    disclosure_frame(mut scene, mut s, 41)
+    assert scene.rect_of(second) is .Some(r) && r.y == changing.y
+    disclosure_frame(mut scene, mut s, 1000)
+    assert scene.rect_of(second) is .Some(r) && r == start
+    assert !scene.wants_frame_now()
+}
+
+test "disclosure reduced and instant preferences snap to the new layout" {
+    for pref in [ui.MotionPref.Reduced, ui.MotionPref.Instant] {
+        let scene = ui.Scene.open<DisclosureMsg>(64, 250.0, 400.0)
+        scene.prefer(pref)
+        let s = DisclosureState {}
+        disclosure_frame(mut scene, mut s, 1)
+        ui.dispatch_with(mut scene, mut s, .Toggle, disclosure_draw, disclosure_update)
+        disclosure_frame(mut scene, mut s, 1)
+        assert scene.rect_of(ui.key("test").child("file")) is .Some(r) && r.h > 90.0
+        assert !scene.wants_frame_now()
+    }
+}

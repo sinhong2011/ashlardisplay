@@ -1,0 +1,100 @@
+namespace dracula
+
+@derive(Copy)
+priv enum ShowcaseMsg { Pick(RadioPick) }
+
+priv fn showcase_update(mut selected: u64, move msg: ShowcaseMsg, move cmds: ui.Cmds<ShowcaseMsg>) -> ui.Cmds<ShowcaseMsg> {
+    match move msg {
+        .Pick(choice) => { selected = choice.index; choice.focus(mut cmds) }
+    }
+    cmds
+}
+
+priv fn showcase_demo(selected: u64, mut v: ui.View<ShowcaseMsg>) {
+    let p = palette(selected == 0)
+    v.col("test", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
+        swatch_picker(mut v, p, "colors", [p.accent, p.success, p.warning, p.danger, p.ink],
+            ["Blue", "Green", "Gold", "Red", "Ink"], selected) { choice => .Pick(choice) }
+        kbd(mut v, p, "keys", ["Ctrl", "Shift", "K"])
+        stat_card(mut v, p, "stat", StatSpec { title: "Active users", value: "1,284", change: "+12.4%", tone: .Success })
+        empty_state(mut v, p, "empty", "No messages", "Your inbox is empty.")
+        skeleton(mut v, p, "loading", 3)
+        progress_tracker(mut v, p, "steps", ["Plan", "Build", "Ship"], selected)
+    }
+}
+
+test "showcase named colors support pointer selection and wrapping keyboard focus" {
+    let scene = ui.Scene.open<ShowcaseMsg>(160, 228.0, 560.0)
+    let sh = ui.FakeShell {}
+    let selected = 1u64
+    let group = ui.key("test").child("colors")
+    let _ = scene.step_with(selected, mut sh, ui.OutlineText {}, showcase_demo)
+    assert scene.rect_of(group) is .Some(r) && r.w == 200.0 && r.h == 40.0
+    assert scene.a11y.speak(group.child("swatch-1")) == "Green, radio button, checked"
+    assert testing.click(mut scene, mut selected, group.child("swatch-4"), showcase_demo, showcase_update)
+    let _ = scene.step_with(selected, mut sh, ui.OutlineText {}, showcase_demo)
+    assert selected == 4 && !scene.focus_visible()
+    scene.input_with(mut selected, .Key { key: .Right }, showcase_demo, showcase_update)
+    let _ = scene.step_with(selected, mut sh, ui.OutlineText {}, showcase_demo)
+    assert selected == 0 && scene.focus_visible() && scene.focused() == group.child("swatch-0")
+    assert scene.a11y.speak(group.child("swatch-0")) == "Blue, radio button, checked"
+    scene.input_with(mut selected, .Key { key: .End }, showcase_demo, showcase_update)
+    assert selected == 4
+    scene.input_with(mut selected, .Key { key: .Home }, showcase_demo, showcase_update)
+    assert selected == 0
+}
+
+test "showcase shortcut and metric keep their labels at narrow widths" {
+    let scene = ui.Scene.open<ShowcaseMsg>(160, 228.0, 560.0)
+    let sh = ui.FakeShell {}
+    let root = ui.key("test")
+    let _ = scene.step_with(1u64, mut sh, ui.OutlineText {}, showcase_demo)
+    let keys = root.child("keys")
+    assert scene.rect_of(keys) is .Some(r) && r.w <= 228.0 && r.h == 32.0
+    assert scene.a11y.speak(keys.child("cap-1").child("face").child("label")) == "Shift, text"
+    let card = root.child("stat")
+    assert scene.rect_of(card) is .Some(r) && r.w == 228.0 && r.h == 100.0
+    assert scene.a11y.speak(card.child("title")) == "Active users, text"
+    assert scene.a11y.speak(card.child("reading").child("change").child("label")) == "+12.4%, text"
+}
+
+test "showcase empty message is readable and the skeleton is decorative" {
+    let scene = ui.Scene.open<ShowcaseMsg>(160, 228.0, 560.0)
+    let sh = ui.FakeShell {}
+    let root = ui.key("test")
+    let _ = scene.step_with(0u64, mut sh, ui.OutlineText {}, showcase_demo)
+    let empty = root.child("empty")
+    assert scene.rect_of(empty) is .Some(r) && r.h == 106.0
+    assert scene.a11y.speak(empty.child("detail")) == "Your inbox is empty., text"
+    let loading = root.child("loading")
+    assert scene.rect_of(loading) is .Some(r) && r.h == 78.0
+    assert scene.a11y.node(loading.child("avatar")) is .None
+    assert scene.rect_of(loading.child("text").child("line-2").child("fill")) is .Some(r) && r.h == 10.0 && r.w > 0.0
+    assert scene.rect_of(loading.child("text").child("line-3")) is .None
+}
+
+test "showcase progress distinguishes complete current and pending steps" {
+    let scene = ui.Scene.open<ShowcaseMsg>(160, 228.0, 560.0)
+    let sh = ui.FakeShell {}
+    let steps = ui.key("test").child("steps")
+    let _ = scene.step_with(1u64, mut sh, ui.OutlineText {}, showcase_demo)
+    assert scene.rect_of(steps) is .Some(r) && r.h == 114.0
+    assert scene.a11y.node(steps.child("step-0").child("label")) is .Some(a) && (a.flags & ui.CHECKED) != 0
+    assert scene.a11y.node(steps.child("step-1").child("label")) is .Some(a) && (a.flags & ui.SELECTED) != 0
+    assert scene.a11y.speak(steps.child("step-2").child("label")) == "Ship, text"
+    scene.invalidate()
+    let _ = scene.step_with(9u64, mut sh, ui.OutlineText {}, showcase_demo)
+    assert scene.a11y.node(steps.child("step-2").child("label")) is .Some(a) && (a.flags & ui.CHECKED) != 0
+    assert scene.a11y.speak(ui.key("test").child("colors").child("swatch-4")) == "Ink, radio button, checked"
+}
+
+test "showcase empty collections and mismatched color names produce no controls" {
+    let v = ui.View.empty<ShowcaseMsg>(228.0, 560.0)
+    let p = palette(false)
+    swatch_picker(mut v, p, "colors", [p.ink, p.accent], ["Ink"], 0) { choice => .Pick(choice) }
+    swatch_picker(mut v, p, "none", [], [], 0) { choice => .Pick(choice) }
+    kbd(mut v, p, "keys", [])
+    skeleton(mut v, p, "loading", 0)
+    progress_tracker(mut v, p, "steps", [], 0)
+    assert v.node_count() == 0
+}

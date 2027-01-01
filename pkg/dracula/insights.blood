@@ -1,0 +1,233 @@
+namespace dracula
+
+// The native and browser painters both support lines and arcs. Bound the
+// compact chart series so even a full heatmap fits in one Blood canvas.
+priv fn insight_size(size: ui.Size) -> bool {
+    std.f32.is_finite(size.w) && std.f32.is_finite(size.h) && size.w >= 12.0 && size.h >= 12.0
+}
+
+priv fn insight_series<Msg>(mut v: ui.View<Msg>, key: str, values: [u64], shares: bool) -> [f32; 64] {
+    let series: [f32; 64] = [0.0; 64]
+    let scale = 0.0f32
+    for value in values {
+        let x = value.to_f32()
+        scale = if shares { scale + x } else { std.f32.max(scale, x) }
+    }
+    let total = 0.0f32
+    for i in 0u64..values.len {
+        let ratio = if scale > 0.0 { values[i].to_f32() / scale } else { 0.0f32 }
+        let level = ui.clamp01(animated_value(mut v, "chart:${key}:${i}", ratio, .Pane))
+        series[i] = level
+        total += level
+    }
+    // Interrupted springs can land at slightly different times. Renormalize
+    // the slices on every frame, keeping the far edge and seam stationary.
+    if shares && total > 0.0 {
+        for i in 0u64..values.len { series[i] = series[i] / total }
+    }
+    series
+}
+
+priv fn insight_grid(mut c: ui.canvas.Ctx, p: Palette) {
+    let h = c.bounds.h
+    for i in 0u64..4u64 {
+        let y = 5.0 + (h - 10.0) * i.to_f32() / 3.0
+        let ink = if i == 3 { p.line } else { p.line.scale_alpha(0.58) }
+        c.line(ui.canvas.Pt.new(1.0, y), ui.canvas.Pt.new(c.bounds.w - 1.0, y), ui.canvas.StrokeStyle { ink })
+    }
+}
+
+// A straight body with rounded ends. Keep the upper edge of a small column
+// rounded without inadvertently making the value taller than its neighbors.
+priv fn insight_box(mut c: ui.canvas.Ctx, ink: ui.Color, x: f32, y: f32, w: f32, h: f32, radius: f32, flat_base: bool) {
+    if !(w > 0.0 && h > 0.0) { return }
+    let r = std.f32.min(radius, std.f32.min(w, h) * 0.48)
+    let bottom = if flat_base { y + h } else { y + h - r }
+    let mid = x + w * 0.5
+    c.line(ui.canvas.Pt.new(mid, y + r), ui.canvas.Pt.new(mid, bottom), ui.canvas.StrokeStyle { ink, width: w })
+    let pen = ui.canvas.StrokeStyle { ink, width: r * 2.0, caps: ui.CAP_ROUND }
+    c.line(ui.canvas.Pt.new(x + r, y + r), ui.canvas.Pt.new(x + w - r, y + r), pen)
+    if !flat_base { c.line(ui.canvas.Pt.new(x + r, bottom), ui.canvas.Pt.new(x + w - r, bottom), pen) }
+}
+
+/// Up to 64 columns, normalized to their maximum. Peak values use the
+/// strongest accent. Empty and all-zero series retain the scale guides.
+pub fn bar_chart<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, size: ui.Size, values: [u64]) {
+    if !insight_size(size) || values.len > 64 { return }
+    let n = values.len
+    let series = insight_series(mut v, key, values, false)
+    v.canvas_static(key, size) { mut c =>
+        insight_grid(mut c, p)
+        if n > 0 {
+            let step = size.w / n.to_f32()
+            let width = std.f32.min(32.0, step * 0.61)
+            for i in 0u64..n {
+                let height = series[i] * (size.h - 10.0)
+                let x = step * (i.to_f32() + 0.5) - width * 0.5
+                let ink = ui.Color.over_srgb(p.surface, p.accent, 0.44 + series[i] * 0.56)
+                insight_box(mut c, ink, x, size.h - 5.0 - height, width, height, 4.0, true)
+            }
+        }
+    }
+}
+
+priv fn insight_point(mut c: ui.canvas.Ctx, at: ui.canvas.Pt, ink: ui.Color, d: f32) {
+    c.line(at, at.translate(0.01, 0.0), ui.canvas.StrokeStyle { ink, width: d, caps: ui.CAP_ROUND })
+}
+
+// Clip a horizontal scan line against the piecewise linear data. One stroke
+// per contiguous run avoids relying on the browser drawing gradient triangles.
+priv fn area_fill(mut c: ui.canvas.Ctx, p: Palette, series: [f32], step: f32) {
+    let rows = std.num.min(36u64, (ui.canvas.CTX_STROKES - series.len - 6) / ((series.len + 1) / 2))
+    let dy = (c.bounds.h - 10.0) / rows.to_f32()
+    for row in 0u64..rows {
+        let level = (row.to_f32() + 0.5) / rows.to_f32()
+        let y = c.bounds.h - 5.0 - dy * (row.to_f32() + 0.5)
+        let ink = ui.Color.over_srgb(p.surface, p.accent, 0.05 + 0.28 * level)
+        let pen = ui.canvas.StrokeStyle { ink, width: dy + 0.7 }
+        let start = 5.0f32
+        for i in 1u64..series.len {
+            let a = series[i - 1]
+            let b = series[i]
+            if (a >= level) == (b >= level) { continue }
+            let x = 5.0 + step * ((i - 1).to_f32() + (level - a) / (b - a))
+            if a >= level {
+                c.line(ui.canvas.Pt.new(start, y), ui.canvas.Pt.new(x, y), pen)
+            } else { start = x }
+        }
+        if series[series.len - 1] >= level {
+            c.line(ui.canvas.Pt.new(start, y), ui.canvas.Pt.new(c.bounds.w - 5.0, y), pen)
+        }
+    }
+}
+
+/// A zero-based area trace with a marked endpoint. Accepts up to 64 values.
+/// A single sample is centered. Empty data shows just the guides.
+pub fn area_chart<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, size: ui.Size, values: [u64]) {
+    if !insight_size(size) || values.len > 64 { return }
+    let n = values.len
+    let series = insight_series(mut v, key, values, false)
+    v.canvas_static(key, size) { mut c =>
+        insight_grid(mut c, p)
+        if n > 0 {
+            let step = (size.w - 10.0) / std.num.max(1u64, n - 1).to_f32()
+            if n > 1 { area_fill(mut c, p, series[0..n], step) }
+            let pen = ui.canvas.StrokeStyle { ink: p.accent, width: 2.5, caps: ui.CAP_ROUND }
+            let last = ui.canvas.Pt.new(0.0, 0.0)
+            for i in 0u64..n {
+                let x = if n == 1 { size.w * 0.5 } else { 5.0 + i.to_f32() * step }
+                let at = ui.canvas.Pt.new(x, size.h - 5.0 - series[i] * (size.h - 10.0))
+                if i > 0 { c.line(last, at, pen) }
+                last = at
+            }
+            insight_point(mut c, last, p.surface, 10.0)
+            insight_point(mut c, last, p.accent, 6.0)
+        }
+    }
+}
+
+priv fn insight_ink(p: Palette, i: u64) -> ui.Color {
+    match i % 4 { 0 => p.accent, 1 => p.success, 2 => p.warning, _ => p.danger }
+}
+
+priv fn insight_segments(mut c: ui.canvas.Ctx, p: Palette, series: [f32], ring: bool) {
+    let w = c.bounds.w
+    let h = c.bounds.h
+    let center = ui.canvas.Pt.new(w * 0.5, h * 0.5)
+    let radius = std.f32.min(w, h) * 0.407
+    let width = radius * 0.40
+    let tau = 6.2831853f32
+    let start = -1.5707963f32
+    let filled = 0u64
+    for x in series { if x > 0.0 { filled += 1 } }
+    if filled == 0 {
+        if ring { c.arc(center, radius, start, start + tau, ui.canvas.StrokeStyle { ink: p.line, width }) }
+        else { insight_box(mut c, p.line, 0.0, 0.0, w, h, 5.0, false) }
+        return
+    }
+    let split = filled > 1
+    let cursor = 0.0f32
+    for i in 0u64..series.len {
+        if !(series[i] > 0.0) { continue }
+        let next = ui.clamp01(cursor + series[i])
+        let ink = insight_ink(p, i)
+        if ring {
+            let pad = if split { std.f32.min(1.5 / radius, series[i] * tau * 0.12) } else { 0.0f32 }
+            c.arc(center, radius, start + tau * cursor + pad, start + tau * next - pad, ui.canvas.StrokeStyle { ink, width })
+        } else {
+            let pad = std.f32.min(1.5, series[i] * w * 0.12)
+            let left = if cursor == 0.0 { 0.0f32 } else { pad }
+            let right = if filled == 1 { 0.0f32 } else { pad }
+            insight_box(mut c, ink, cursor * w + left, 0.0, (next - cursor) * w - left - right, h, 5.0, false)
+        }
+        cursor = next
+        filled -= 1
+    }
+}
+
+/// Clockwise shares from twelve o'clock. Colors repeat in accent, success,
+/// warning, danger order. Zero entries keep their color index. Up to 64 shares.
+pub fn donut_chart<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, size: ui.Size, values: [u64]) {
+    if !insight_size(size) || values.len > 64 { return }
+    let n = values.len
+    let series = insight_series(mut v, key, values, true)
+    v.canvas_static(key, size) { mut c => insight_segments(mut c, p, series[0..n], true) }
+}
+
+/// A left-to-right proportion bar for up to 64 shares, in the same palette
+/// order as donut_chart. Zero totals show an empty track.
+pub fn breakdown_chart<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, size: ui.Size, values: [u64]) {
+    if !insight_size(size) || values.len > 64 { return }
+    let n = values.len
+    let series = insight_series(mut v, key, values, true)
+    v.canvas_static(key, size) { mut c => insight_segments(mut c, p, series[0..n], false) }
+}
+
+/// A row-major intensity map for up to 64 cells. An incomplete last row
+/// is left open. No values or zero columns produce a blank canvas.
+pub fn heatmap<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, size: ui.Size, values: [u64], columns: u64) {
+    if !insight_size(size) || values.len > 64 { return }
+    let n = values.len
+    let series = insight_series(mut v, key, values, false)
+    v.canvas_static(key, size) { mut c =>
+        if n > 0 && columns > 0 {
+            let rows = 1 + (n - 1) / columns
+            let dx = size.w / columns.to_f32()
+            let dy = size.h / rows.to_f32()
+            let gap = std.f32.min(4.0, 0.20 * std.f32.min(dx, dy))
+            for i in 0u64..n {
+                let x = (i % columns).to_f32() * dx + gap * 0.5
+                let y = (i / columns).to_f32() * dy + gap * 0.5
+                let ink = ui.Color.over_srgb(p.surface, p.accent, 0.10 + 0.90 * series[i])
+                insight_box(mut c, ink, x, y, dx - gap, dy - gap, 3.0, false)
+            }
+        }
+    }
+}
+
+/// A semicircular meter with eleven ticks. The caller can overlay a localized
+/// value in the open center. Invalid totals produce an empty, finite range.
+pub fn gauge<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, size: ui.Size, value: f32, total: f32) {
+    if !insight_size(size) { return }
+    let valid = std.f32.is_finite(total) && total > 0.0
+    let limit = if valid { total } else { 1.0f32 }
+    let current = if valid && std.f32.is_finite(value) { std.f32.clamp(value, 0.0, total) } else { 0.0f32 }
+    let ratio = ui.clamp01(animated_value(mut v, "gauge:${key}", current / limit, .Pane))
+    v.canvas_static(key, size) { mut c =>
+        let pi = 3.1415927f32
+        let r = std.f32.min(size.w * 0.44, size.h * 0.78)
+        let center = ui.canvas.Pt.new(size.w * 0.5, size.h * 0.5 + r * 0.5)
+        let track = ui.canvas.StrokeStyle { ink: p.line, width: r * 0.20, caps: ui.CAP_ROUND }
+        c.arc(center, r, pi, pi * 2.0, track)
+        if ratio > 0.0 { c.arc(center, r, pi, pi * (1.0 + ratio), ui.canvas.StrokeStyle { ink: p.accent, ..track }) }
+        for i in 0u64..11u64 {
+            let angle = pi * (1.0 + i.to_f32() * 0.1)
+            let arm = center.translate(r, 0.0).rotate(center, angle)
+            let inside = if i % 5 == 0 { 0.70f32 } else { 0.75f32 }
+            let ink = if i.to_f32() * 0.1 <= ratio { p.accent } else { p.muted }
+            c.line(arm.scale(center, inside, inside), arm.scale(center, 0.81, 0.81),
+                ui.canvas.StrokeStyle { ink, width: 1.4, caps: ui.CAP_ROUND })
+        }
+    }
+    v.describe_range(current, 0.0, limit)
+}

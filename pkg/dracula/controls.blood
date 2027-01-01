@@ -3,18 +3,20 @@ namespace dracula
 /// A determinate progress meter. Zero or negative totals draw an empty track.
 pub fn progress_ring<Msg>(
     mut v: ui.View<Msg>, key: str, size: ui.Size, track: ui.Color, ink: ui.Color,
-    value: f32, total: f32 = 1.0, width: f32 = 3.0,
+    value: f32, total: f32 = 1.0, width: f32 = 3.0, live: bool = false,
 ) {
-    let limit = if total > 0.0 { total } else { 1.0f32 }
-    let current = if total > 0.0 { std.f32.clamp(value, 0.0, total) } else { 0.0f32 }
+    let valid = total > 0.0 && std.f32.is_finite(total) && std.f32.is_finite(value)
+    let limit = if valid { total } else { 1.0f32 }
+    let current = if valid { std.f32.clamp(value, 0.0, total) } else { 0.0f32 }
+    let ratio = meter_ratio(mut v, key, value, total, live)
     let mid = ui.canvas.Pt.new(size.w * 0.5, size.h * 0.5)
     let r = std.f32.max(1.0, std.f32.min(mid.x, mid.y) - width)
     v.canvas_static(key, size) { mut c =>
         let start = -1.5707963f32
         let sweep = 6.2831853f32
         c.arc(mid, r, start, start + sweep, ui.canvas.StrokeStyle { ink: track, width })
-        if current > 0.0 {
-            c.arc(mid, r, start, start + sweep * (current / limit),
+        if ratio > 0.0 {
+            c.arc(mid, r, start, start + sweep * ratio,
                 ui.canvas.StrokeStyle { ink, width, caps: ui.CAP_ROUND })
         }
     }

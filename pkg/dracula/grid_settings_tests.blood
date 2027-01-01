@@ -1,0 +1,120 @@
+namespace dracula
+
+test "grid settings round trip by ID across locale and schema changes" {
+    let first = GridModel.new()
+    first.replace([
+        GridColumn { label: "File", id: "name" },
+        GridColumn { label: "KB" },
+        GridColumn { label: "Deleted", id: "old" },
+        GridColumn { label: "Type", id: "kind" }
+    ], [])
+    assert first.move_column(3, 0)
+    first.column_widths = [128.5, 0.0, 73.0, 99.0]
+    let text = std.json.encode(first.column_settings())
+    let saved = std.json.decode<GridSettings>(text) catch { std.json.Bad { .. } => { assert false; return } }
+    assert saved.columns.len() == 4 && saved.columns[0].id == "kind"
+    assert saved.columns[1].id == "name" && saved.columns[1].width == 128.5
+    let m = GridModel.new()
+    m.replace([
+        GridColumn { label: "檔案", id: "name", max_width: 120.0 },
+        GridColumn { label: "#", fixed: true, width: 46.0 },
+        GridColumn { label: "KB", numeric: true },
+        GridColumn { label: "日期", id: "date" },
+        GridColumn { label: "類型", id: "kind", min_width: 105.0 }
+    ], ["Report", "1", "17", "2026", "PDF"])
+    m.column_widths = [56.0, 0.0, 50.0, 90.0, 0.0]
+    m.choose(0, 2, false)
+    m.toggle(0)
+    assert m.restore_columns(saved) == 3
+    assert m.column_at(0) == 4 && m.column_at(1) == 1 && m.column_at(2) == 0
+    assert m.column_at(3) == 3 && m.column_at(4) == 2
+    assert m.column_widths[0] == 120.0 && m.column_widths[4] == 105.0
+    assert m.column_widths[1] == 0.0 && m.column_widths[2] == 0.0 && m.column_widths[3] == 90.0
+    assert m.cell_selected(0, 2) && m.selected_tsv() == "17" && m.checked[0]
+    let once = std.json.encode(m.column_settings())
+    assert m.restore_columns(saved) == 3 && std.json.encode(m.column_settings()) == once
+}
+
+test "grid settings do not guess which duplicate or fixed ID to change" {
+    let m = GridModel.new()
+    assert m.column_settings().columns.is_empty() && m.restore_columns(GridSettings {}) == 0
+    m.replace([
+        GridColumn { label: "same" },
+        GridColumn { label: "Other", id: "same" },
+        GridColumn { label: " " },
+        GridColumn { label: "Fixed", fixed: true },
+        GridColumn { label: "A" },
+        GridColumn { label: "B" }
+    ], [])
+    let saved = m.column_settings()
+    assert saved.columns.len() == 2 && saved.columns[0].id == "A" && saved.columns[1].id == "B"
+    let changes = GridSettings { columns: [
+        GridColumnSetting { id: "B", width: 65.0 },
+        GridColumnSetting { id: "same", width: 65.0 },
+        GridColumnSetting { id: "Fixed", width: 80.0 },
+        GridColumnSetting { id: " ", width: 50.0 },
+        GridColumnSetting { id: "A", width: 78.0 },
+        GridColumnSetting { id: "A", width: 96.0 }
+    ] }
+    assert m.restore_columns(changes) == 1
+    for col in 0u64..6u64 {
+        assert m.column_at(col) == col
+        assert m.column_widths[col] == (if col == 5 { 65.0f32 } else { 0.0f32 })
+    }
+}
+
+test "grid settings ignore invalid overrides and preserve in-progress resize until a match" {
+    let m = GridModel.new()
+    m.replace([GridColumn { label: "A" }, GridColumn { label: "B" }, GridColumn { label: "C" }], [])
+    m.resize_col = .Some(0)
+    m.resize_before = [76.0, 0.0, 55.0]
+    m.column_widths = [94.0, 0.0, 55.0]
+    assert m.column_settings().columns[0].width == 76.0
+    let invalid = GridSettings { columns: [
+        GridColumnSetting { id: "C", width: std.f32.INFINITY },
+        GridColumnSetting { id: "missing", width: 150.0 },
+        GridColumnSetting { id: "B", width: -50.0 },
+        GridColumnSetting { id: "A", width: std.f32.NAN }
+    ] }
+    assert m.restore_columns(invalid) == 0 && m.column_widths[0] == 94.0 && m.order.is_empty()
+    assert m.resize_col == .Some(0)
+    let partial = GridSettings { columns: [GridColumnSetting { id: "B", width: 90.0 }] }
+    assert m.restore_columns(partial) == 1
+    assert m.resize_col is .None && m.column_widths[0] == 76.0 && m.column_widths[1] == 90.0
+    m.order = [1, 1, 2]
+    assert m.restore_columns(partial) == 0 && m.column_settings().columns.is_empty()
+}
+
+test "grid settings retain flexible shares across resize, reload and reorder" {
+    let m = GridModel.new()
+    m.replace([GridColumn { label: "A" }, GridColumn { label: "B" }, GridColumn { label: "C" }], [])
+    let initial = m.column_settings()
+    grid_adjust_width(mut m, 0, 480.0, 0.0, .Start, false)
+    grid_adjust_width(mut m, 0, 480.0, 25.0, .Move, false)
+    assert std.json.encode(m.column_settings()) == std.json.encode(initial)
+    grid_adjust_width(mut m, 0, 480.0, 25.0, .End, false)
+    assert m.move_column(2, 0)
+    let saved = std.json.encode(m.column_settings())
+    let settings = std.json.decode<GridSettings>(saved) catch { std.json.Bad { .. } => { assert false; return } }
+    assert settings.columns[0].id == "C" && settings.columns[1].share == .Some(m.widths[0])
+    let large = grid_widths(m, 960.0)
+    m.replace([GridColumn { label: "A" }, GridColumn { label: "B" }, GridColumn { label: "C" }], [])
+    assert m.restore_columns(settings) == 3 && m.column_at(0) == 2 && grid_plain(m)
+    let actual = grid_widths(m, 960.0)
+    for col in 0u64..3u64 { assert std.f32.abs(actual[col] - large[col]) < 0.001 }
+    assert m.restore_columns(initial) == 3 && m.widths.is_empty() && grid_plain(m)
+}
+
+test "grid settings scale surviving shares without taking room from unmatched columns" {
+    let m = GridModel.new()
+    m.replace([GridColumn { label: "A" }, GridColumn { label: "New" }, GridColumn { label: "B" }], [])
+    m.widths = [0.25, 0.5, 0.25]
+    let settings = GridSettings { columns: [
+        GridColumnSetting { id: "B", share: .Some(0.25) },
+        GridColumnSetting { id: "New", share: .Some(1.5) },
+        GridColumnSetting { id: "A", share: .Some(0.75) }
+    ] }
+    assert m.restore_columns(settings) == 2
+    assert m.column_at(0) == 2 && m.column_at(1) == 1 && m.column_at(2) == 0
+    assert m.widths[0] == 0.375 && m.widths[1] == 0.5 && m.widths[2] == 0.125
+}

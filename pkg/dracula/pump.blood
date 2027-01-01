@@ -1,7 +1,7 @@
 namespace dracula
 
 /// A shortcut candidate or a wheel observation after Blood routed one host event.
-/// Wheel values use the native content direction in points, as in Bloodwarden.
+/// Wheel values use the native content direction in points.
 @derive(Copy, Eq)
 pub enum PumpEvent {
     None

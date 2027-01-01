@@ -1,5 +1,16 @@
 namespace dracula
 
+test "hover fades preserve the visible fill when the other endpoint is transparent" {
+    let clear = ui.Color.clear()
+    let surface = ui.Color.from_rgb(0xf4f2ff, 0.8)
+    let ink = ui.Color.from_rgb(0x27194e, 1.0)
+    assert hover_fill(clear, surface, 0.5) == surface.with_alpha(0.4)
+    assert hover_fill(surface, clear, 0.5) == surface.with_alpha(0.4)
+    assert hover_fill(clear, surface, -0.1) == clear
+    assert hover_fill(clear, surface, 1.1) == surface
+    assert hover_fill(ink, surface, 0.5) == ui.Color.mix_srgb(ink, surface, 0.5)
+}
+
 @derive(Copy)
 priv struct Levels {
     value: i32 = 50

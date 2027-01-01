@@ -1,0 +1,30 @@
+namespace dracula
+
+/// Secondary click in window coordinates. None identifies a column header.
+/// The application owns the menu and receives stable source indexes.
+@derive(Copy)
+pub struct GridContext {
+    pub row: Option<u64>
+    pub col: u64
+    pub x: f32
+    pub y: f32
+    pub ranges: bool = false
+    pub keep_selection: bool = false
+}
+
+pub fn GridModel.prepare_context(mut m: GridModel, target: GridContext) {
+    if target.keep_selection { return }
+    let .Some(row) = target.row else { return }
+    let col = target.col
+    if !m.on_page(GridCell { row, col }) { return }
+    if target.ranges {
+        if m.cell_selected(row, col) { return }
+        m.cancel_edit()
+        if m.columns[col].row_header { m.select_rows(row) }
+        else { m.choose(row, col, false) }
+    } else if !m.checked[row] {
+        m.cancel_edit()
+        m.clear_checked()
+        m.toggle(row)
+    }
+}

@@ -1,0 +1,208 @@
+namespace dracula
+
+priv fn editable_grid() -> GridModel {
+    let m = GridModel.new()
+    m.replace([
+        GridColumn { label: "Name", editable: true },
+        GridColumn { label: "Type" },
+        GridColumn { label: "Size", numeric: true, editable: true }
+    ], ["Alpha", "PDF", "20", "Beta", "PNG", "10", "Gamma", "PDF", "30", "Delta"])
+    move m
+}
+
+test "grid editor rejects read-only and hidden cells and isolates drafts across navigation" {
+    let m = editable_grid()
+    m.paginate(2)
+    assert !m.begin_edit(0, 1) && !m.begin_edit(0, 3) && !m.begin_edit(4, 0) && !m.begin_edit(2, 0)
+    assert m.begin_edit(0, 0) && m.editor.selected() == "Alpha"
+    m.editor.set("draft")
+    assert m.begin_edit(0, 0) && m.editor.value == "draft"
+    assert m.begin_edit(1, 0)
+    m.edit_change(0, 0, ui.FieldChange { operation: .Type, selection: m.editor.selection, text: "late" })
+    assert m.editor.value == "Beta" && m.cells[0] == "Alpha"
+    m.go(2)
+    assert !m.editing(1, 0) && !m.commit_edit() && m.editor.value == ""
+    assert m.begin_edit(2, 0)
+    m.find("Alpha")
+    assert !m.editing(2, 0) && !m.begin_edit(2, 0)
+    assert m.begin_edit(0, 0)
+    m.replace([], [])
+    assert !m.commit_edit() && !m.begin_edit(0, 0)
+    m.replace([GridColumn { label: "Notes", editable: true }], ["First\r\nSecond\tline"])
+    assert m.begin_edit(0, 0) && m.editor.value == "First Second line"
+    assert m.commit_edit() && m.cells[0] == "First\r\nSecond\tline"
+}
+
+test "grid editor validates numbers before extending sparse source rows" {
+    let m = editable_grid()
+    assert m.begin_edit(3, 2) && m.editor.value == ""
+    for bad in ["", "abc", "NaN", "1e500"] {
+        m.editor.set(bad)
+        assert !m.commit_edit() && m.edit_invalid && m.editing(3, 2)
+        assert m.cells.len() == 10
+    }
+    m.editor.select_all()
+    m.edit_change(3, 2, ui.FieldChange { operation: .Paste, selection: m.editor.selection, text: "-4.25" })
+    assert !m.edit_invalid && m.commit_edit()
+    assert m.cells.len() == 12 && m.cells[9] == "Delta" && m.cells[10] == "" && m.cells[11] == "-4.25"
+    assert !m.commit_edit()
+}
+
+test "grid editor follows a sorted source row across pages and refilters without losing checks" {
+    let m = editable_grid()
+    m.paginate(2)
+    m.sort_by(2)
+    m.toggle(1)
+    m.toggle(3)
+    assert m.rows[0] == 1 && m.begin_edit(1, 2)
+    m.editor.set("40")
+    assert m.commit_edit()
+    assert m.page == 2 && m.rows[2] == 1 && m.state.selected == .Some(1) && m.state.column == 2
+    assert m.cells[5] == "40" && m.all_checked() && m.checked_count == 2
+    m.filter(.Some(2), "40")
+    assert m.rows.len() == 1 && m.begin_edit(1, 2)
+    m.editor.set("15")
+    assert m.commit_edit() && m.rows.is_empty() && !m.all_checked() && m.checked_count == 2
+    m.filter(.None, "")
+    m.find("beta")
+    assert m.begin_edit(1, 0)
+    m.editor.set("北")
+    assert m.commit_edit() && m.rows.is_empty()
+    m.find("北")
+    assert m.rows.len() == 1 && m.rows[0] == 1 && m.all_checked()
+}
+
+test "grid editor follows a reordered column and scrolls to the new sort position" {
+    let m = editable_grid()
+    m.sort_by(2)
+    assert m.begin_edit(1, 2)
+    assert m.move_column(2, 0)
+    m.editor.set("35")
+    assert m.commit_edit()
+    assert m.rows[2] == 1 && m.offset == 64.0 && m.cells[5] == "35"
+    assert m.state.column == 2 && m.column_at(0) == 2
+    m.offset = 36.5
+    assert m.begin_edit(1, 2)
+    m.editor.set("34")
+    assert m.commit_edit() && m.offset == 36.5
+}
+
+priv fn editor_draw(m: GridModel, mut v: ui.View<GridChange>) {
+    advanced_grid(mut v, palette(true), "records", m, GridSpec {
+        width: 640.0, visible: 4, ranges: true, reorderable: true
+    }) { move event => move event }
+}
+
+priv fn editor_cell(col: u64) -> ui.Id {
+    ui.key("records").child("grid").child("body").child("rows").index(0).child("cells").child("col-${col}")
+}
+
+priv fn editor_frame(mut w: ui.Scene<GridChange>, m: GridModel) {
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(m, mut sh, ui.OutlineText {}, editor_draw)
+}
+
+priv fn editor_event(mut m: GridModel, move event: GridChange, move cmds: ui.Cmds<GridChange>) -> ui.Cmds<GridChange> {
+    update_grid(mut m, mut cmds, move event)
+    cmds
+}
+
+test "grid editor keeps IME active on Enter and Escape and announces invalid drafts" {
+    let m = editable_grid()
+    let w = ui.Scene.open<GridChange>(192, 640.0, 280.0)
+    w.prefer(.Instant)
+    let id = editor_cell(2).child("editor")
+    assert m.begin_edit(0, 2)
+    m.editor.preedit("仮", 0, 3)
+    assert !m.commit_edit() && !m.edit_invalid
+    editor_frame(mut w, m)
+    w.input_with(mut m, .Focus { id }, editor_draw, editor_event)
+    w.input_with(mut m, .Key { key: .Enter }, editor_draw, editor_event)
+    w.input_with(mut m, .Key { key: .Escape }, editor_draw, editor_event)
+    assert m.editing(0, 2) && m.cells[2] == "20"
+    m.editor.set("abc")
+    w.invalidate()
+    editor_frame(mut w, m)
+    w.input_with(mut m, .Key { key: .Enter }, editor_draw, editor_event)
+    editor_frame(mut w, m)
+    assert w.focused() == id
+    assert m.edit_invalid
+    assert w.a11y.speak(id).contains("Enter a number")
+    assert w.rect_of(editor_cell(2).child("error")) is .Some(_)
+    w.input_with(mut m, .Key { key: .Escape }, editor_draw, editor_event)
+    editor_frame(mut w, m)
+    assert !m.editing(0, 2) && !m.edit_invalid && m.cells[2] == "20"
+    assert w.focused() == editor_cell(2)
+}
+
+test "grid editor double click selects the cell contents and Escape returns to that cell" {
+    let m = editable_grid()
+    let w = ui.Scene.open<GridChange>(192, 640.0, 280.0)
+    w.prefer(.Instant)
+    editor_frame(mut w, m)
+    let id = editor_cell(0)
+    let rect = w.rect_of(id) ?? ui.Rect.zero()
+    let x = rect.x + 12.0
+    let y = rect.y + 12.0
+    for i in 0u64..2 {
+        w.input_with(mut m, .Down { x, y }, editor_draw, editor_event)
+        w.input_with(mut m, .Up { x, y }, editor_draw, editor_event)
+        editor_frame(mut w, m)
+        if i == 0 { assert !m.editing(0, 0) }
+    }
+    assert m.editing(0, 0)
+    assert w.focused() == id.child("editor") && m.editor.selected() == "Alpha"
+    w.input_with(mut m, .Commit { text: "草稿", composed: true }, editor_draw, editor_event)
+    editor_frame(mut w, m)
+    assert m.editor.value == "草稿" && m.cells[0] == "Alpha"
+    w.input_with(mut m, .Key { key: .Escape }, editor_draw, editor_event)
+    editor_frame(mut w, m)
+    assert w.focused() == id && !m.editing(0, 0) && m.cells[0] == "Alpha"
+}
+
+test "grid editor F2 Enter and typing start editable cells and restore focus after saving" {
+    let m = editable_grid()
+    let w = ui.Scene.open<GridChange>(192, 640.0, 280.0)
+    w.prefer(.Instant)
+    editor_frame(mut w, m)
+    w.input_with(mut m, .Focus { id: editor_cell(1) }, editor_draw, editor_event)
+    w.input_with(mut m, .Key { key: .F { n: 2 } }, editor_draw, editor_event)
+    assert !m.editing(0, 1)
+    let id = editor_cell(0)
+    w.input_with(mut m, .Focus { id }, editor_draw, editor_event)
+    for key in [ui.KeyIn.F { n: 2 }, ui.KeyIn.Enter] {
+        w.input_with(mut m, .Key { key }, editor_draw, editor_event)
+        editor_frame(mut w, m)
+        assert m.editing(0, 0) && w.focused() == id.child("editor")
+        w.input_with(mut m, .Key { key: .Enter }, editor_draw, editor_event)
+        editor_frame(mut w, m)
+        assert !m.editing(0, 0) && w.focused() == id && m.cells[0] == "Alpha"
+    }
+    w.input_with(mut m, .Commit { text: "新", composed: true }, editor_draw, editor_event)
+    editor_frame(mut w, m)
+    assert m.editing(0, 0) && m.editor.value == "新" && w.focused() == id.child("editor")
+    w.input_with(mut m, .Commit { text: "檔", composed: true }, editor_draw, editor_event)
+    editor_frame(mut w, m)
+    w.input_with(mut m, .Key { key: .Enter }, editor_draw, editor_event)
+    editor_frame(mut w, m)
+    assert w.focused() == id && m.cells[0] == "新檔" && w.rect_of(id.child("editor")) is .None
+}
+
+test "grid editor falls back to search when saving removes the active row" {
+    let m = editable_grid()
+    m.find("Alpha")
+    let w = ui.Scene.open<GridChange>(192, 640.0, 280.0)
+    w.prefer(.Instant)
+    editor_frame(mut w, m)
+    let search = ui.key("records").child("tools").child("query").child("search").child("input")
+    assert w.rect_of(search) is .Some(_)
+    w.input_with(mut m, .Focus { id: editor_cell(0) }, editor_draw, editor_event)
+    w.input_with(mut m, .Key { key: .Enter }, editor_draw, editor_event)
+    editor_frame(mut w, m)
+    w.input_with(mut m, .Commit { text: "Renamed" }, editor_draw, editor_event)
+    editor_frame(mut w, m)
+    w.input_with(mut m, .Key { key: .Enter }, editor_draw, editor_event)
+    editor_frame(mut w, m)
+    assert m.cells[0] == "Renamed" && m.rows.is_empty()
+    assert w.focused() == search
+}

@@ -1,0 +1,232 @@
+/// OpenAI SSE framing for decoded HTTP response bytes. Only visible assistant
+/// text deltas reach ReplyStream. The transport and credentials stay with the app.
+namespace dracula
+
+@derive(Copy, Eq)
+priv enum AiProtocol { Unknown, Responses, Chat }
+
+pub struct OpenAiStream {
+    priv reply: ReplyStream
+    priv protocol: AiProtocol = .Unknown
+    priv received: u64 = 0
+    priv line: std.bytes.Bytes
+    priv utf8_tail: u64 = 0
+    priv first_line: bool = true
+    priv skip_lf: bool = false
+    priv event: str = ""
+    priv data: str = ""
+    priv has_data: bool = false
+    priv stopped: bool = false
+    priv terminal: bool = false
+    priv failed: bool = false
+}
+
+pub fn OpenAiStream.new() -> OpenAiStream {
+    OpenAiStream { reply: ReplyStream.new(), line: std.bytes.Bytes.new() }
+}
+
+pub fn OpenAiStream.status(s: OpenAiStream) -> ReplyStatus {
+    if s.failed { .Failed } else { s.reply.status() }
+}
+
+/// The transport may stop reading now. Call finish to validate the final
+/// message fence and check Done before enabling any generated actions.
+pub fn OpenAiStream.completed(s: OpenAiStream) -> bool { s.terminal }
+
+pub fn OpenAiStream.pending_kind(s: OpenAiStream) -> Option<ReplyKind> { s.reply.pending_kind() }
+
+pub fn OpenAiStream.blocks(s: OpenAiStream) -> [ReplyBlock] { s.reply.blocks() }
+
+pub fn OpenAiStream.into_blocks(move s: OpenAiStream) -> Vec<ReplyBlock> {
+    ReplyStream.into_blocks(move s.reply)
+}
+
+priv fn OpenAiStream.abort(mut s: OpenAiStream, state: ReplyStatus) -> bool {
+    s.line.clear()
+    s.event = ""
+    s.data = ""
+    s.terminal = false
+    s.failed = state == .Failed
+    s.reply.cancel()
+    false
+}
+
+pub fn OpenAiStream.cancel(mut s: OpenAiStream) {
+    if s.status() == .Reading { let _ = s.abort(.Cancelled) }
+}
+
+// Reject ambiguous routing fields. Cursor.field otherwise chooses the first
+// occurrence, which can differ from the application's JSON decoder.
+priv fn ai_unique(c: std.json.Cursor, names: [str]) -> bool fails { std.json.Bad } {
+    let fields = c
+    let seen = 0u64
+    while fields.next_field()? is .Some(f) {
+        for i in 0u64..names.len {
+            if f.key_eq(names[i]) {
+                let bit = 1u64 << i
+                if (seen & bit) != 0 { return false }
+                seen = seen | bit
+                break
+            }
+        }
+    }
+    true
+}
+
+priv fn ai_message_ok(item: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let kind = item.str_or("type", "")?
+    if kind == "refusal" { return false }
+    if kind == "message" && item.opt_field("content")? is .Some(content) {
+        let parts = content
+        while parts.next_elem()? is .Some(part) {
+            if part.str_or("type", "")? == "refusal" { return false }
+        }
+    }
+    true
+}
+
+priv fn OpenAiStream.response(mut s: OpenAiStream, kind: str, c: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if s.protocol == .Chat || c.get_field("choices")? is .Some(_) { return false }
+    s.protocol = .Responses
+    if kind.starts_with("response.refusal") { return false }
+    match kind {
+        "response.output_text.delta" => {
+            let delta = c.field("delta")?.as_str()?
+            s.reply.push(delta)
+        }
+        "response.completed" => {
+            if c.opt_field("response")? is .Some(result) {
+                if result.str_or("status", "completed")? != "completed"
+                    || result.opt_field("error")? is .Some(_)
+                    || result.opt_field("incomplete_details")? is .Some(_) { return false }
+                if result.opt_field("output")? is .Some(output) {
+                    let items = output
+                    while items.next_elem()? is .Some(item) {
+                        if !ai_message_ok(item)? { return false }
+                    }
+                }
+            }
+            s.terminal = true
+            true
+        }
+        "response.error" | "response.failed" | "response.incomplete" | "response.cancelled" => false
+        "response.content_part.added" | "response.content_part.done" => ai_message_ok(c.field("part")?)?
+        "response.output_item.added" | "response.output_item.done" => ai_message_ok(c.field("item")?)?
+        // Includes reasoning, tool arguments, annotations and the already
+        // accumulated output_text.done snapshot. Never append these.
+        _ => true
+    }
+}
+
+priv fn OpenAiStream.chat(mut s: OpenAiStream, c: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if s.protocol == .Responses || c.str_or("object", "chat.completion.chunk")? != "chat.completion.chunk" {
+        return false
+    }
+    s.protocol = .Chat
+    let .Some(choices) = c.get_field("choices")? else {
+        return c.opt_field("usage")? is .Some(_)
+    }
+    let selected = false
+    while choices.next_elem()? is .Some(choice) {
+        if !ai_unique(choice, ["index", "delta", "finish_reason"])? { return false }
+        if choice.u64_or("index", 0)? != 0 { continue }
+        if selected || s.stopped { return false }
+        selected = true
+        if choice.opt_field("delta")? is .Some(delta) {
+            if !ai_unique(delta, ["content", "refusal"])? || delta.opt_field("refusal")? is .Some(_) { return false }
+            if delta.opt_str("content")? is .Some(text) && !s.reply.push(text) { return false }
+        } else if choice.opt_field("finish_reason")? is .None { return false }
+        if choice.opt_str("finish_reason")? is .Some(reason) {
+            if reason != "stop" { return false }
+            s.stopped = true
+        }
+    }
+    true
+}
+
+priv fn OpenAiStream.dispatch(mut s: OpenAiStream, event: str, data: str) -> bool fails { std.json.Bad } {
+    if s.terminal { return false }
+    let named = event != "" && event != "message"
+    let body = data.trim()
+    if body == "[DONE]" {
+        if named || s.protocol != .Chat || !s.stopped { return false }
+        s.terminal = true
+        return true
+    }
+    let c = std.json.Cursor.new(body)
+    if c.raw()?.len != body.len() || !ai_unique(c, ["type", "choices", "delta", "error", "response", "object"])?
+        || c.opt_field("error")? is .Some(_) { return false }
+    let kind = c.str_or("type", if named { event } else { "" })?
+    if named && event != kind { return false }
+    if kind.starts_with("response.") { return s.response(kind, c)? }
+    if kind == "" || kind == "chat.completion.chunk" { return s.chat(c)? }
+    false
+}
+
+priv fn OpenAiStream.consume_line(mut s: OpenAiStream) -> bool {
+    let .Some(input) = (try s.line.to_str()).ok() else { return false }
+    s.line.clear()
+    s.utf8_tail = 0
+    let bom = s.first_line && input.len() >= 3 && input.byte(0) == 0xef && input.byte(1) == 0xbb && input.byte(2) == 0xbf
+    s.first_line = false
+    let start = if bom { 3u64 } else { 0u64 }
+    let line = input[start..input.len()]
+    if line == "" {
+        let event = std.mem.replace(mut s.event, "")
+        if !s.has_data { return event == "" || event == "message" }
+        s.has_data = false
+        let data = std.mem.replace(mut s.data, "")
+        return s.dispatch(event, data) ?? false
+    }
+    let split = line.find(":") ?? line.len()
+    let value = if split == line.len() { split } else { split + 1 }
+    if value < line.len() && line.byte(value) == ' ' { value += 1 }
+    match line[0..split] {
+        "event" => s.event = line[value..line.len()].clone()
+        "data" => {
+            if s.has_data { s.data.push("\n") }
+            s.has_data = true
+            s.data.push(line[value..line.len()])
+        }
+        _ => {} // Comments, id, retry and extension fields.
+    }
+    true
+}
+
+/// Accept arbitrary byte boundaries, including CRLF and UTF-8 splits. Hold
+/// only the current line and event. A blank line dispatches each event.
+pub fn OpenAiStream.push(mut s: OpenAiStream, chunk: [u8]) -> bool from {} {
+    if s.status() != .Reading { return false }
+    if chunk.len > 8388608 - s.received { return s.abort(.Failed) }
+    s.received += chunk.len
+    let start = 0u64
+    for i in 0u64..chunk.len {
+        let b = chunk[i]
+        if s.skip_lf {
+            s.skip_lf = false
+            if b == '\n' { start = i + 1; continue }
+        }
+        if b != '\n' && b != '\r' { continue }
+        s.line.push_bytes(chunk[start..i])
+        if !s.consume_line() { return s.abort(.Failed) }
+        s.skip_lf = b == '\r'
+        start = i + 1
+    }
+    // Validate only new bytes and the preceding partial scalar on long lines.
+    let checked = s.line.len() - s.utf8_tail
+    s.line.push_bytes(chunk[start..chunk.len])
+    let tail = s.line.view_range(checked, s.line.len())
+    let valid = reply_prefix(tail)
+    if !(try std.bytes.validate_utf8(tail[0..valid])).is_ok() { return s.abort(.Failed) }
+    s.utf8_tail = tail.len - valid
+    true
+}
+
+/// EOF never substitutes for a blank SSE line or a successful terminal event.
+pub fn OpenAiStream.finish(mut s: OpenAiStream) -> bool {
+    if s.status() != .Reading { return s.status() == .Done }
+    if !s.terminal || s.line.len() != 0 || s.has_data || s.event != "" || !s.reply.finish() {
+        return s.abort(.Failed)
+    }
+    true
+}

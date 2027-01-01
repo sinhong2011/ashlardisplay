@@ -1,0 +1,16 @@
+namespace dracula.testing
+
+test "journey line preserves Unicode and literal spaces, including after restart" {
+    let .Some(step) = Step.parse("7\ttype\t  下次發行 🦇  ") else { assert false; return }
+    assert step.number == 7 && step.action == "type" && step.argument == "  下次發行 🦇  "
+    assert Step.parse("8\tpress\tEnter") is .Some(_)
+    assert step_result(true, "一\t二\n三", .Some(19)) == "pass\t一 二 三\t19"
+    assert step_result(false, "count=0") == "fail\tcount=0"
+}
+
+test "journey rejects malformed records and path-like or ambiguous indices" {
+    for invalid in ["", "1\tclick", "0\tclick\tx", "01\ttype\tx", "../1\ttype\tx",
+                    "2\t\tx", "2\tclick\tx\ty", "2\tclick\tx\ry", "2\tclick\tx\ny"] {
+        assert Step.parse(invalid) is .None
+    }
+}

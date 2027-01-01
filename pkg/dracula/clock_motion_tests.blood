@@ -1,0 +1,50 @@
+namespace dracula
+
+priv fn clock_motion_draw(time: u64, mut v: ui.View<u64>) {
+    time_picker(mut v, palette(false), "clock", time, .En) { next => next }
+}
+
+priv fn clock_motion_update(mut time: u64, move next: u64, move cmds: ui.Cmds<u64>) -> ui.Cmds<u64> {
+    time = next
+    cmds
+}
+
+priv fn clock_motion_tick(mut scene: ui.Scene<u64>, mut time: u64, ms: u64) {
+    let sh = ui.FakeShell {}
+    scene.input_with(mut time, .Tick { now_ns: ms * 1000000 }, clock_motion_draw, clock_motion_update)
+    let _ = scene.step_with(time, mut sh, ui.OutlineText {}, clock_motion_draw)
+}
+
+test "clock motion wraps forward and reverses without stale digits or moving controls" {
+    let hour = ui.key("clock").child("hour")
+    let minute = ui.key("clock").child("minute")
+    let hh = hour.child("value").child("digits")
+    let mm = minute.child("value").child("digits")
+    let up = minute.child("up")
+    for pref in [ui.MotionPref.Full, ui.MotionPref.Reduced, ui.MotionPref.Instant] {
+        let time = 1439u64
+        let scene = ui.Scene.open<u64>(48, 200.0, 130.0)
+        scene.prefer(pref)
+        clock_motion_tick(mut scene, mut time, 1)
+        let start = scene.rect_of(mm) ?? ui.Rect.zero()
+        let button = scene.rect_of(up) ?? ui.Rect.zero()
+        let count = scene.a11y_count()
+        scene.input_with(mut time, .Focus { id: up }, clock_motion_draw, clock_motion_update)
+        scene.input_with(mut time, .Key { key: .Up }, clock_motion_draw, clock_motion_update)
+        clock_motion_tick(mut scene, mut time, 10)
+        assert time == 1380 && scene.a11y.speak(mm) == "00, text" && scene.a11y_count() == count
+        assert scene.a11y.speak(hh) == "23, text" && scene.rect_of(hh) is .Some(still) && still.y == start.y
+        let changed = scene.rect_of(mm) ?? ui.Rect.zero()
+        if pref is .Full { assert changed.y > start.y && changed.y <= start.y + 4.0 }
+        else { assert changed.y == start.y }
+        clock_motion_tick(mut scene, mut time, 60)
+        scene.input_with(mut time, .Key { key: .Down }, clock_motion_draw, clock_motion_update)
+        clock_motion_tick(mut scene, mut time, 61)
+        assert time == 1439 && scene.a11y.speak(mm) == "59, text" && scene.a11y_count() == count
+        assert scene.focus_visible() && scene.focused() == up
+        assert scene.rect_of(up) is .Some(r) && r.y == button.y && r.h == button.h
+        if pref is .Full { assert scene.rect_of(mm) is .Some(back) && back.y < start.y }
+        clock_motion_tick(mut scene, mut time, 1000)
+        assert scene.rect_of(mm) is .Some(end) && end.y == start.y && !scene.wants_frame_now()
+    }
+}

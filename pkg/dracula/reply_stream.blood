@@ -1,0 +1,185 @@
+/// An incremental reply decoder. Pass the decoded message bytes, after any
+/// transport envelope (such as SSE). A line ending never belongs to a fence.
+namespace dracula
+
+@derive(Copy, Eq)
+pub enum ReplyKind { Text, Html, OpenUI, ChatKit }
+
+@derive(Copy, Eq)
+pub enum ReplyStatus { Reading, Done, Failed, Cancelled }
+
+pub struct ReplyBlock {
+    pub kind: ReplyKind
+    /// Verbatim prose or a fenced body with its final line ending removed.
+    pub text: str
+    pub ui: Option<GenUi> = .None
+}
+
+pub struct ReplyStream {
+    priv state: ReplyStatus = .Reading
+    priv items: Vec<ReplyBlock> = []
+    priv received: u64 = 0
+    priv pending: std.bytes.Bytes
+    priv line_start: bool = true
+    priv literal: bool = false
+    priv fence: ReplyKind = .Text
+    priv body: str = ""
+}
+
+pub fn ReplyStream.new() -> ReplyStream { ReplyStream { pending: std.bytes.Bytes.new() } }
+
+pub fn ReplyStream.status(r: ReplyStream) -> ReplyStatus { r.state }
+
+/// Indicates which placeholder to show after a complete opening fence.
+/// The unfinished body stays private until its closing fence and validation.
+pub fn ReplyStream.pending_kind(r: ReplyStream) -> Option<ReplyKind> {
+    if r.state == .Reading && r.fence != .Text { .Some(r.fence) } else { .None }
+}
+
+/// Borrow until the next mutation. Only the last text block can grow. Show
+/// previews while Reading, but enable app actions only after status is Done.
+/// A failed or cancelled reply discards all blocks, including earlier ones.
+pub fn ReplyStream.blocks(r: ReplyStream) -> [ReplyBlock] { r.items.view_of() }
+
+/// Transfer a complete reply into the app model, without copying parsed trees.
+pub fn ReplyStream.into_blocks(move r: ReplyStream) -> Vec<ReplyBlock> {
+    if r.state == .Done { move r.items } else { [] }
+}
+
+priv fn ReplyStream.discard(mut r: ReplyStream, state: ReplyStatus) {
+    r.items.clear()
+    r.body = ""
+    r.pending.clear()
+    r.state = state
+}
+
+pub fn ReplyStream.cancel(mut r: ReplyStream) {
+    if r.state == .Reading { r.discard(.Cancelled) }
+}
+
+// Withhold at most one unfinished scalar. Invalid leading bytes, overlong
+// sequences, surrogate encodings and values above U+10FFFF go straight to
+// the strict UTF-8 decoder rather than being mistaken for partial input.
+priv fn reply_prefix(d: [u8]) -> u64 {
+    if d.len == 0 { return 0 }
+    let start = d.len - 1
+    while start > 0 && d.len - start < 4 && (d[start] & 0xc0) == 0x80 { start -= 1 }
+    let lead = d[start]
+    if lead < 0xc2 || lead > 0xf4 { return d.len }
+    let width = if lead < 0xe0 { 2u64 } else if lead < 0xf0 { 3u64 } else { 4u64 }
+    if d.len - start >= width { return d.len }
+    if start + 1 < d.len {
+        let second = d[start + 1]
+        if (lead == 0xe0 && second < 0xa0) || (lead == 0xed && second > 0x9f)
+            || (lead == 0xf0 && second < 0x90) || (lead == 0xf4 && second > 0x8f) { return d.len }
+    }
+    start
+}
+
+priv fn reply_line_end(text: str) -> u64 {
+    let n = text.len()
+    if text.ends_with("\r\n") { return n - 2 }
+    if text.ends_with("\n") { return n - 1 }
+    n
+}
+
+priv fn ReplyStream.commit(mut r: ReplyStream) -> bool {
+    let text = r.body[0..reply_line_end(r.body)].clone()
+    let ui: Option<GenUi> = if r.fence == .Html {
+        if text.trim() == "" { return false }
+        .None
+    } else {
+        let format: GenFormat = if r.fence == .OpenUI { .OpenUI } else { .ChatKit }
+        let .Some(parsed) = GenUi.parse(format, text) else { return false }
+        .Some(move parsed)
+    }
+    r.items.push(ReplyBlock { kind: r.fence, text: move text, ui: move ui })
+    r.fence = .Text
+    r.body = ""
+    true
+}
+
+priv fn ReplyStream.accept(mut r: ReplyStream, text: str, start: u64, end: u64) -> bool from {} {
+    let part = text[start..end]
+    let line = part[0..reply_line_end(part)]
+    if r.fence != .Text {
+        if r.line_start && line == "```" { return r.commit() }
+        let max = if r.fence == .Html { 524288u64 } else { 32768u64 }
+        if r.body.len() + part.len() > max + 2 { return false }
+        if r.fence == .Html && std.bytes.find_byte(part, 0, part.len(), 0) != part.len() { return false }
+        r.body.push(part)
+        // A trailing CR may become part of the CRLF just before the fence.
+        let n = reply_line_end(r.body)
+        return n <= max || (n == max + 1 && r.body.ends_with("\r"))
+    }
+    if r.line_start && line.starts_with("```") {
+        if r.literal {
+            if line == "```" { r.literal = false }
+        } else {
+            r.fence = match line {
+                "```html" => .Html
+                "```openui" => .OpenUI
+                "```chatkit" => .ChatKit
+                _ => .Text
+            }
+            if r.fence != .Text { return r.items.len() < 64 }
+            r.literal = true
+        }
+    }
+    let count = r.items.len()
+    if count == 0 || r.items[count - 1].kind != .Text {
+        if count == 64 { return false }
+        r.items.push(ReplyBlock { kind: .Text, text: part.clone() })
+    } else {
+        r.items[count - 1].text.push(part)
+    }
+    true
+}
+
+// Only a prefix of a possible fence or a split UTF-8 sequence survives a
+// successful push. Long prose and long code lines are never rescanned.
+priv fn ReplyStream.drain(mut r: ReplyStream, eof: bool) -> bool {
+    let end = if eof { r.pending.len() } else { reply_prefix(r.pending.view_of()) }
+    let .Some(text) = (try r.pending.to_str_range(0, end)).ok() else { return false }
+    let at = 0u64
+    while at < end {
+        let nl = std.bytes.find_byte(text, at, end, '\n')
+        let complete = nl != end
+        let next = if complete { nl + 1 } else { nl }
+        let part = text[at..next]
+        if !complete && !eof && r.line_start {
+            if "```\r".starts_with(part) { break }
+            if r.fence == .Text && !r.literal && ("```html\r".starts_with(part)
+                || "```openui\r".starts_with(part) || "```chatkit\r".starts_with(part)) { break }
+        }
+        if !r.accept(text, at, next) { return false }
+        r.line_start = complete
+        at = next
+    }
+    r.pending.consume(at)
+    true
+}
+
+/// Accept arbitrary byte boundaries. False indicates failure or a closed stream.
+pub fn ReplyStream.push(mut r: ReplyStream, chunk: [u8]) -> bool from {} {
+    if r.state != .Reading { return false }
+    if chunk.len <= 1048576 - r.received {
+        r.received += chunk.len
+        r.pending.push_bytes(chunk)
+        if r.drain(false) { return true }
+    }
+    r.discard(.Failed)
+    false
+}
+
+/// An exact closing fence may end at EOF. Open data blocks and incomplete
+/// UTF-8 fail the entire reply. Unknown fenced languages remain plain text.
+pub fn ReplyStream.finish(mut r: ReplyStream) -> bool {
+    if r.state != .Reading { return r.state == .Done }
+    if !r.drain(true) || r.fence != .Text {
+        r.discard(.Failed)
+        return false
+    }
+    r.state = .Done
+    true
+}

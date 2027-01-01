@@ -67,7 +67,7 @@ test "a wider toggle glides to the opposite inset and keeps one hit target" {
     assert scene.a11y.speak(action) == "Examples, switch, checked"
 }
 
-priv fn search_field(_count: u64, mut v: ui.View<ControlMsg>) {
+priv fn custom_search_fixture(_count: u64, mut v: ui.View<ControlMsg>) {
     let st = v.style(transition(ui.Style {
         font: ui.Font.sized(16.0, ui.FACE_REGULAR), border_w: 1.0
         border: .Some(palette(false).line), pressed_border: .Some(palette(false).muted)
@@ -83,12 +83,12 @@ test "a custom field keeps its key and border focus without a system ring" {
     let sh = ui.FakeShell {}
     let count = 0u64
     let id = ui.key("ask").child("text")
-    let _ = scene.step_with(count, mut sh, ui.OutlineText {}, search_field)
-    scene.input_with(mut count, .Key { key: .Tab }, search_field, respond)
-    let _ = scene.step_with(count, mut sh, ui.OutlineText {}, search_field)
+    let _ = scene.step_with(count, mut sh, ui.OutlineText {}, custom_search_fixture)
+    scene.input_with(mut count, .Key { key: .Tab }, custom_search_fixture, respond)
+    let _ = scene.step_with(count, mut sh, ui.OutlineText {}, custom_search_fixture)
     assert scene.focused() == id && scene.slab.shown.focus_anchor == ui.NO_NODE
     assert scene.rect_of(id) is .Some(r) && r.h == 52.0
-    scene.input_with(mut count, .Key { key: .Enter }, search_field, respond)
+    scene.input_with(mut count, .Key { key: .Enter }, custom_search_fixture, respond)
     assert count == 1
 }
 

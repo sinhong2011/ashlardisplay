@@ -1,5 +1,15 @@
 namespace dracula
 
+// A transparent endpoint has no visible RGB. Fade the other color in place
+// instead of mixing it with transparent black and flashing gray mid-hover.
+priv fn hover_fill(rest: ui.Color, over: ui.Color, t: f32) -> ui.Color {
+    if t <= 0.0 { return rest }
+    if t >= 1.0 { return over }
+    if rest.a == 0.0 { return over.scale_alpha(t) }
+    if over.a == 0.0 { return rest.scale_alpha(1.0 - t) }
+    ui.Color.mix_srgb(rest, over, t)
+}
+
 /// Ease the hover fill without moving the hit target. Press and keyboard focus
 /// keep their explicit pressed color. Use the same key as the following button.
 pub fn hover_style<Msg>(mut v: ui.View<Msg>, key: str, base: ui.Style) -> ui.StyleId {
@@ -8,7 +18,7 @@ pub fn hover_style<Msg>(mut v: ui.View<Msg>, key: str, base: ui.Style) -> ui.Sty
     if over == rest { return v.style(base) }
     let hot = v.is_hovered(v.scope_id().child(key))
     let t = v.spring("hover:${key}", if hot { 1.0 } else { 0.0 }, motion.SWIFT)
-    let bg = if t <= 0.0 { rest } else if t >= 1.0 { over } else { ui.Color.mix_srgb(rest, over, t) }
+    let bg = hover_fill(rest, over, t)
     v.style(ui.Style { bg: .Some(bg), hover_bg: .None, pressed_bg: .Some(base.pressed_bg ?? over), ..base })
 }
 
@@ -109,6 +119,7 @@ pub struct SegmentSpec {
     pub thumb: ui.Color = ui.Color.from_rgb(0xf4f4f4, 1.0)
     pub selected: ui.Color = ui.Color.from_rgb(0x1a1a1a, 1.0)
     pub font: ui.Font = ui.Font.sized(12.5, ui.FACE_MEDIUM)
+    pub lang: Locale = .En
 }
 
 /// Equal-width choices with a sliding selection. Values must be unique.
@@ -119,6 +130,7 @@ pub fn segmented<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], values: [i32
     let at = values.len
     for i in 0..values.len { if values[i] == selected { at = i } }
     let well = v.style(ui.Style { bg: .Some(spec.track), corners: .Capsule })
+    let p = palette(false, spec.lang)
     let width = spec.cell * values.len.to_f32() + 6.0
     v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(32.0), style: well }) { mut v =>
         let x = -1.0f32
@@ -139,7 +151,8 @@ pub fn segmented<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], values: [i32
                 let ink = ui.Color.mix_srgb(spec.text, spec.selected, near)
                 let id = "c${values[i]}"
                 let st = hover_style(mut v, id, ui.Style {
-                    pad: ui.Insets.xy(0.0, 5.0), corners: .Capsule, text_align: .Some(.Center), font: spec.font
+                    pad: ui.Insets.xy(0.0, 5.0), corners: .Capsule, text_align: .Some(.Center)
+                    font: p.text_font(spec.font, labels[i])
                     color: .Some(ink), bg: .Some(ui.Color.clear())
                     hover_bg: .Some(spec.text.with_alpha(0.09 * (1.0 - near)))
                 })

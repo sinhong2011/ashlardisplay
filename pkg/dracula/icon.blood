@@ -1,0 +1,175 @@
+/// Portable outline symbols painted on a 24-point grid. No font setup or file access.
+namespace dracula
+
+@derive(Copy, Eq, Show)
+pub enum Icon {
+    Monitor, Speaker, Muted, Tv, Bulb, Gear, Sun, Contrast, Expand, Refresh,
+    Text, Rotate, Hdr, Heat, Wave, Sync, Copy, Power, Keys, Tray, Paint,
+    Down, Up, Pair, Check, Apps, Link, Plug, Moon, Mic, NoMic, Speakers,
+    Headphones, Headset, Digital, Scenes, Work, Movie, Game, Music, Star, Clock,
+    Document, Spreadsheet, Image
+}
+
+/// Draw a decorative icon. Give the surrounding button or row an accessible name.
+/// The slot measures size + 2 × inset on both axes. Sizes are in logical points.
+pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, what: Icon, size: f32, color: ui.Color, inset: f32 = 0.0) {
+    if !(size > 0.0) || !(inset >= 0.0) { return }
+    let side = size + 2.0 * inset
+    if !std.f32.is_finite(side) { return }
+    v.canvas_static(key, ui.Size { w: side, h: side }) { mut c =>
+        paint_icon(mut c, what, size, color, inset)
+    }
+    v.decorative()
+}
+
+struct IconPen {
+    k: f32
+    pad: f32
+    stroke: ui.canvas.StrokeStyle
+}
+
+fn IconPen.pt(p: IconPen, x: f32, y: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(p.pad + x * p.k, p.pad + y * p.k)
+}
+
+fn IconPen.line(p: IconPen, mut c: ui.canvas.Ctx, x: f32, y: f32, u: f32, v: f32) {
+    c.line(p.pt(x, y), p.pt(u, v), p.stroke)
+}
+
+fn IconPen.path(p: IconPen, mut c: ui.canvas.Ctx, points: [(f32, f32)]) {
+    for i in 1u64..points.len {
+        let a = points[i - 1]
+        let b = points[i]
+        p.line(mut c, a.0, a.1, b.0, b.1)
+    }
+}
+
+fn IconPen.dot(p: IconPen, mut c: ui.canvas.Ctx, x: f32, y: f32) {
+    p.line(mut c, x, y, x + 0.01, y)
+}
+
+fn IconPen.quad(p: IconPen, mut c: ui.canvas.Ctx, x: f32, y: f32, cx: f32, cy: f32, u: f32, v: f32) {
+    c.quad_bezier(p.pt(x, y), p.pt(cx, cy), p.pt(u, v), p.stroke)
+}
+
+fn IconPen.arc(p: IconPen, mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, a: f32, b: f32) {
+    let rad: f32 = 0.017453293
+    c.arc(p.pt(x, y), r * p.k, a * rad, b * rad, p.stroke)
+}
+
+fn IconPen.ring(p: IconPen, mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32) {
+    p.arc(mut c, x, y, r, 0.0, 360.0)
+}
+
+fn IconPen.box(p: IconPen, mut c: ui.canvas.Ctx, l: f32, t: f32, r: f32, b: f32, radius: f32) {
+    let x = l + radius
+    let y = t + radius
+    let u = r - radius
+    let v = b - radius
+    if x < u {
+        p.line(mut c, x, t, u, t)
+        p.line(mut c, x, b, u, b)
+    }
+    if y < v {
+        p.line(mut c, l, y, l, v)
+        p.line(mut c, r, y, r, v)
+    }
+    p.arc(mut c, u, v, radius, 0.0, 90.0)
+    p.arc(mut c, x, v, radius, 90.0, 180.0)
+    p.arc(mut c, x, y, radius, 180.0, 270.0)
+    p.arc(mut c, u, y, radius, 270.0, 360.0)
+}
+
+fn paint_icon(mut c: ui.canvas.Ctx, what: Icon, size: f32, ink: ui.Color, inset: f32) {
+    let width = std.f32.max(1.15, 0.075 * size)
+    let p = IconPen { k: size / 24.0, pad: inset, stroke: ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND } }
+    match what {
+        .Speaker | .Muted | .Mic | .NoMic | .Speakers | .Headphones | .Headset | .Digital |
+        .Wave | .Music | .Tv | .Movie | .Game | .Plug => draw_audio_icon(mut c, p, what)
+        .Monitor | .Expand | .Refresh | .Text | .Rotate | .Hdr | .Sync | .Copy | .Keys |
+        .Tray | .Paint | .Pair | .Apps | .Link => draw_tool_icon(mut c, p, what)
+        .Up => p.path(mut c, [(5.0, 15.0), (12.0, 8.0), (19.0, 15.0)])
+        .Down => p.path(mut c, [(5.0, 9.0), (12.0, 16.0), (19.0, 9.0)])
+        .Check => p.path(mut c, [(3.0, 12.5), (9.0, 18.0), (21.0, 5.5)])
+        .Clock => {
+            p.ring(mut c, 12.0, 12.0, 9.0)
+            p.path(mut c, [(12.0, 6.5), (12.0, 12.0), (16.0, 14.5)])
+        }
+        .Power => {
+            p.arc(mut c, 12.0, 12.5, 8.5, -56.0, 236.0)
+            p.line(mut c, 12.0, 2.0, 12.0, 11.0)
+        }
+        .Bulb => {
+            p.arc(mut c, 12.0, 9.0, 6.5, 145.0, 395.0)
+            p.path(mut c, [(6.7, 12.7), (9.0, 17.0), (15.0, 17.0), (17.3, 12.7)])
+            p.line(mut c, 10.0, 21.0, 14.0, 21.0)
+        }
+        .Gear => {
+            p.ring(mut c, 12.0, 12.0, 3.0)
+            // Six alternating notches leave an open center even at small sizes.
+            p.path(mut c, [(10.0, 2.5), (14.0, 2.5), (14.7, 5.0), (16.7, 6.2),
+                (19.3, 5.6), (21.4, 9.0), (19.5, 10.9), (19.5, 13.1), (21.4, 15.0),
+                (19.3, 18.4), (16.7, 17.8), (14.7, 19.0), (14.0, 21.5), (10.0, 21.5),
+                (9.3, 19.0), (7.3, 17.8), (4.7, 18.4), (2.6, 15.0), (4.5, 13.1),
+                (4.5, 10.9), (2.6, 9.0), (4.7, 5.6), (7.3, 6.2), (9.3, 5.0), (10.0, 2.5)])
+        }
+        .Sun => {
+            p.ring(mut c, 12.0, 12.0, 4.7)
+            for d in [-1.0f32, 1.0] {
+                p.line(mut c, 12.0 + d * 8.0, 12.0, 12.0 + d * 10.0, 12.0)
+                p.line(mut c, 12.0, 12.0 + d * 8.0, 12.0, 12.0 + d * 10.0)
+                for e in [-1.0f32, 1.0] {
+                    p.line(mut c, 12.0 + d * 5.6, 12.0 + e * 5.6, 12.0 + d * 7.0, 12.0 + e * 7.0)
+                }
+            }
+        }
+        .Contrast => {
+            p.ring(mut c, 12.0, 12.0, 9.0)
+            p.line(mut c, 12.0, 3.0, 12.0, 21.0)
+            p.line(mut c, 15.0, 4.0, 15.0, 20.0)
+            p.line(mut c, 18.0, 6.0, 18.0, 18.0)
+        }
+        .Heat => {
+            p.arc(mut c, 12.0, 17.0, 4.5, -48.0, 228.0)
+            p.arc(mut c, 12.0, 5.5, 3.0, 180.0, 360.0)
+            p.line(mut c, 9.0, 5.5, 9.0, 13.7)
+            p.line(mut c, 15.0, 5.5, 15.0, 13.7)
+            p.line(mut c, 12.0, 11.0, 12.0, 17.5)
+        }
+        .Moon => {
+            p.arc(mut c, 12.0, 12.0, 9.0, 8.0, 259.0)
+            p.quad(mut c, 10.3, 3.2, 10.0, 14.2, 20.9, 13.25)
+        }
+        .Scenes => {
+            p.path(mut c, [(2.5, 8.0), (12.0, 3.0), (21.5, 8.0), (12.0, 13.0), (2.5, 8.0)])
+            p.path(mut c, [(2.5, 12.0), (12.0, 17.0), (21.5, 12.0)])
+            p.path(mut c, [(2.5, 16.0), (12.0, 21.0), (21.5, 16.0)])
+        }
+        .Document => {
+            p.path(mut c, [(4.5, 2.5), (13.0, 2.5), (19.5, 9.0), (19.5, 21.5), (4.5, 21.5), (4.5, 2.5)])
+            p.path(mut c, [(13.0, 2.5), (13.0, 9.0), (19.5, 9.0)])
+            p.line(mut c, 8.0, 12.5, 16.0, 12.5)
+            p.line(mut c, 8.0, 16.5, 13.0, 16.5)
+        }
+        .Spreadsheet => {
+            p.box(mut c, 2.5, 3.5, 21.5, 20.5, 2.0)
+            p.line(mut c, 2.5, 8.5, 21.5, 8.5)
+            p.line(mut c, 2.5, 14.5, 21.5, 14.5)
+            p.line(mut c, 9.0, 8.5, 9.0, 20.5)
+        }
+        .Image => {
+            p.box(mut c, 2.5, 3.5, 21.5, 20.5, 2.0)
+            p.ring(mut c, 8.5, 9.0, 1.5)
+            p.path(mut c, [(5.5, 20.5), (15.5, 10.5), (21.5, 16.5)])
+        }
+        .Work => {
+            p.box(mut c, 2.5, 7.0, 21.5, 20.0, 2.0)
+            p.path(mut c, [(8.5, 7.0), (8.5, 4.0), (15.5, 4.0), (15.5, 7.0)])
+            p.line(mut c, 2.5, 12.5, 21.5, 12.5)
+            p.line(mut c, 12.0, 12.5, 12.0, 14.5)
+        }
+        .Star => p.path(mut c, [(12.0, 2.5), (15.0, 8.6), (21.8, 9.5), (16.9, 14.3),
+            (18.1, 21.0), (12.0, 17.8), (5.9, 21.0), (7.1, 14.3), (2.2, 9.5),
+            (9.0, 8.6), (12.0, 2.5)])
+    }
+}

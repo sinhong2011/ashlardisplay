@@ -1,4 +1,4 @@
-// AshlarDisplay's windowed renderer for Blood UI 0.0.26. The local build
+// AshlarDisplay's windowed renderer for Blood UI 0.0.30. The local build
 // includes this in shell_win.c only. Blood still owns the HWND, input, DPI,
 // accessibility, frame ordering, DirectWrite shaping and glyph atlas.
 //

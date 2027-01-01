@@ -1,0 +1,163 @@
+namespace dracula
+
+test "grid row move rotates matching page slots and keeps checks, drafts and identity" {
+    let m = file_model(14)
+    m.columns[0].editable = true
+    m.filter(.Some(1), "PDF")
+    m.paginate(3)
+    m.go(2)
+    m.toggle(6)
+    m.toggle(8)
+    m.toggle(10)
+    assert m.begin_edit(8, 0)
+    m.editor.set("Draft")
+    assert !m.move_row(6, 7) && !m.move_row(6, 4) && !m.move_row(6, 12)
+    assert !m.move_row(6, 6) && !m.move_row(14, 6)
+    assert m.move_row(6, 10) && sorted_rows(m, [0, 2, 4, 8, 10, 6, 12])
+    assert m.page == 2 && m.all_checked() && m.checked_count == 3
+    assert m.editing(8, 0) && m.editor.value == "Draft" && m.cell_selected(8, 0)
+    assert m.row_order()[6] == 8 && m.row_order()[7] == 7 && m.row_order()[8] == 10
+    assert m.commit_edit() && m.cells[24] == "Draft"
+    m.toggle(10)
+    assert !m.all_checked() && !m.checked[10]
+    m.filter(.None, "")
+    assert sorted_rows(m, [0, 1, 2, 3, 4, 5, 8, 7, 10, 9, 6, 11, 12, 13])
+    m.go(3)
+    assert m.move_row(10, 8)
+    assert sorted_rows(m, [0, 1, 2, 3, 4, 5, 10, 8, 7, 9, 6, 11, 12, 13])
+}
+
+test "grid row move validates stored permutations and preserves manual order across sorts" {
+    let m = file_model(5)
+    assert m.set_row_order([3, 2, 1, 4, 0])
+    assert !m.set_row_order([4, 0]) && !m.set_row_order([0, 0, 1, 2, 3]) && !m.set_row_order([0, 1, 2, 3, 5])
+    assert sorted_rows(m, [3, 2, 1, 4, 0])
+    m.sort_by(2)
+    assert sorted_rows(m, [4, 3, 2, 1, 0])
+    assert !m.move_row(4, 2) && !m.set_row_order([])
+    m.sort_more(0)
+    m.sort_more(1)
+    m.sort_by(2)
+    assert m.row_order()[0] == 3 && m.row_order()[4] == 0
+    assert m.set_sort([]) && sorted_rows(m, [3, 2, 1, 4, 0])
+    assert m.set_row_order([]) && sorted_rows(m, [0, 1, 2, 3, 4])
+    assert m.move_row(4, 0)
+    m.sort_by(1)
+    m.replace([GridColumn { label: "New" }], ["A", "B"])
+    assert m.row_order().len == 2 && sorted_rows(m, [0, 1])
+}
+
+priv fn grid_move_draw(m: GridModel, mut v: ui.View<GridChange>) {
+    advanced_grid(mut v, palette(false), "files", m, GridSpec {
+        width: 420.0, visible: 4, ranges: true, movable_rows: true
+    }) { move event => move event }
+}
+
+priv fn grid_move_update(mut m: GridModel, move event: GridChange, move cmds: ui.Cmds<GridChange>) -> ui.Cmds<GridChange> {
+    update_grid_with(mut m, mut cmds, move event) { move e => move e }
+    cmds
+}
+
+priv fn grid_move_frame(mut w: ui.Scene<GridChange>, m: GridModel) {
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(m, mut sh, ui.OutlineText {}, grid_move_draw)
+}
+
+priv fn grid_move_input(mut w: ui.Scene<GridChange>, mut m: GridModel, event: ui.Input) {
+    w.input_with(mut m, event, grid_move_draw, grid_move_update)
+    grid_move_frame(mut w, m)
+}
+
+test "grid row move grip follows mixed heights, retains keyboard focus and leaves checkboxes independent" {
+    let m = file_model(6)
+    assert m.set_row_heights([24.0, 56.0, 32.0, 24.0, 24.0, 32.0])
+    assert m.set_sections(["First", "First", "First", "Second", "Second", "Second"])
+    let w = ui.Scene.open<GridChange>(256, 420.0, 280.0)
+    w.prefer(.Instant)
+    grid_move_frame(mut w, m)
+    let root = ui.key("files").child("grid")
+    let line = grid_row_id(root, 0)
+    let grip = line.child("move-row")
+    assert testing.click(mut w, mut m, line.child("check"), grid_move_draw, grid_move_update)
+    grid_move_frame(mut w, m)
+    assert m.checked[0] && m.checked_count == 1 && m.dragging_row is .None
+    assert w.a11y.speak(grip).contains("Move File 0")
+    assert testing.click(mut w, mut m, grip, grid_move_draw, grid_move_update)
+    grid_move_frame(mut w, m)
+    assert m.cell_selected(0, 0) && m.cell_selected(0, 2) && m.checked_count == 1
+    assert m.rows[0] == 0 && m.dragging_row is .None
+    grid_move_input(mut w, mut m, .Focus { id: grip })
+    grid_move_input(mut w, mut m, .Key { key: .Down, mods: ui.Mods { opt: true } })
+    assert m.rows[1] == 0 && m.row_top(1) == 80.0 && w.focused() == grip
+    grid_move_input(mut w, mut m, .Key { key: .Down, mods: ui.Mods { opt: true } })
+    assert m.rows[2] == 0 && m.offset == 8.0 && w.focused() == grip
+    grid_move_input(mut w, mut m, .Key { key: .Up, mods: ui.Mods { opt: true } })
+    assert m.rows[1] == 0 && m.checked[0] && w.focused() == grip
+    m.sort_by(0)
+    w.invalidate()
+    grid_move_frame(mut w, m)
+    assert w.rect_of(grip) is .None && w.rect_of(line.child("check")) is .Some(r) && r.w == 32.0
+}
+
+test "grid row move scrolls with offscreen capture and commits only on release" {
+    let m = file_model(30)
+    m.paginate(15)
+    m.go(2)
+    let w = ui.Scene.open<GridChange>(256, 420.0, 280.0)
+    w.prefer(.Instant)
+    grid_move_frame(mut w, m)
+    let owner = grid_row_id(ui.key("files").child("grid"), 15).child("move-row")
+    let a = w.rect_of(owner) ?? ui.Rect.zero()
+    assert a.w == 12.0 && a.h == 31.0
+    let x = a.x + 6.0
+    let y = a.y + 127.0
+    grid_move_input(mut w, mut m, .Down { x, y: a.y + 10.0 })
+    grid_move_input(mut w, mut m, .Move { x, y })
+    assert w.next_deadline_ns() is .Some(_)
+    for i in 1u64..12u64 {
+        grid_move_input(mut w, mut m, .Tick { now_ns: i * 20000000 })
+        assert w.drag_id() == owner
+    }
+    assert m.offset > 128.0 && m.rows[15] == 15 && !m.checked[15]
+    assert w.rect_of(owner) is .Some(rect) && rect.h == 0.0
+    let .Some(d) = m.dragging_row else { assert false; return }
+    assert d.target > 20 && m.row_drop_target(d.target)
+    grid_move_input(mut w, mut m, .Up { x, y })
+    assert w.drag_id() == ui.NO_KEY && w.focused() == owner && m.rows[d.target] == 15
+    assert m.rows[14] == 14 && m.rows[15] == 16 && m.page == 2 && !m.checked[15]
+    let offset = m.offset
+    grid_move_input(mut w, mut m, .Tick { now_ns: 900000000 })
+    assert m.offset == offset && w.next_deadline_ns() is .None
+    let b = w.rect_of(owner) ?? ui.Rect.zero()
+    grid_move_input(mut w, mut m, .Down { x, y: b.y + 10.0 })
+    grid_move_input(mut w, mut m, .Move { x, y: a.y - 10.0 })
+    assert w.next_deadline_ns() is .Some(_)
+    grid_move_input(mut w, mut m, .Cancel)
+    grid_move_input(mut w, mut m, .Tick { now_ns: 1100000000 })
+    assert m.rows[d.target] == 15 && m.dragging_row is .None && w.next_deadline_ns() is .None
+}
+
+test "grid drags keep capture while a pinned heading hides the source row" {
+    for part in ["move-row", "col-0"] {
+        let m = file_model(8)
+        assert m.set_sections(["A", "A", "A", "A", "B", "B", "B", "B"])
+        let w = ui.Scene.open<GridChange>(280, 420.0, 280.0)
+        w.prefer(.Instant)
+        grid_move_frame(mut w, m)
+        let owner = grid_row_id(ui.key("files").child("grid"), 0).child(part)
+        let a = w.rect_of(owner) ?? ui.Rect.zero()
+        assert a.w > 0.0
+        let x = a.x + 6.0
+        grid_move_input(mut w, mut m, .Down { x, y: a.y + 10.0 })
+        grid_move_input(mut w, mut m, .Move { x, y: a.y + 108.0 })
+        for i in 1u64..4u64 {
+            grid_move_input(mut w, mut m, .Tick { now_ns: i * 20000000 })
+            assert w.drag_id() == owner
+            if m.offset >= 32.0 { break }
+        }
+        assert m.offset >= 32.0 && m.offset < 56.0
+        assert w.rect_of(owner) is .Some(rect) && rect.h == 0.0
+        grid_move_input(mut w, mut m, .Cancel)
+        assert w.drag_id() == ui.NO_KEY && w.rect_of(owner) is .None
+    }
+}

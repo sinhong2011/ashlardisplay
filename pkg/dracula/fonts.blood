@@ -1,0 +1,93 @@
+/// System typefaces for UI text. Apple platforms already use Core Text
+/// fallback. Reserve eight high slots so applications can use FACE_USER.
+namespace dracula
+
+priv const FONT_LINUX: u8 = 0u8
+priv const FONT_WINDOWS: u8 = 2u8
+priv const HANT_FACE: u8 = 240u8
+priv const HANS_FACE: u8 = 244u8
+
+pub extern service SystemFontHost {
+    fn family(lang: u32, mut bytes: [u8]) -> u32 = "dracula_linux_font"
+}
+
+priv fn windows_family(lang: Locale) -> str {
+    match lang {
+        .ZhHant => "Microsoft JhengHei UI"
+        .ZhHans => "Microsoft YaHei UI"
+        .En => ""
+    }
+}
+
+/// Resolve once per runner or embedded view, never in the draw path.
+pub fn system_family(lang: Locale) -> str needs { SystemFontHost } {
+    if lang == .En { return "" }
+    match std.os.target_os() {
+        2 => windows_family(lang)
+        0 => {
+            let buf = [0u8; 512]
+            let code = if lang == .ZhHant { 1u32 } else { 2u32 }
+            let n = SystemFontHost.family(code, mut buf)
+            if n == 0 || n > 512 { return "" }
+            std.text.from_utf8_slice(buf[0u64..n.to_u64()]) catch { std.Malformed { .. } => return "" }
+        }
+        _ => ""
+    }
+}
+
+pub fn system_fonts() -> Vec<ui.app.FontSpec> needs { SystemFontHost } {
+    locale_faces(system_family(.ZhHant), system_family(.ZhHans))
+}
+
+/// Existing Windows apps can register the system families without a new
+/// service requirement. Only Linux needs a host call to discover them.
+priv fn windows_fonts() -> Vec<ui.app.FontSpec> {
+    locale_faces(windows_family(.ZhHant), windows_family(.ZhHans))
+}
+
+priv fn locale_faces(hant: str, hans: str) -> Vec<ui.app.FontSpec> {
+    let fonts: Vec<ui.app.FontSpec> = []
+    for lang in [Locale.ZhHant, Locale.ZhHans] {
+        let family = if lang == .ZhHant { hant } else { hans }
+        if family.is_empty() { continue }
+        let slot = if lang == .ZhHant { HANT_FACE } else { HANS_FACE }
+        for w in [0u8, 1u8, 2u8, 3u8] {
+            fonts.push(ui.app.FontSpec { face: slot + w, spec: family.clone(), weight: w })
+        }
+    }
+    move fonts
+}
+
+/// For applications driving ui.app.Runner directly. For next and run,
+/// pass system_fonts() in Window.fonts.
+pub fn install_system_fonts<Win: std.Copy + std.Eq + std.Storable, Msg: std.Clone + std.Storable>(
+    mut runner: ui.app.Runner<Win, Msg>,
+) needs { ui.WindowHost, SystemFontHost } {
+    for f in system_fonts() { runner.font(f.face, f.spec, f.weight) }
+}
+
+priv fn has_han(text: str) -> bool {
+    // UTF-8 lead and second bytes for the unified ideographs, Extension A,
+    // compatibility block and the CJK supplementary planes.
+    for i in 0u64..text.len() {
+        let lead = text.byte(i)
+        if lead < 0xe3 { continue }
+        if lead >= 0xe4 && lead <= 0xe9 { return true }
+        if lead == 0xe3 && text.byte(i + 1) >= 0x90 { return true }
+        if lead == 0xef && text.byte(i + 1) >= 0xa4 && text.byte(i + 1) <= 0xab { return true }
+        if lead == 0xf0 && text.byte(i + 1) >= 0xa0 { return true }
+    }
+    false
+}
+
+/// Keep Latin-only runs, symbols, monospaced text and custom faces intact.
+/// The same resolver must be used for measurement and painting.
+pub fn Palette.text_font(p: Palette, font: ui.Font, text: str) -> ui.Font {
+    if font.face > ui.FACE_BOLD { return font }
+    let os = std.os.target_os()
+    if (os != FONT_LINUX && os != FONT_WINDOWS) || !has_han(text) { return font }
+    let lang = match text { "繁體" => Locale.ZhHant, "简体" => Locale.ZhHans, _ => p.lang }
+    if lang == .En && os == FONT_WINDOWS { return font }
+    let base = if lang == .ZhHant { HANT_FACE } else { HANS_FACE }
+    ui.Font { face: base + font.face, explicit_face: true, ..font }
+}

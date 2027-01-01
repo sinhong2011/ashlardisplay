@@ -1,0 +1,81 @@
+namespace dracula.embed
+
+test "embedded messages have a hard byte limit and require complete UTF-8" {
+    let many = [65u8; 4097]
+    assert text(many) is .None
+    assert text(many[0..4096]) is .Some(_)
+    assert text([65u8, 0u8, 66u8]) is .None
+    assert text([0xe5u8, 0xadu8]) is .None
+    let bytes = [0u8; 3]
+    assert reply("字", mut bytes) == 3
+    assert text(bytes) == .Some("字")
+    assert reply("字a", mut bytes) == -1
+    assert text(bytes) == .Some("字")
+}
+
+test "each host drains its own bounded queue and may retry a short read" {
+    let a = Events.new()
+    let b = Events.new()
+    let bytes = [0u8; 16]
+    let short = [0u8; 1]
+    for i in 10i64..74i64 { assert a.emit(i) }
+    assert !a.emit(74i64)
+    assert b.take(mut bytes) == 0
+    assert a.take(mut short) == -1
+    for i in 10i64..74i64 {
+        assert a.take(mut bytes) == 2
+        assert text(bytes[0..2]) == .Some("$i")
+    }
+    assert a.take(mut bytes) == 0
+    assert a.emit("字")
+    assert a.take(mut bytes) == 5
+    assert text(bytes[0..5]) == .Some("\"字\"")
+}
+
+test "host input validates Unicode keys, modifiers and composition boundaries" {
+    let bytes = [0xe5u8, 0xadu8, 0x97u8]
+    assert input(8, 0.0, 3.0, 0.0, 0.0, 0, 0, bytes) is .Some(.Preedit { text: "字", cursor_start: 0, cursor_end: 3 })
+    assert input(8, 0.5, 3.0, 0.0, 0.0, 0, 0, bytes) is .None
+    assert input(8, 1.0, 3.0, 0.0, 0.0, 0, 0, bytes) is .None
+    assert input(8, 3.0, 0.0, 0.0, 0.0, 0, 0, bytes) is .None
+    assert input(8, 0.0, 4.0, 0.0, 0.0, 0, 0, bytes) is .None
+    assert input(6, 0.0, 0.0, 0.0, 0.0, 0, 0, bytes) is .Some(.Commit { text: "字" })
+    assert input(5, 0.0, 0.0, 0.0, 0.0, 0xd800, 0, bytes) is .None
+    assert input(5, 0.0, 0.0, 0.0, 0.0, 0x110000, 0, bytes) is .None
+    assert input(5, 0.0, 0.0, 0.0, 0.0, 1, 16, bytes) is .None
+    assert input(5, 0.0, 0.0, 0.0, 0.0, 1, 2, bytes) is .Some(.Key { key: .Tab, mods: ui.Mods { shift: true, .. } })
+}
+
+test "ABI 1 wheel events distinguish point deltas, notches and Windows page scrolling" {
+    let bytes = [0u8; 1]
+    let legacy = input(4, 8.0, 9.0, 0.0, 24.0, 0, 0, bytes)
+    assert legacy is .Some(.Wheel { precise: false, notch: false, page: false, phase: .None, momentum_phase: .None, .. })
+    let wheel = input(4, 8.0, 9.0, 120.0, 0.0, 1u32 << 23, 2, bytes)
+    assert wheel is .Some(.Wheel { notch: true, precise: false, page: false, .. })
+    let page = input(4, 8.0, 9.0, 0.0, -175.0, (1u32 << 23) | (1u32 << 24), 0, bytes)
+    assert page is .Some(.Wheel { notch: true, precise: false, page: true, .. })
+    let fraction = input(4, 8.0, 9.0, 0.0, 87.5, (1u32 << 22) | (1u32 << 24), 0, bytes)
+    assert fraction is .Some(.Wheel { notch: false, precise: true, page: true, .. })
+    assert input(4, 8.0, 9.0, 0.0, 1.0, ui.engine.WHEEL_NOTCH | ui.engine.WHEEL_PRECISE, 0, bytes) is .None
+}
+
+test "AppKit wheel flags preserve touch and momentum phases including zero-delta endings" {
+    let bytes = [0u8; 1]
+    let flags = (1u32 << 22) | (5u32 << 16) | (2u32 << 19)
+    let fling = input(4, 8.0, 9.0, -0.25, 0.5, flags, 0, bytes)
+    assert fling is .Some(.Wheel { phase: .Ended, momentum_phase: .Began, precise: true, notch: false, .. })
+    if fling is .Some(.Wheel { dx, dy, .. }) { assert dx == -0.25 && dy == 0.5 }
+    let end = input(4, 8.0, 9.0, 0.0, 0.0, (1u32 << 22) | (5u32 << 19), 0, bytes)
+    assert end is .Some(.Wheel { phase: .None, momentum_phase: .Ended, .. })
+}
+
+test "viewport checks include rounded pixel area and maximum texture side" {
+    assert viewport(3840, 2160, 1000)
+    assert viewport(2048, 2048, 2000)
+    assert !viewport(2048, 2049, 2000)
+    assert !viewport(4097, 10, 2000)
+    assert !viewport(8192, 8192, 3200)
+    assert !viewport(200, 200, 749)
+    assert !viewport(200, 200, 3201)
+    assert !viewport(9, 200, 1000)
+}

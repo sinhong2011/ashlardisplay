@@ -1,0 +1,96 @@
+namespace dracula
+
+@derive(Copy)
+priv struct SelectionState {
+    tab: u64 = 0
+    tagged: bool = false
+    rtl: bool = false
+}
+
+@derive(Copy)
+priv enum SelectionMsg { Tab(RadioPick), Tag }
+
+priv fn selection_view(s: SelectionState, mut v: ui.View<SelectionMsg>) {
+    let direction = v.style(ui.Style { direction: if s.rtl { .RightToLeft } else { .LeftToRight } })
+    let p = palette(false)
+    v.col("picker", ui.Box { style: direction }) { mut v =>
+        tabs(mut v, p, "tabs", ["One", "Two", "Three"], s.tab) { pick => .Tab(pick) }
+        tag_group(mut v, p, "tags", ["Files"], [s.tagged]) { _i => .Tag }
+    }
+}
+
+priv fn selection_update(mut s: SelectionState, move msg: SelectionMsg, move cmds: ui.Cmds<SelectionMsg>) -> ui.Cmds<SelectionMsg> {
+    match msg {
+        .Tab(pick) => { s.tab = pick.index; pick.focus(mut cmds) }
+        .Tag => s.tagged = !s.tagged
+    }
+    cmds
+}
+
+priv fn selection_frame(mut w: ui.Scene<SelectionMsg>, mut s: SelectionState, ms: u64) {
+    let sh = ui.FakeShell {}
+    w.input_with(mut s, .Tick { now_ns: ms * 1000000 }, selection_view, selection_update)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, selection_view)
+}
+
+test "selection motion slides one underline across fixed tab targets in both directions" {
+    let group = ui.key("picker").child("tabs")
+    let one = group.child("tab-0")
+    let two = group.child("tab-1")
+    let a = one.child("underline").child("cursor")
+    let b = two.child("underline").child("cursor")
+    for rtl in [false, true] {
+        let s = SelectionState { rtl }
+        let w = ui.Scene.open<SelectionMsg>(64, 300.0, 120.0)
+        w.prefer(.Full)
+        selection_frame(mut w, mut s, 1)
+        let start = w.rect_of(one) ?? ui.Rect.zero()
+        assert start.w == 78.0 && w.rect_of(a) is .Some(line) && line.x == start.x && line.w == start.w
+        w.input_with(mut s, .Focus { id: one }, selection_view, selection_update)
+        w.input_with(mut s, .Key { key: if rtl { .Left } else { .Right } }, selection_view, selection_update)
+        selection_frame(mut w, mut s, 10)
+        assert s.tab == 1 && w.focused() == two && w.focus_visible()
+        assert w.a11y.speak(two) == "Two, button, selected"
+        selection_frame(mut w, mut s, 60)
+        let from = w.rect_of(a) ?? ui.Rect.zero()
+        let to = w.rect_of(b) ?? ui.Rect.zero()
+        assert from.w > 0.0 && to.w > 0.0 && std.f32.abs(from.w + to.w - start.w) < 0.01
+        let gap = if rtl { from.x - to.x - to.w } else { to.x - from.x - from.w }
+        assert std.f32.abs(gap) < 0.01
+        assert w.rect_of(one) is .Some(still) && still.x == start.x && still.w == start.w
+        w.input_with(mut s, .Key { key: .Home }, selection_view, selection_update)
+        selection_frame(mut w, mut s, 61)
+        assert s.tab == 0 && w.focused() == one && w.wants_frame_now()
+        assert w.rect_of(a) is .Some(turn) && std.f32.abs(turn.w - from.w) < 3.0
+        selection_frame(mut w, mut s, 1000)
+        assert w.rect_of(a) is .Some(end) && end.x == start.x && end.w == start.w
+        assert w.rect_of(b) is .None && !w.wants_frame_now()
+    }
+}
+
+test "selection motion keeps the tag mark stable and honors reduced and instant preferences" {
+    let tag = ui.key("picker").child("tags").child("tag-0")
+    let mark = tag.child("mark")
+    let tab = ui.key("picker").child("tabs").child("tab-2")
+    for pref in [ui.MotionPref.Full, ui.MotionPref.Reduced, ui.MotionPref.Instant] {
+        let s = SelectionState {}
+        let w = ui.Scene.open<SelectionMsg>(64, 300.0, 120.0)
+        w.prefer(pref)
+        selection_frame(mut w, mut s, 1)
+        let initial = w.rect_of(mark) ?? ui.Rect.zero()
+        assert initial.w == 16.0
+        w.input_with(mut s, .Activate { id: tag }, selection_view, selection_update)
+        selection_frame(mut w, mut s, 10)
+        assert s.tagged && w.a11y.speak(tag) == "Files, button, selected"
+        selection_frame(mut w, mut s, 55)
+        assert w.wants_frame_now() == (pref is .Full)
+        assert w.rect_of(mark) is .Some(icon) && icon.x == initial.x && icon.w == initial.w
+        w.input_with(mut s, .Activate { id: tab }, selection_view, selection_update)
+        selection_frame(mut w, mut s, 60)
+        if !(pref is .Full) {
+            assert w.rect_of(tab.child("underline").child("cursor")) is .Some(line) && line.w == 78.0
+        }
+        selection_frame(mut w, mut s, 1000)
+        assert !w.wants_frame_now()
+    }
+}

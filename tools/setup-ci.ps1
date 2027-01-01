@@ -2,8 +2,8 @@
 # -Arch arm64 keeps the x64 compiler and points INCLUDE and LIB at the ARM64 libraries.
 param([ValidateSet('x64', 'arm64')][string]$Arch = 'x64')
 $ErrorActionPreference = 'Stop'
-$version = '0.0.26'
-$sha256 = '99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb'
+$version = '0.0.30'
+$sha256 = 'cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec'
 
 $zip = Join-Path $env:RUNNER_TEMP 'blood.zip'
 $dir = Join-Path $env:RUNNER_TEMP 'blood'

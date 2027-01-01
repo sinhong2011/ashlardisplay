@@ -1,0 +1,192 @@
+namespace dracula
+
+/// Stable source indexes. Reordering columns does not move a cell's data.
+@derive(Copy, Eq)
+pub struct GridCell {
+    pub row: u64
+    pub col: u64
+}
+
+/// Resolve a displayed slot to a source column. Invalid indexes return the column count.
+pub fn GridModel.column_at(m: GridModel, slot: u64) -> u64 {
+    let count = m.columns.len()
+    if slot >= count { return count }
+    if m.order.len() == count && m.order[slot] < count { m.order[slot] } else { slot }
+}
+
+/// Resolve a source column to its displayed slot. Invalid indexes return the column count.
+pub fn GridModel.column_slot(m: GridModel, col: u64) -> u64 {
+    let count = m.columns.len()
+    if col >= count { return count }
+    if m.order.len() != count { return col }
+    for slot in 0u64..count {
+        if m.column_at(slot) == col { return slot }
+    }
+    count
+}
+
+/// Insert among movable columns. Fixed positions do not shift, even when crossed.
+pub fn GridModel.move_column(mut m: GridModel, col: u64, to_slot: u64) -> bool {
+    let count = m.columns.len()
+    let from_slot = m.column_slot(col)
+    if from_slot >= count || to_slot >= count || from_slot == to_slot { return false }
+    if m.columns[col].fixed || m.columns[m.column_at(to_slot)].fixed { return false }
+    if m.order.len() != count {
+        m.order.clear()
+        for i in 0u64..count { m.order.push(i) }
+    }
+    let i = from_slot
+    while i != to_slot {
+        let next = if i < to_slot { i + 1 } else { i - 1 }
+        while m.columns[m.order[next]].fixed {
+            next = if i < to_slot { next + 1 } else { next - 1 }
+        }
+        m.order[i] = m.order[next]
+        i = next
+    }
+    m.order[to_slot] = col
+    true
+}
+
+fn GridModel.on_page(m: GridModel, cell: GridCell) -> bool {
+    if cell.row >= m.positions.len() || cell.col >= m.columns.len() { return false }
+    let pos = m.positions[cell.row]
+    pos >= m.start() && pos < m.end()
+}
+
+priv fn GridModel.active_cell(m: GridModel) -> Option<GridCell> {
+    let .Some(row) = m.state.selected else { return .None }
+    let cell = GridCell { row, col: m.state.column }
+    if m.on_page(cell) { .Some(cell) } else { .None }
+}
+
+/// Choose a visible source cell. Extend from the first pick or, after a view
+/// change, from the active cell if it still belongs to the current page.
+pub fn GridModel.choose(mut m: GridModel, row: u64, col: u64, extend: bool) {
+    let target = GridCell { row, col }
+    if !m.on_page(target) { return }
+    let origin = target
+    if extend {
+        if m.anchor is .Some(cell) && m.on_page(cell) { origin = cell }
+        else if m.active_cell() is .Some(active) { origin = active }
+    }
+    m.anchor = .Some(origin)
+    m.state.selected = .Some(row)
+    m.state.column = col
+}
+
+/// Select whole rows in display order independently of the checkbox column.
+pub fn GridModel.select_rows(mut m: GridModel, row: u64, extend: bool = false) {
+    if m.columns.is_empty() || !m.on_page(GridCell { row, col: 0 }) { return }
+    let first = row
+    if extend {
+        if m.anchor is .Some(cell) && m.on_page(cell) { first = cell.row }
+        else if m.active_cell() is .Some(active) { first = active.row }
+    }
+    m.cancel_edit()
+    m.anchor = .Some(GridCell { row: first, col: m.column_at(0) })
+    m.state.selected = .Some(row)
+    m.state.column = m.column_at(m.columns.len() - 1)
+}
+
+/// Inclusive display bounds. Positions index rows, slots index displayed columns.
+@derive(Copy, Eq)
+struct GridRange {
+    top: u64
+    bottom: u64
+    left: u64
+    right: u64
+}
+
+fn GridRange.contains(r: GridRange, pos: u64, slot: u64) -> bool {
+    pos >= r.top && pos <= r.bottom && slot >= r.left && slot <= r.right
+}
+
+/// Resolve once per paint, then call contains for each visible cell.
+fn GridModel.cell_range(m: GridModel) -> Option<GridRange> {
+    let .Some(active) = m.active_cell() else { return .None }
+    let origin = active
+    if m.anchor is .Some(cell) && m.on_page(cell) { origin = cell }
+    let a = m.positions[origin.row]
+    let b = m.positions[active.row]
+    let x = m.column_slot(origin.col)
+    let y = m.column_slot(active.col)
+    if x >= m.columns.len() || y >= m.columns.len() { return .None }
+    .Some(GridRange {
+        top: std.num.min(a, b), bottom: std.num.max(a, b)
+        left: std.num.min(x, y), right: std.num.max(x, y)
+    })
+}
+
+/// Check a source cell against the current rectangle, independent of row checkboxes.
+pub fn GridModel.cell_selected(m: GridModel, row: u64, col: u64) -> bool {
+    if row >= m.positions.len() || col >= m.columns.len() { return false }
+    let .Some(rect) = m.cell_range() else { return false }
+    rect.contains(m.positions[row], m.column_slot(col))
+}
+
+/// IDs in the current selection, in display order. As with column_settings,
+/// a column without an explicit ID is identified by its label.
+pub fn GridModel.selected_columns(m: GridModel) -> Vec<str> {
+    let ids: Vec<str> = []
+    if m.cell_range() is .Some(range) {
+        for slot in range.left..(range.right + 1) {
+            ids.push(grid_setting_id(m.columns[m.column_at(slot)]))
+        }
+    }
+    move ids
+}
+
+/// Select every row on this page between two source columns, inclusive.
+/// The last source column becomes active even when the selection runs left.
+pub fn GridModel.select_columns(mut m: GridModel, first: u64, last: u64) -> bool {
+    if m.start() == m.end() || first >= m.columns.len() || last >= m.columns.len() { return false }
+    m.cancel_drag()
+    m.cancel_edit()
+    m.anchor = .Some(GridCell { row: m.rows[m.start()], col: first })
+    m.state.selected = .Some(m.rows[m.end() - 1])
+    m.state.column = last
+    true
+}
+
+/// Select every cell on this page, including rows outside the scroll viewport.
+pub fn GridModel.select_page_cells(mut m: GridModel) {
+    let start = m.start()
+    let end = m.end()
+    let count = m.columns.len()
+    if start == end || count == 0 {
+        m.anchor = .None
+        m.state.selected = .None
+        m.state.column = 0
+        return
+    }
+    m.anchor = .Some(GridCell { row: m.rows[start], col: m.column_at(0) })
+    m.state.selected = .Some(m.rows[end - 1])
+    m.state.column = m.column_at(count - 1)
+}
+
+priv fn grid_tsv_field(mut out: std.bytes.Bytes, value: str) {
+    if value.contains("\t") || value.contains("\n") || value.contains("\r") || value.contains("\"") {
+        out.push_str("\"")
+        out.push_str(value.replace("\"", "\"\""))
+        out.push_str("\"")
+    } else { out.push_str(value) }
+}
+
+/// Copy the selected values in display order, without headers or a trailing
+/// newline. Missing cells are empty. Quote delimiters and double embedded quotes.
+pub fn GridModel.selected_tsv(m: GridModel) -> str {
+    let .Some(rect) = m.cell_range() else { return "" }
+    let width = m.columns.len()
+    let out = std.bytes.Bytes.new()
+    for pos in rect.top..(rect.bottom + 1) {
+        if pos > rect.top { out.push_str("\n") }
+        let first = m.rows[pos] * width
+        for slot in rect.left..(rect.right + 1) {
+            if slot > rect.left { out.push_str("\t") }
+            let at = first + m.column_at(slot)
+            if at < m.cells.len() { grid_tsv_field(mut out, m.cells[at]) }
+        }
+    }
+    std.bytes.Bytes.into_str(move out) catch { std.Malformed { .. } => return "" }
+}

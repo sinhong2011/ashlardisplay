@@ -1,0 +1,92 @@
+namespace dracula
+
+priv struct ContextScene {
+    files: GridModel
+    target: Option<GridContext> = .None
+}
+
+priv fn context_draw(s: ContextScene, mut v: ui.View<GridChange>) {
+    advanced_grid(mut v, palette(false), "table", s.files, GridSpec {
+        width: 420.0, visible: 4, ranges: true, context_menu: true, reorderable: true
+    }) { move e => move e }
+}
+
+priv fn context_event(mut s: ContextScene, move e: GridChange, move cmds: ui.Cmds<GridChange>) -> ui.Cmds<GridChange> {
+    if e is .Context(target) { s.target = .Some(target) }
+    update_grid(mut s.files, mut cmds, move e)
+    cmds
+}
+
+priv fn context_frame(mut scene: ui.Scene<GridChange>, s: ContextScene) {
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, context_draw)
+}
+
+priv fn grid_secondary(mut scene: ui.Scene<GridChange>, mut s: ContextScene, key: ui.Id) {
+    let box = scene.rect_of(key) ?? ui.Rect.zero()
+    let x = box.x + 12.0
+    let y = box.y + 10.0
+    s.target = .None
+    for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+        let ev = ui.engine.HostEvent {
+            kind, mods: 65536u32, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 1000000000u64
+        }
+        let _ = ui.engine.dispatch_host_event_with(ev, mut scene, mut s, context_draw, context_event)
+        context_frame(mut scene, s)
+    }
+    assert s.target is .Some(t) && std.f32.abs(t.x - x) < 0.1 && std.f32.abs(t.y - y) < 0.1
+}
+
+test "grid secondary click preserves a block inside, selects outside and distinguishes the header" {
+    let s = ContextScene { files: file_model(12) }
+    let w = ui.Scene.open<GridChange>(256, 420.0, 310.0)
+    w.prefer(.Instant)
+    s.files.choose(0, 0, false)
+    s.files.choose(1, 1, true)
+    context_frame(mut w, s)
+    let root = ui.key("table").child("grid")
+    grid_secondary(mut w, mut s, grid_row_id(root, 0).child("col-1"))
+    assert s.target is .Some(t) && t.row == .Some(0) && t.col == 1 && s.files.cell_selected(1, 1)
+    assert s.files.cell_selected(0, 0)
+    grid_secondary(mut w, mut s, grid_row_id(root, 3).child("col-2"))
+    assert s.files.selected_tsv() == "9"
+    grid_secondary(mut w, mut s, root.child("head").child("col-1"))
+    assert s.target is .Some(t) && t.row is .None && t.col == 1
+    assert s.files.selected_tsv() == "9" && s.files.state.sort is .None
+}
+
+test "grid context retains checked rows when requested and ignores invalid targets" {
+    let m = file_model(12)
+    m.toggle(1)
+    m.toggle(6)
+    m.prepare_context(GridContext { row: .Some(1), col: 1, x: 0.0, y: 0.0 })
+    m.prepare_context(GridContext { row: .Some(2), col: 1, x: 0.0, y: 0.0, keep_selection: true })
+    m.prepare_context(GridContext { row: .Some(19), col: 1, x: 0.0, y: 0.0 })
+    assert m.checked_count == 2 && m.checked[6] && m.checked[1]
+    m.prepare_context(GridContext { row: .Some(3), col: 1, x: 0.0, y: 0.0 })
+    assert m.checked_count == 1 && m.checked[3]
+}
+
+test "grid row header clicks choose all columns and page without changing checks or sorting" {
+    let s = ContextScene { files: file_model(12) }
+    s.files.columns[0].row_header = true
+    s.files.columns[0].fixed = true
+    s.files.columns[0].editable = true
+    s.files.columns[0].width = 80.0
+    s.files.paginate(5)
+    s.files.go(2)
+    let w = ui.Scene.open<GridChange>(256, 420.0, 310.0)
+    w.prefer(.Instant)
+    context_frame(mut w, s)
+    let root = ui.key("table").child("grid")
+    let head = root.child("head")
+    assert w.rect_of(head.child("resize-0")) is .None
+    assert !s.files.begin_edit(6, 0)
+    assert testing.click(mut w, mut s, grid_row_id(root, 6).child("col-0"), context_draw, context_event)
+    context_frame(mut w, s)
+    assert s.files.selected_tsv() == "File 6\tPDF\t6"
+    assert testing.click(mut w, mut s, head.child("col-0"), context_draw, context_event)
+    context_frame(mut w, s)
+    assert s.files.cell_selected(5, 0) && s.files.cell_selected(9, 2) && !s.files.cell_selected(10, 2)
+    assert s.files.checked_count == 0 && s.files.state.sort is .None && s.files.page == 2
+}

@@ -1,0 +1,113 @@
+namespace dracula
+
+priv fn file_model(count: u64) -> GridModel {
+    let m = GridModel.new()
+    let cells: Vec<str> = []
+    for i in 0u64..count {
+        cells.push("File ${i}")
+        cells.push(if i % 2 == 0 { "PDF" } else { "PNG" })
+        cells.push("${count - i}")
+    }
+    m.replace([GridColumn { label: "File" }, GridColumn { label: "Type" }, GridColumn { label: "Size", numeric: true }], move cells)
+    move m
+}
+
+priv fn files_draw(m: GridModel, mut v: ui.View<GridChange>) {
+    advanced_grid(mut v, palette(true), "files", m, GridSpec {
+        width: 420.0, visible: 4, filter_col: .Some(1), filters: ["PDF", "PNG"]
+    }) { move event => move event }
+}
+
+priv fn files_event(mut m: GridModel, move event: GridChange, move cmds: ui.Cmds<GridChange>) -> ui.Cmds<GridChange> {
+    update_grid(mut m, mut cmds, move event)
+    cmds
+}
+
+priv fn files_frame(mut w: ui.Scene<GridChange>, m: GridModel) {
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(m, mut sh, ui.OutlineText {}, files_draw)
+}
+
+test "twenty thousand rows fit a bounded scene and wheel, thumb and keys reach the edges" {
+    let w = ui.Scene.open<GridChange>(192, 420.0, 280.0)
+    let m = file_model(20000)
+    w.prefer(.Instant)
+    files_frame(mut w, m)
+    let root = ui.key("files").child("grid")
+    let body = root.child("body")
+    let list = body.child("rows")
+    let first = list.index(0).child("cells").child("col-0")
+    let last = list.index(19999).child("cells").child("col-0")
+    let bar = body.child("rail").child("scroll")
+    let head = w.rect_of(root.child("head"))
+    assert w.rect_of(first) is .Some(_) && w.rect_of(list.index(3)) is .Some(_)
+    assert w.rect_of(list.index(4)) is .None && w.rect_of(last) is .None
+    let box = w.rect_of(first) ?? ui.Rect.zero()
+    w.input_with(mut m, .Wheel { x: box.x + 10.0, y: box.y + 9.0, dy: 64.5 }, files_draw, files_event)
+    files_frame(mut w, m)
+    assert m.offset == 64.5 && w.rect_of(first) is .None
+    assert w.rect_of(list.index(2)) is .Some(_) && w.rect_of(list.index(6)) is .Some(_)
+    assert w.rect_of(list.index(7)) is .None && w.rect_of(root.child("head")) == head
+    let rail = w.rect_of(bar) ?? ui.Rect.zero()
+    let band = w.rect_of(list.index(2)) ?? ui.Rect.zero()
+    assert rail.w == 14.0 && rail.x + rail.w == band.x + band.w
+    let x = rail.x + 7.0
+    w.input_with(mut m, .Down { x, y: rail.y + 5.0 }, files_draw, files_event)
+    w.input_with(mut m, .Move { x, y: rail.y + rail.h }, files_draw, files_event)
+    w.input_with(mut m, .Up { x, y: rail.y + rail.h }, files_draw, files_event)
+    files_frame(mut w, m)
+    assert m.offset == 639872.0 && w.rect_of(last) is .Some(_) && w.rect_of(first) is .None
+    w.input_with(mut m, .Focus { id: bar }, files_draw, files_event)
+    w.input_with(mut m, .Key { key: .Home }, files_draw, files_event)
+    files_frame(mut w, m)
+    assert m.offset == 0.0 && w.rect_of(first) is .Some(_)
+    w.input_with(mut m, .Focus { id: first }, files_draw, files_event)
+    w.input_with(mut m, .Key { key: .PageDown }, files_draw, files_event)
+    files_frame(mut w, m)
+    assert m.offset == 32.0 && w.focused() == list.index(4).child("cells").child("col-0")
+    w.input_with(mut m, .Key { key: .Space }, files_draw, files_event)
+    files_frame(mut w, m)
+    assert m.checked[4] && m.checked_count == 1
+    assert w.a11y_count() < 80
+}
+
+test "column drag shares space between neighbors and keyboard resizing clamps and resets" {
+    let w = ui.Scene.open<GridChange>(192, 420.0, 280.0)
+    let m = file_model(17)
+    w.prefer(.Instant)
+    files_frame(mut w, m)
+    let root = ui.key("files").child("grid")
+    let head = root.child("head")
+    let handle = head.child("resize-0")
+    let left = head.child("col-0")
+    let right = head.child("col-1")
+    let cell = root.child("body").child("rows").index(0).child("cells").child("col-0")
+    let a = w.rect_of(left) ?? ui.Rect.zero()
+    let b = w.rect_of(right) ?? ui.Rect.zero()
+    let r = w.rect_of(handle) ?? ui.Rect.zero()
+    let x = r.x + 6.0
+    let y = r.y + 12.0
+    w.input_with(mut m, .Down { x, y }, files_draw, files_event)
+    w.input_with(mut m, .Move { x: x + 10.0, y }, files_draw, files_event)
+    files_frame(mut w, m)
+    w.input_with(mut m, .Move { x: x + 20.0, y }, files_draw, files_event)
+    w.input_with(mut m, .Up { x: x + 20.0, y }, files_draw, files_event)
+    files_frame(mut w, m)
+    // The stored proportions round-trip through f32 before becoming points.
+    assert w.rect_of(left) is .Some(l) && std.f32.abs(l.w - a.w - 20.0) < 0.01
+    assert w.rect_of(right) is .Some(n) && std.f32.abs(n.w - b.w + 20.0) < 0.01
+    assert w.rect_of(cell) is .Some(c) && std.f32.abs(c.w - a.w - 20.0) < 0.01
+    w.input_with(mut m, .Focus { id: handle }, files_draw, files_event)
+    w.input_with(mut m, .Key { key: .Left }, files_draw, files_event)
+    files_frame(mut w, m)
+    assert w.rect_of(left) is .Some(l) && std.f32.abs(l.w - a.w - 12.0) < 0.01
+    w.input_with(mut m, .Key { key: .Home }, files_draw, files_event)
+    files_frame(mut w, m)
+    assert w.rect_of(left) is .Some(l) && l.w == 38.0
+    w.input_with(mut m, .Key { key: .End }, files_draw, files_event)
+    files_frame(mut w, m)
+    assert w.rect_of(right) is .Some(n) && std.f32.abs(n.w - 38.0) < 0.01
+    w.input_with(mut m, .Key { key: .Enter }, files_draw, files_event)
+    files_frame(mut w, m)
+    assert w.rect_of(left) == .Some(a) && w.rect_of(right) == .Some(b)
+}

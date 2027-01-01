@@ -1,0 +1,120 @@
+namespace dracula
+
+priv const AI_DONE: str = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+priv const AI_STOP: str = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+priv const AI_TEXT: str = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\n\n"
+priv const AI_CHAT: str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello\"}}]}\n\n"
+
+test "OpenAI SSE preserves split BOM UTF8 CRLF and multiline Responses JSON at every byte boundary" {
+    let input = ": keepalive\r\nid: 7\rretry: 1\r\nevent: response.output_text.delta\r\ndata: {\"delta\":\r\ndata: \"前🙂\"}\r\n\r\ndata:{\"type\":\"response.output_text.delta\",\"delta\":\"後\"}\r\revent: response.completed\ndata: {}\n\n"
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes([0xefu8, 0xbbu8, 0xbfu8])
+    bytes.push_str(input)
+    let data = bytes.view_of()
+    for i in 0u64..data.len + 1 {
+        let s = OpenAiStream.new()
+        assert s.push(data[0..i]) && s.push(data[i..data.len])
+        assert s.completed() && s.status() == .Reading
+        assert s.finish() && s.status() == .Done && s.finish()
+        assert s.blocks().len == 1 && s.blocks()[0].text == "前🙂後"
+        assert !s.push("late")
+    }
+    let one = OpenAiStream.new()
+    for i in 0u64..data.len { assert one.push(data[i..i + 1]) }
+    assert one.finish() && one.blocks()[0].text == "前🙂後"
+}
+
+test "OpenAI SSE exposes only validated visible text and preserves pending generation" {
+    let s = OpenAiStream.new()
+    assert s.push("data: {\"type\":\"response.created\"}\n\n")
+    assert s.push("data: {\"type\":\"response.reasoning_text.delta\",\"delta\":\"secret\"}\n\n")
+    assert s.push("data: {\"type\":\"response.function_call_arguments.delta\",\"delta\":\"run()\"}\n\n")
+    assert s.blocks().len == 0 && !s.completed()
+    assert s.push("data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hi\\n```openui\\nroot = \"}\n\n")
+    assert s.pending_kind() is .Some(.OpenUI) && s.blocks().len == 1
+    assert s.push("data: {\"type\":\"response.output_text.delta\",\"delta\":\"Title(\\\"Hello\\\")\\n```\"}\n\n")
+    assert s.push("data: {\"type\":\"response.output_text.done\",\"text\":\"duplicate\"}\n\n")
+    assert s.push(AI_DONE) && s.completed() && s.pending_kind() is .Some(.OpenUI)
+    assert s.finish() && s.pending_kind() is .None
+    let blocks = OpenAiStream.into_blocks(move s)
+    assert blocks.len() == 2 && blocks[0].text == "Hi\n"
+    assert blocks[1].ui is .Some(doc) && doc.nodes()[0].text == "Hello"
+}
+
+test "OpenAI SSE Chat Completions consumes only choice zero with stop and a DONE sentinel" {
+    let source = "data: {\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"index\":1,\"delta\":{\"content\":\"other\"},\"finish_reason\":\"length\"},{\"index\":0,\"delta\":{\"content\":\"A\",\"tool_calls\":[{}]}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"B\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"total_tokens\":34}}\n\n"
+    let s = OpenAiStream.new()
+    let data: [u8] = std.bytes.of_str(source)
+    for i in 0u64..data.len { assert s.push(data[i..i + 1]) }
+    assert !s.completed() && s.blocks().len == 1 && s.blocks()[0].text == "AB"
+    assert s.push("data: [DONE]\r") && !s.completed()
+    assert s.push("\r") && s.completed()
+    assert s.finish() && s.status() == .Done
+}
+
+priv fn ai_rejected(input: str) -> bool {
+    let s = OpenAiStream.new()
+    let ok = s.push(input) && s.finish()
+    !ok && !s.completed() && s.status() == .Failed && s.blocks().len == 0 && !s.push("later") && !s.finish()
+}
+
+test "OpenAI SSE requires an unambiguous complete successful stream" {
+    for invalid in [
+        "", AI_TEXT, AI_CHAT, "data: [DONE]\n\n",
+        "${AI_TEXT}data: {\"type\":\"response.completed\"}\n",
+        "${AI_CHAT}data: [DONE]\n\n",
+        "${AI_CHAT}data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n",
+        "${AI_CHAT}data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n",
+        "${AI_CHAT}${AI_DONE}", "${AI_TEXT}${AI_STOP}", "${AI_TEXT}${AI_DONE}${AI_TEXT}",
+        "event: response.completed\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"a\"}\n\n",
+        "data: {\"type\":\"response.completed\",\"choices\":[]}\n\n",
+        "data: {\"type\":\"response.completed\",\"type\":\"response.failed\"}\n\n",
+        "data: {\"type\":\"response.completed\"}{}\n\n",
+        "data: {\"type\":\"response.output_text.delta\"}\n\n$AI_DONE",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"```html\\nunfinished\"}\n\n$AI_DONE",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"```chatkit\\n{}\\n```\\n\"}\n\n$AI_DONE"
+    ] { assert ai_rejected(invalid) }
+}
+
+test "OpenAI SSE discards earlier text on failure refusal cancellation and bad UTF8" {
+    for failure in [
+        "event: error\ndata: {\"message\":\"oops\"}\n\n",
+        "data: {\"error\":{\"message\":\"oops\"}}\n\n",
+        "data: {\"type\":\"response.failed\"}\n\n",
+        "data: {\"type\":\"response.incomplete\"}\n\n",
+        "data: {\"type\":\"response.refusal.delta\",\"delta\":\"no\"}\n\n",
+        "data: {\"type\":\"response.content_part.added\",\"part\":{\"type\":\"refusal\"}}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"incomplete\"}}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"refusal\"}]}]}}\n\n"
+    ] {
+        let stream = OpenAiStream.new()
+        assert stream.push(AI_TEXT) && stream.blocks().len == 1
+        assert !stream.push(failure) && stream.status() == .Failed
+        assert stream.blocks().len == 0 && !stream.push(AI_DONE)
+    }
+    for choice in [
+        r#"{"delta":{"refusal":"no"}}"#, r#"{"delta":{"content":false}}"#,
+        r#"{"finish_reason":"tool_calls"}"#, r#"{"finish_reason":"length"}"#,
+        r#"{"finish_reason":"content_filter"}"#
+    ] { assert ai_rejected("${AI_CHAT}data: {\"choices\":[$choice]}\n\n$AI_STOP") }
+    let s = OpenAiStream.new()
+    assert s.push(AI_TEXT) && s.blocks().len == 1
+    s.cancel()
+    assert s.status() == .Cancelled && s.blocks().len == 0 && !s.finish() && !s.completed()
+    let bad = OpenAiStream.new()
+    assert bad.push(AI_CHAT) && !bad.push([0xf0u8, 0x80u8]) && bad.blocks().len == 0
+}
+
+test "OpenAI SSE enforces cumulative wire bytes and decoded message bytes independently" {
+    let s = OpenAiStream.new()
+    let comment = std.text.repeat("x", 65534)
+    for _ in 0u64..128 { assert s.push(":$comment\n") }
+    assert !s.push("\n") && s.status() == .Failed
+    let text = std.text.repeat("z", 65536)
+    let decoded = OpenAiStream.new()
+    for _ in 0u64..16 {
+        assert decoded.push("data: {\"type\":\"response.output_text.delta\",\"delta\":\"$text\"}\n\n")
+    }
+    assert decoded.blocks()[0].text.len() == 1048576
+    assert !decoded.push(AI_TEXT) && decoded.blocks().len == 0
+}

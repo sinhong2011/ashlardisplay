@@ -1,0 +1,161 @@
+namespace dracula
+
+// Logical points. A zero width participates in the original 2.5:1 flexible
+// layout. A fixed column without a width stays at its declared minimum.
+fn grid_lower(c: GridColumn) -> f32 {
+    if std.f32.is_finite(c.min_width) && c.min_width > 0.0 { std.f32.clamp(c.min_width, 16.0, 65536.0) }
+    else if std.f32.is_finite(c.max_width) && c.max_width > 0.0 { std.f32.clamp(c.max_width, 16.0, 38.0) }
+    else { 38.0 }
+}
+
+fn grid_upper(c: GridColumn) -> f32 {
+    if std.f32.is_finite(c.max_width) && c.max_width > 0.0 { std.f32.clamp(c.max_width, grid_lower(c), 65536.0) }
+    else { 65536.0 }
+}
+
+fn grid_bounded(column: GridColumn, width: f32) -> f32 {
+    if !std.f32.is_finite(width) { return grid_lower(column) }
+    std.f32.clamp(width, grid_lower(column), grid_upper(column))
+}
+
+fn grid_plain(m: GridModel) -> bool {
+    if !m.column_widths.is_empty() { return false }
+    for c in m.columns.view_of() {
+        if c.fixed || c.width > 0.0 || c.min_width > 0.0 || c.max_width > 0.0 { return false }
+    }
+    true
+}
+
+fn grid_widths(m: GridModel, room: f32) -> Vec<f32> {
+    let n = m.columns.len()
+    let sizes: Vec<f32> = []
+    let weights: Vec<f32> = []
+    let total = 0.0f32
+    let extra = room
+    for i in 0u64..n {
+        let c = m.columns[i]
+        let requested = if !c.fixed && i < m.column_widths.len() && m.column_widths[i] > 0.0 {
+            m.column_widths[i]
+        } else { c.width }
+        let locked = c.fixed || (std.f32.is_finite(requested) && requested > 0.0)
+        let width = if locked { grid_bounded(c, requested) } else { grid_lower(c) }
+        let weight = if locked { 0.0f32 }
+            else if m.widths.len() == n && std.f32.is_finite(m.widths[i]) { std.f32.clamp(m.widths[i], 0.0, 1.0) }
+            else if i == 0 { 2.5f32 } else { 1.0f32 }
+        sizes.push(width)
+        weights.push(weight)
+        extra -= width
+        total += weight
+    }
+    // Saturated columns give unused space back to other flexible columns.
+    // On a narrow viewport the minima win, making the strip scrollable.
+    while extra > 0.001 && total > 0.0 {
+        let unit = extra / total
+        let left = 0.0f32
+        let capped = false
+        for i in 0u64..n {
+            let weight = weights[i]
+            if weight <= 0.0 { continue }
+            let available = grid_upper(m.columns[i]) - sizes[i]
+            let add = std.f32.min(available, unit * weight)
+            sizes[i] += add
+            extra -= add
+            if add >= available { weights[i] = 0.0; capped = true }
+            else { left += weight }
+        }
+        if !capped { break }
+        total = left
+    }
+    move sizes
+}
+
+fn GridModel.reset_widths(mut m: GridModel) {
+    m.widths.clear()
+    m.column_widths.clear()
+    m.resize_before.clear()
+    m.resize_shares.clear()
+    m.resize_col = .None
+}
+
+// Retain flexible columns on the leading side at their current widths so
+// dragging a divider never moves the columns before it.
+priv fn grid_set_width(mut m: GridModel, col: u64, room: f32, width: f32) {
+    let n = m.columns.len()
+    let slot = m.column_slot(col)
+    if slot >= n || m.columns[col].fixed || !std.f32.is_finite(width) { return }
+    let before = grid_widths(m, room)
+    if m.column_widths.len() < n {
+        m.column_widths.reserve(n - m.column_widths.len())
+        while m.column_widths.len() < n { m.column_widths.push(0.0) }
+    }
+    for i in 0u64..slot {
+        let source = m.column_at(i)
+        if !m.columns[source].fixed { m.column_widths[source] = before[source] }
+    }
+    m.column_widths[col] = grid_bounded(m.columns[col], width)
+}
+
+fn grid_adjust_width(mut m: GridModel, col: u64, room: f32, dx: f32, kind: ui.DragKind, key: bool) {
+    let n = m.columns.len()
+    let slot = m.column_slot(col)
+    if slot >= n || m.columns[col].fixed || !std.f32.is_finite(room) || !std.f32.is_finite(dx) { return }
+    if !key && kind is .Start {
+        m.resize_shares.clear()
+        for w in m.widths.view_of() { m.resize_shares.push(w) }
+        m.resize_col = .Some(col)
+    }
+    if slot + 1 < n && grid_plain(m) && room > 38.0 * n.to_f32() {
+        grid_resize(mut m, col, room, dx, kind, key)
+        if kind is .End || kind is .Cancel {
+            if kind is .Cancel || dx == 0.0 {
+                m.widths.clear()
+                for w in m.resize_shares.view_of() { m.widths.push(w) }
+            }
+            m.resize_shares.clear()
+            m.resize_col = .None
+        }
+        return
+    }
+    if key {
+        let current = grid_widths(m, room)
+        grid_set_width(mut m, col, room, current[col] + dx)
+        return
+    }
+    if kind is .Start {
+        m.resize_before.clear()
+        for w in m.column_widths.view_of() { m.resize_before.push(w) }
+        m.resize_col = .Some(col)
+        let current = grid_widths(m, room)
+        m.drag_origin = current[col]
+        return
+    }
+    if m.resize_col != .Some(col) { return }
+    if kind is .Cancel || dx == 0.0 {
+        m.column_widths.clear()
+        for w in m.resize_before.view_of() { m.column_widths.push(w) }
+    } else { grid_set_width(mut m, col, room, m.drag_origin + dx) }
+    if kind is .Cancel || kind is .End {
+        m.resize_shares.clear()
+        m.resize_col = .None
+        m.resize_before.clear()
+    }
+}
+
+// This runs on the fitting gesture only. Include every matching row, across
+// all pages, using the same locale, weight, padding and sort mark as the cells.
+fn grid_measure_column<Msg>(mut v: ui.View<Msg>, p: Palette, m: GridModel, col: u64) -> f32 {
+    let c = m.columns[col]
+    let head = p.text_font(ui.Font.sized(12.0, ui.FACE_MEDIUM), c.label)
+    let mark = if !c.row_header && c.sortable { m.sort_max_span() } else { 0.0f32 }
+    let width = widget_width(mut v, c.label, head, 13.0) + mark + 10.0
+    let limit = grid_upper(c)
+    for row in m.rows.view_of() {
+        if width >= limit { break }
+        let at = row * m.columns.len() + col
+        if at >= m.cells.len() { continue }
+        let value = m.cells[at]
+        let font = p.text_font(ui.Font.sized(13.0, ui.FACE_REGULAR), value)
+        width = std.f32.max(width, widget_width(mut v, value, font, 13.0) + 10.0)
+    }
+    grid_bounded(c, width)
+}

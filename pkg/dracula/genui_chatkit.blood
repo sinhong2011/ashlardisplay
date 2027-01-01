@@ -1,0 +1,118 @@
+/// ChatKit widget JSON mapped to native controls. Actions are returned as
+/// opaque data for the host app to handle, never executed by the decoder.
+namespace dracula
+
+@derive(Copy)
+priv struct ChatSyntax {}
+
+priv fn chat_identifier(name: str) -> bool {
+    if name.len() == 0 || name.len() > 64 { return false }
+    for i in 0u64..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '_' && b != '-' && b != '.' { return false }
+    }
+    true
+}
+
+// Cursor.field chooses the first occurrence. Refuse ambiguous structural and
+// action keys, including two equivalent spellings with different JSON escapes.
+priv fn chat_unique(c: std.json.Cursor) fails { std.json.Bad, ChatSyntax } {
+    let keys = ["type", "value", "label", "direction", "children", "onClickAction", "style", "disabled",
+        "submit", "payload", "confirm", "cancel", "asForm"]
+    let seen = 0u64
+    let fields = c
+    while fields.next_field()? is .Some(field) {
+        for i in 0u64..keys.len {
+            if field.key_eq(keys[i]) {
+                let bit = 1u64 << i
+                if (seen & bit) != 0 { fail ChatSyntax {} }
+                seen = seen | bit
+                break
+            }
+        }
+    }
+}
+
+priv fn chat_button(c: std.json.Cursor, depth: u64) -> GenNode fails { std.json.Bad, ChatSyntax } {
+    let label = c.field("label")?.as_str()?
+    if label.trim() == "" || c.bool_or("submit", false)? { fail ChatSyntax {} }
+    let secondary = match c.str_or("style", "primary")? {
+        "primary" => false
+        "secondary" => true
+        _ => fail ChatSyntax {}
+    }
+    let node = GenNode { kind: .Button, depth, text: move label, secondary }
+    let disabled = c.bool_or("disabled", false)?
+    if c.opt_field("onClickAction")? is .Some(action) {
+        chat_unique(action)?
+        let name = action.field("type")?.as_str()?
+        if !chat_identifier(name) { fail ChatSyntax {} }
+        if !disabled {
+            node.action = move name
+            if action.get_field("payload")? is .Some(payload) {
+                node.payload = std.text.from_utf8_lossy(payload.raw()?)
+            }
+        }
+    }
+    move node
+}
+
+priv fn chat_node(mut nodes: buf<GenNode>, c: std.json.Cursor, depth: u64, list_item: bool) fails { std.json.Bad, ChatSyntax } {
+    if depth >= 8 || std.buf.len(nodes) >= 64 { fail ChatSyntax {} }
+    chat_unique(c)?
+    let name = c.field("type")?.as_str()?
+    if list_item != (name == "ListViewItem") { fail ChatSyntax {} }
+    if name != "Button" && c.opt_field("onClickAction")? is .Some(_) { fail ChatSyntax {} }
+    if name == "Card" && (c.opt_field("confirm")? is .Some(_) || c.opt_field("cancel")? is .Some(_) ||
+        c.bool_or("asForm", false)?) { fail ChatSyntax {} }
+    let kind: GenKind = match name {
+        "Card" => .Card
+        "Box" => match c.str_or("direction", "col")? {
+            "col" => .Stack
+            "row" => .Row
+            _ => fail ChatSyntax {}
+        }
+        "Row" => .Row
+        "Col" | "ListView" | "ListViewItem" => .Stack
+        "Title" => .Title
+        "Text" => .Text
+        "Caption" => .Caption
+        "Badge" => .Badge
+        "Divider" => .Divider
+        "Button" => .Button
+        _ => fail ChatSyntax {}
+    }
+    if kind == .Stack || kind == .Card || kind == .Row {
+        std.buf.push(mut nodes, GenNode { kind, depth })
+        let children = c.field("children")?
+        let before = std.buf.len(nodes)
+        while children.next_elem()? is .Some(child) {
+            chat_node(mut nodes, child, depth + 1, name == "ListView")?
+        }
+        if before == std.buf.len(nodes) { fail ChatSyntax {} }
+    } else {
+        if c.opt_field("children")? is .Some(_) { fail ChatSyntax {} }
+        let node = match kind {
+            .Button => chat_button(c, depth)?
+            .Divider => GenNode { kind, depth }
+            .Badge => GenNode { kind, depth, text: c.field("label")?.as_str()? }
+            _ => GenNode { kind, depth, text: c.field("value")?.as_str()? }
+        }
+        std.buf.push(mut nodes, move node)
+    }
+}
+
+fn gen_chatkit(source: str) -> Option<buf<GenNode>> {
+    let text = source.trim()
+    let c = std.json.Cursor.new(std.bytes.of_str(text))
+    try {
+        // A Cursor can also read JSON streams. This entry point accepts one document.
+        if c.raw()?.len != text.len() { return .None }
+        let nodes = std.buf.new<GenNode>()
+        chat_node(mut nodes, c, 0, false)?
+        Option.Some(move nodes)
+    } catch {
+        std.json.Bad { .. } => .None
+        ChatSyntax {} => .None
+    }
+}

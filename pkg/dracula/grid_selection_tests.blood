@@ -1,0 +1,124 @@
+namespace dracula
+
+// Capture the host event so these tests exercise copy without accessing a clipboard.
+priv struct GridSelectionScene {
+    model: GridModel
+    copied: str = ""
+}
+
+priv fn grid_selection_draw(s: GridSelectionScene, mut v: ui.View<GridChange>) {
+    advanced_grid(mut v, palette(true), "files", s.model, GridSpec {
+        width: 420.0, content_width: 580.0, visible: 4, frozen: 1, ranges: true, reorderable: true
+    }) { move event => move event }
+}
+
+priv fn grid_selection_event(mut s: GridSelectionScene, move event: GridChange, move cmds: ui.Cmds<GridChange>) -> ui.Cmds<GridChange> {
+    if event is .Copy(text) { s.copied = text.clone() }
+    else { update_grid(mut s.model, mut cmds, move event) }
+    cmds
+}
+
+priv fn grid_selection_frame(mut w: ui.Scene<GridChange>, s: GridSelectionScene) {
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, grid_selection_draw)
+}
+
+priv fn grid_press(mut w: ui.Scene<GridChange>, mut s: GridSelectionScene, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) {
+    w.input_with(mut s, .Key { key, mods }, grid_selection_draw, grid_selection_event)
+    grid_selection_frame(mut w, s)
+}
+
+priv fn grid_selection_cell(row: u64, col: u64) -> ui.Id {
+    let cells = ui.key("files").child("grid").child("body").child("rows").index(row).child("cells")
+    if col == 0 { return cells.child("col-0") }
+    cells.child("viewport").child("strip").child("col-${col}")
+}
+
+test "grid selection drags from the pinned column into the scrollable viewport" {
+    let w = ui.Scene.open<GridChange>(256, 420.0, 320.0)
+    let s = GridSelectionScene { model: file_model(12) }
+    w.prefer(.Instant)
+    grid_selection_frame(mut w, s)
+    let first = w.rect_of(grid_selection_cell(0, 0)) ?? ui.Rect.zero()
+    let last = w.rect_of(grid_selection_cell(2, 1)) ?? ui.Rect.zero()
+    assert first.w > 0.0 && last.w > 0.0
+    let x = last.x + 12.0
+    let y = last.y + 12.0
+    w.input_with(mut s, .Down { x: first.x + 12.0, y: first.y + 12.0 }, grid_selection_draw, grid_selection_event)
+    w.input_with(mut s, .Move { x, y }, grid_selection_draw, grid_selection_event)
+    grid_selection_frame(mut w, s)
+    assert s.model.cell_selected(1, 1) && !s.model.cell_selected(0, 2)
+    w.input_with(mut s, .Up { x, y }, grid_selection_draw, grid_selection_event)
+    grid_selection_frame(mut w, s)
+    assert s.model.anchor == .Some(GridCell { row: 0, col: 0 })
+    assert s.model.selected_tsv() == "File 0\tPDF\nFile 1\tPNG\nFile 2\tPDF"
+    assert s.model.checked_count == 0 && w.focused() == grid_selection_cell(2, 1)
+}
+
+test "grid selection shift click extends the previous pick through pointer release" {
+    let w = ui.Scene.open<GridChange>(256, 420.0, 320.0)
+    let s = GridSelectionScene { model: file_model(12) }
+    w.prefer(.Instant)
+    grid_selection_frame(mut w, s)
+    let first = w.rect_of(grid_selection_cell(1, 0)) ?? ui.Rect.zero()
+    let last = w.rect_of(grid_selection_cell(3, 1)) ?? ui.Rect.zero()
+    assert first.w > 0.0 && last.w > 0.0
+    w.input_with(mut s, .Down { x: first.x + 12.0, y: first.y + 12.0 }, grid_selection_draw, grid_selection_event)
+    w.input_with(mut s, .Up { x: first.x + 12.0, y: first.y + 12.0 }, grid_selection_draw, grid_selection_event)
+    grid_selection_frame(mut w, s)
+    assert s.model.selected_tsv() == "File 1"
+    let x = last.x + 12.0
+    let y = last.y + 12.0
+    // Pointer modifiers travel in HostEvent. Bit 1 is Shift, coordinates use 1/16 pt.
+    for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+        let event = ui.engine.HostEvent {
+            kind, mods: 2u32, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 500000000u64
+        }
+        assert ui.engine.dispatch_host_event_with(event, mut w, mut s, grid_selection_draw, grid_selection_event)
+    }
+    grid_selection_frame(mut w, s)
+    assert s.model.anchor == .Some(GridCell { row: 1, col: 0 })
+    assert s.model.selected_tsv() == "File 1\tPNG\nFile 2\tPDF\nFile 3\tPNG"
+    assert w.focused() == grid_selection_cell(3, 1)
+}
+
+test "grid selection shift arrows extend and shrink a rectangle and dispatch copy to the host" {
+    let w = ui.Scene.open<GridChange>(256, 420.0, 320.0)
+    let s = GridSelectionScene { model: file_model(12) }
+    w.prefer(.Instant)
+    grid_selection_frame(mut w, s)
+    w.input_with(mut s, .Focus { id: grid_selection_cell(0, 0) }, grid_selection_draw, grid_selection_event)
+    grid_press(mut w, mut s, .Home)
+    let shift = ui.Mods { shift: true }
+    grid_press(mut w, mut s, .Down, shift)
+    grid_press(mut w, mut s, .Right, shift)
+    assert w.focused() == grid_selection_cell(1, 1)
+    grid_press(mut w, mut s, .Char { ch: 99 }, ui.Mods { ctrl: true })
+    assert s.copied == "File 0\tPDF\nFile 1\tPNG"
+    grid_press(mut w, mut s, .Right, shift)
+    grid_press(mut w, mut s, .Up, shift)
+    assert w.focused() == grid_selection_cell(0, 2) && s.model.horizontal > 0.0
+    assert !s.model.cell_selected(1, 0)
+    grid_press(mut w, mut s, .Char { ch: 67 }, ui.Mods { cmd: true })
+    assert s.copied == "File 0\tPDF\t12"
+}
+
+test "grid selection ctrl A and ctrl C include offscreen cells on this page in display order" {
+    let w = ui.Scene.open<GridChange>(256, 420.0, 320.0)
+    let s = GridSelectionScene { model: file_model(13) }
+    s.model.paginate(5)
+    s.model.go(2)
+    s.model.toggle(2)
+    assert s.model.move_column(2, 1)
+    w.prefer(.Instant)
+    grid_selection_frame(mut w, s)
+    assert w.rect_of(grid_selection_cell(9, 1)) is .None
+    w.input_with(mut s, .Focus { id: grid_selection_cell(5, 0) }, grid_selection_draw, grid_selection_event)
+    let ctrl = ui.Mods { ctrl: true }
+    grid_press(mut w, mut s, .Char { ch: 97 }, ctrl)
+    assert s.model.anchor == .Some(GridCell { row: 5, col: 0 })
+    assert w.focused() == grid_selection_cell(9, 1) && s.model.offset == 32.0
+    assert s.model.checked_count == 1 && s.model.checked[2] && !s.model.cell_selected(4, 0)
+    grid_press(mut w, mut s, .Char { ch: 99 }, ctrl)
+    assert s.copied == "File 5\t8\tPNG\nFile 6\t7\tPDF\nFile 7\t6\tPNG\nFile 8\t5\tPDF\nFile 9\t4\tPNG"
+}

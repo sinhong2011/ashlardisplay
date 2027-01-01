@@ -1,0 +1,162 @@
+namespace dracula
+
+/// A width of zero follows GridColumn.width and the current layout.
+@derive(std.Json)
+pub struct GridColumnSetting {
+    pub id: str
+    pub width: f32 = 0.0
+    /// Fraction of the space left after column minima in a flexible layout.
+    pub share: Option<f32> = .None
+}
+
+/// Save in display order with std.json.encode(model.column_settings()).
+/// Give translated headers stable IDs so changing the label keeps the match.
+@derive(std.Json)
+pub struct GridSettings {
+    pub columns: Vec<GridColumnSetting> = []
+}
+
+priv fn grid_setting_id(column: GridColumn) -> str {
+    if column.id.is_empty() { column.label.clone() } else { column.id.clone() }
+}
+
+// Only insert keys from the local schema. The sentinel also rules out a
+// collision with a fixed column or another column's fallback label.
+priv fn grid_setting_index(m: GridModel) -> Map<str, u64> {
+    let index: Map<str, u64> = Map.new()
+    let count = m.columns.len()
+    if m.order.len() == count {
+        let seen = std.Vec.filled(count, false)
+        for slot in 0u64..count {
+            let col = m.order[slot]
+            if col >= count || seen[col] || (m.columns[col].fixed && slot != col) { return move index }
+            seen[col] = true
+        }
+    }
+    for col in 0u64..count {
+        let id = grid_setting_id(m.columns[col])
+        if id.trim().is_empty() { continue }
+        let blocked = m.columns[col].fixed || index.contains(id)
+        index.insert(move id, if blocked { count } else { col })
+    }
+    move index
+}
+
+/// Capture the committed layout. Mid-resize reads see the widths that
+/// preceded the gesture. Column dragging changes the order on release.
+pub fn GridModel.column_settings(m: GridModel) -> GridSettings {
+    let index = grid_setting_index(m)
+    let count = m.columns.len()
+    let settings = GridSettings {}
+    for slot in 0u64..count {
+        let col = m.column_at(slot)
+        let id = grid_setting_id(m.columns[col])
+        if index.lookup(id) != .Some(col) { continue }
+        let width = 0.0f32
+        let share: Option<f32> = .None
+        if m.resize_col is .Some(_) {
+            if m.resize_before.len() == count { width = m.resize_before[col] }
+            if m.resize_shares.len() == count { share = .Some(m.resize_shares[col]) }
+        } else {
+            if m.column_widths.len() == count { width = m.column_widths[col] }
+            if m.widths.len() == count { share = .Some(m.widths[col]) }
+        }
+        if !std.f32.is_finite(width) || width <= 0.0 { width = 0.0 }
+        else { width = grid_bounded(m.columns[col], width) }
+        if share is .Some(w) && !grid_valid_share(w) { share = .None }
+        settings.columns.push(GridColumnSetting { id: move id, width, share })
+    }
+    move settings
+}
+
+priv fn grid_valid_share(w: f32) -> bool { std.f32.is_finite(w) && w >= 0.0 && w <= 1.0 }
+
+// Unknown columns retain their existing proportions. The named columns
+// divide the remainder among themselves, even if the schema has changed.
+priv fn grid_restore_shares(mut m: GridModel, hits: [u64], move shares: Vec<f32>, has_share: bool) {
+    let n = m.columns.len()
+    if !has_share && m.widths.is_empty() { return }
+    let available = 1.0f32
+    let total = 0.0f32
+    let keep = has_share
+    for col in 0u64..n {
+        if hits[col] == 1 { total += shares[col] }
+        else {
+            keep = true
+            if m.widths.len() == n && grid_valid_share(m.widths[col]) { shares[col] = m.widths[col] }
+            available -= shares[col]
+        }
+    }
+    if !keep { m.widths.clear(); return }
+    if total <= 0.0 || available <= 0.0 { return }
+    if std.f32.abs(total - available) > 0.000001 {
+        for col in 0u64..n {
+            if hits[col] == 1 { shares[col] = (shares[col] / total) * available }
+        }
+    }
+    m.widths = move shares
+}
+
+/// Restore after replace. Unmatched and fixed columns retain their slots.
+/// Ignore unknown or ambiguous IDs and invalid widths. Return the number
+/// of matched columns. No match leaves all state untouched.
+pub fn GridModel.restore_columns(mut m: GridModel, settings: GridSettings) -> u64 {
+    let n = m.columns.len()
+    if n == 0 || settings.columns.is_empty() { return 0 }
+    let index = grid_setting_index(m)
+    let hits = std.Vec.filled(n, 0u64)
+    for entry in settings.columns.view_of() {
+        if index.lookup(entry.id) is .Some(col) && col < n { hits[col] += 1 }
+    }
+    // Fill only the slots occupied by uniquely matched columns. This keeps
+    // new columns in place even when the saved order crosses their slots.
+    let restored: Vec<u64> = []
+    let widths = std.Vec.filled(n, 0.0f32)
+    let shares: Vec<f32> = []
+    for col in 0u64..n { shares.push((if col == 0 { 2.5f32 } else { 1.0f32 }) / (n.to_f32() + 1.5)) }
+    let has_share = false
+    for entry in settings.columns.view_of() {
+        let .Some(col) = index.lookup(entry.id) else { continue }
+        if col >= n || hits[col] != 1 { continue }
+        if !std.f32.is_finite(entry.width) || entry.width < 0.0 {
+            hits[col] = 0
+            continue
+        }
+        if entry.share is .Some(w) {
+            if !grid_valid_share(w) { hits[col] = 0; continue }
+            shares[col] = w
+            has_share = true
+        }
+        restored.push(col)
+        if entry.width > 0.0 { widths[col] = grid_bounded(m.columns[col], entry.width) }
+    }
+    if restored.is_empty() { return 0 }
+    if m.resize_col is .Some(_) {
+        m.column_widths = move m.resize_before
+        m.resize_before = []
+        m.widths = move m.resize_shares
+        m.resize_shares = []
+        m.resize_col = .None
+    }
+    m.dragging_col = .None
+    m.drop_slot = .None
+    let order: Vec<u64> = []
+    let next = 0u64
+    let has_width = false
+    for slot in 0u64..n {
+        let col = m.column_at(slot)
+        if hits[col] == 1 {
+            order.push(restored[next])
+            next += 1
+        } else {
+            order.push(col)
+            if m.column_widths.len() == n { widths[col] = m.column_widths[col] }
+        }
+        if widths[col] > 0.0 { has_width = true }
+    }
+    m.order = move order
+    if has_width { m.column_widths = move widths }
+    else { m.column_widths.clear() }
+    grid_restore_shares(mut m, hits.view_of(), move shares, has_share)
+    next
+}

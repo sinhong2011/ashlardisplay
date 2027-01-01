@@ -1,6 +1,6 @@
 # AshlarDisplay and Dracula
 
-The desktop workspace now uses Blood 0.0.26. The pinned Dracula core in [pkg/dracula](../pkg/dracula) builds from this repository alone. The Windows resident process still owns display and audio devices, settings, plugins and the tray. The Blood window shares presentation, polling, control behaviour and transitions with other Dracula apps.
+The desktop workspace uses Blood 0.0.30 and vendors Dracula 0.6.0 in [pkg/dracula](../pkg/dracula). The [framework lock](../dracula.lock) records the source hashes and [package.lock](../package.lock) pins the Blood dependencies. The Windows resident process still owns display and audio devices, settings, plugins and the tray. The Blood window shares presentation, polling, control behaviour and transitions with other Dracula apps.
 
 ## What changed
 
@@ -40,7 +40,11 @@ Without blank lines and full-line comments the totals are 2,550 and 2,405. A sec
 
 The three modified Windows C and header files grew by 77 lines, so the combined app-owned production change is 65 fewer lines. Compared with the prior MeerLingo snapshot the shared Dracula production core grew from 1,027 to 1,187 lines. A standalone checkout also includes this core and its tests. The reduction measures work maintained inside the app, not the total size of a checkout.
 
-## Verification
+## Local slider change
+
+AshlarDisplay retains the SDR cancellation change from 0.8.2 in the vendored `adjust.blood` and `adjust_tests.blood`. A cancelled drag must discard the preview without changing the monitor brightness. When updating Dracula, keep `PercentChange.Cancel` separate from a completed drag until upstream provides an equivalent event. Check the two local hashes in `dracula.lock` and run the SDR tests after the update.
+
+## Initial migration results
 
 - Original Blood 0.0.22 tests passed 49/49 on both Windows x64 and Apple M1 Pro. On Blood 0.0.26 both ran 90/90 native tests, including 53 app and 37 core tests. The separate Dracula workspace passed 43 on Windows and 42 on macOS, with the Windows tray test skipped there. App lint went from six findings to five advisory findings. Dracula lint was clean.
 - [Motion tests](../motion_tests.blood) cover interrupted navigation, Chinese input on entry, switching to instant mode, and releasing drag locks. The original audio test now verifies the volume track before and after clicking the sidebar.
@@ -50,11 +54,11 @@ The three modified Windows C and header files grew by 77 lines, so the combined 
 
 ## Reproduce
 
-Run from the repository root with Blood 0.0.26. Windows needs an x64 Visual Studio developer shell and Clang. The M1 Pro uses Xcode Command Line Tools.
+Run from the repository root with Blood 0.0.30. Windows needs an x64 Visual Studio developer shell and Clang. On macOS, Xcode Command Line Tools can run the portable tests with sample data. The resident app and compact renderer require Windows.
 
 ```sh
 blood pkg fetch
-blood check
+blood check --frozen
 blood test --engine native --frozen
 blood lint --frozen
 ```
@@ -74,4 +78,4 @@ The compact renderer uses a persistent workspace at `.blood/compact-v1-x64` or `
 
 The hardware-independent Windows tests are in [CI](../.github/workflows/ci.yml). The commands for the new panel test are also in [tools/test-panel-motion.c](../tools/test-panel-motion.c).
 
-To update the shared package, run `./dracula.ps1 sync ../desktop/ashlardisplay` in the Dracula checkout, review `dracula.lock`, and run the tests above. If dependencies changed, run `blood pkg lock` in AshlarDisplay and review `package.lock` before frozen checks.
+To update the shared package, install the desired Dracula CLI release and run `dracula update` from the AshlarDisplay root. Review `dracula.lock` and the vendored files. If dependencies changed, run `blood pkg lock` and review `package.lock` before running the frozen checks above.

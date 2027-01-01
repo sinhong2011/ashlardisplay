@@ -1,0 +1,105 @@
+namespace dracula
+
+priv struct CustomGridState {
+    files: GridModel
+    opened: Option<GridCellView> = .None
+}
+
+priv enum CustomGridMsg { Grid(GridChange), Open(GridCellView) }
+
+priv fn custom_draw(s: CustomGridState, mut v: ui.View<CustomGridMsg>) {
+    advanced_grid_with(mut v, palette(false), "custom", s.files, GridSpec {
+        width: 420.0, visible: 3, ranges: true, context_menu: true
+    }, { move change => .Grid(move change) }) { mut v, cell =>
+        if cell.col != 1 { return false }
+        v.button_box("open", cell.text, .Fixed(cell.width), .Fixed(cell.height), ui.StyleId.none(), .Open(cell.clone()))
+        true
+    }
+}
+
+priv fn custom_event(mut s: CustomGridState, move e: CustomGridMsg, move cmds: ui.Cmds<CustomGridMsg>) -> ui.Cmds<CustomGridMsg> {
+    match move e {
+        .Grid(event) => update_grid(mut s.files, mut cmds, move event)
+        .Open(info) => s.opened = .Some(move info)
+    }
+    cmds
+}
+
+priv fn custom_frame(mut w: ui.Scene<CustomGridMsg>, s: CustomGridState) {
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, custom_draw)
+}
+
+test "custom grid cell buttons use host messages and follow source IDs through sorting and reordering" {
+    let s = CustomGridState { files: file_model(20) }
+    s.files.sort_by(2)
+    assert s.files.move_column(1, 0)
+    s.files.toggle(19)
+    s.files.choose(19, 1, false)
+    assert s.files.set_row_height(42.0)
+    let w = ui.Scene.open<CustomGridMsg>(192, 420.0, 300.0)
+    w.prefer(.Instant)
+    custom_frame(mut w, s)
+    let root = ui.key("custom").child("grid")
+    let row = grid_row_id(root, 19)
+    let cell = row.child("col-1")
+    let button = w.rect_of(cell.child("open")) ?? ui.Rect.zero()
+    assert button.w > 0.0 && button.h == 41.0
+    assert w.rect_of(cell.child("text")) is .None
+    assert w.rect_of(row.child("col-0").child("text")) is .Some(_)
+    assert w.rect_of(root.child("head").child("col-1").child("text")) is .Some(_)
+    assert w.rect_of(grid_row_id(root, 16).child("col-1").child("open")) is .None
+    let x = button.x + 5.0
+    let y = button.y + 6.0
+    w.input_with(mut s, .Down { x, y }, custom_draw, custom_event)
+    w.input_with(mut s, .Up { x, y }, custom_draw, custom_event)
+    assert s.opened is .Some(info) && info.row == 19 && info.col == 1 && info.slot == 0 &&
+        info.checked && info.selected && info.active && info.text == "PNG" && info.height == 41.0 &&
+        std.f32.abs(info.width - button.w) < 0.01
+}
+
+test "custom grid cells yield to the native editor and resume after its commit" {
+    let s = CustomGridState { files: file_model(6) }
+    s.files.columns[1].editable = true
+    let w = ui.Scene.open<CustomGridMsg>(192, 420.0, 300.0)
+    let root = ui.key("custom").child("grid")
+    let cell = grid_row_id(root, 0).child("col-1")
+    w.prefer(.Instant)
+    assert s.files.begin_edit(0, 1)
+    custom_frame(mut w, s)
+    assert w.rect_of(cell.child("editor")) is .Some(_) && w.rect_of(cell.child("open")) is .None
+    s.files.editor.set("CSV")
+    assert s.files.commit_edit()
+    w.invalidate()
+    custom_frame(mut w, s)
+    let open = cell.child("open")
+    assert w.rect_of(open) is .Some(_) && w.rect_of(cell.child("editor")) is .None
+    w.input_with(mut s, .Focus { id: open }, custom_draw, custom_event)
+    w.input_with(mut s, .Key { key: .Enter }, custom_draw, custom_event)
+    assert s.opened is .Some(info) && info.row == 0 && info.text == "CSV"
+}
+
+priv fn virtual_cell_draw(m: GridModel, mut v: ui.View<GridChange>) {
+    advanced_grid_with(mut v, palette(true), "virtual", m, GridSpec {
+        width: 420.0, content_width: 560.0, visible: 3, frozen: 1
+    }, { move e => move e }) { mut v, cell =>
+        // Both axes start scrolled. A hidden cell must never call the builder.
+        assert cell.row >= 100 && cell.row <= 103 && cell.col != 1
+        v.rect("mark", ui.Box { w: .Fixed(cell.width), h: .Fixed(cell.height) })
+        v.decorative()
+        true
+    }
+}
+
+test "custom grid cell builders only visit visible rows, pinned columns and the clipped strip" {
+    let m = file_model(500)
+    m.horizontal = 140.0
+    m.offset = 3200.5
+    let w = ui.Scene.open<GridChange>(192, 420.0, 290.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(m, mut shell, ui.OutlineText {}, virtual_cell_draw)
+    let grid = ui.key("virtual").child("grid")
+    assert w.rect_of(grid_row_id(grid, 100).child("col-0").child("mark")) is .Some(_)
+    let strip = grid_row_id(grid, 103).child("viewport").child("strip")
+    assert w.rect_of(strip.child("col-2").child("mark")) is .Some(_)
+}

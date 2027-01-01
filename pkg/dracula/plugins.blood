@@ -1,0 +1,157 @@
+/// App-scoped native services. The host owns the service type and the Blood
+/// effects it provides. A WebView only sees explicitly granted operations.
+namespace dracula
+
+pub struct Plugin {
+    pub name: str
+    pub capabilities: Vec<str> = []
+    pub methods: Vec<str> = []
+    pub events: Vec<str> = []
+}
+
+/// The application chooses these grants independently for each registration.
+/// Leaving methods and events empty keeps a service native-only.
+pub struct PluginAccess {
+    pub capabilities: Vec<str> = []
+    pub methods: Vec<str> = []
+    pub events: Vec<str> = []
+}
+
+@derive(Eq)
+pub enum PluginError {
+    Invalid(str)
+    Duplicate(str)
+    Denied(str)
+    Missing(str)
+    Setup(str)
+    Inactive
+    Busy
+}
+
+@derive(Copy, Eq)
+pub enum PluginPhase { Start, Stop }
+
+priv struct Installed<T> {
+    name: str
+    service: T
+    access: PluginAccess
+}
+
+pub struct Plugins<T> {
+    priv entries: Vec<Installed<T>> = []
+    priv active: bool = false
+}
+
+pub fn Plugins.new<T: std.Storable>() -> Plugins<T> { Plugins<T> {} }
+
+/// Names are unambiguous parts of the plugin.<service>.<operation> channel.
+pub fn plugin_name(name: str) -> bool {
+    if name.len() == 0 || name.len() > 40 || !std.text.is_ascii_alpha(name.byte(0)) { return false }
+    if name == "constructor" || name == "prototype" { return false }
+    for b in std.bytes.of_str(name) {
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' { return false }
+    }
+    true
+}
+
+priv fn plugin_in(list: [str], name: str) -> bool {
+    for item in list { if item == name { return true } }
+    false
+}
+
+priv fn plugin_list(list: [str]) -> bool {
+    if list.len > 128 { return false }
+    for i in 0u64..list.len {
+        if !plugin_name(list[i]) || plugin_in(list[0..i], list[i]) { return false }
+    }
+    true
+}
+
+/// Register before startup. Success returns the zero-based registration index.
+/// Invalid declarations, missing capabilities and extra grants change nothing.
+pub fn Plugins.install<T: std.Storable>(mut plugins: Plugins<T>, spec: Plugin, move service: T,
+    move access: PluginAccess = PluginAccess {}) -> Result<u64, PluginError> {
+    if plugins.active { return .Err { error: .Busy } }
+    if !plugin_name(spec.name) || !plugin_list(spec.methods.view_of()) || !plugin_list(spec.events.view_of()) ||
+        !plugin_list(spec.capabilities.view_of()) || !plugin_list(access.capabilities.view_of()) ||
+        !plugin_list(access.methods.view_of()) || !plugin_list(access.events.view_of()) {
+        return .Err { error: .Invalid(spec.name.clone()) }
+    }
+    for entry in plugins.entries.view_of() {
+        if entry.name == spec.name { return .Err { error: .Duplicate(spec.name.clone()) } }
+    }
+    for cap in spec.capabilities.view_of() {
+        if !plugin_in(access.capabilities.view_of(), cap) { return .Err { error: .Denied(cap.clone()) } }
+    }
+    for cap in access.capabilities.view_of() {
+        if !plugin_in(spec.capabilities.view_of(), cap) { return .Err { error: .Invalid(cap.clone()) } }
+    }
+    for method in access.methods.view_of() {
+        if !plugin_in(spec.methods.view_of(), method) { return .Err { error: .Invalid(method.clone()) } }
+    }
+    for event in access.events.view_of() {
+        if !plugin_in(spec.events.view_of(), event) { return .Err { error: .Invalid(event.clone()) } }
+    }
+    let index = plugins.entries.len()
+    plugins.entries.push(Installed<T> { name: spec.name.clone(), service: move service, access: move access })
+    .Ok { value: index }
+}
+
+/// Start in registration order. Stop in reverse order on every normal return,
+/// including setup failure. Stop must tolerate a partly initialized service.
+pub fn Plugins.run<T: std.Storable>(mut plugins: Plugins<T>, lifecycle: |mut T, PluginPhase| -> bool,
+    body: |mut Plugins<T>| -> u8) -> Result<u8, PluginError> from {} {
+    if plugins.active { return .Err { error: .Busy } }
+    plugins.active = true
+    let count = 0u64
+    let failed: Option<str> = .None
+    while count < plugins.entries.len() {
+        let i = count
+        count += 1
+        if !lifecycle(mut plugins.entries[i].service, .Start) {
+            failed = .Some(plugins.entries[i].name.clone())
+            break
+        }
+    }
+    let result = if failed is .None { body(mut plugins) } else { 0u8 }
+    while count > 0 {
+        count -= 1
+        let _ = lifecycle(mut plugins.entries[count].service, .Stop)
+    }
+    plugins.active = false
+    if move failed is .Some(name) { return .Err { error: .Setup(move name) } }
+    .Ok { value: result }
+}
+
+/// Visit running services once per native tick. A native-only service can
+/// participate without a JavaScript runtime or any web grants.
+pub fn Plugins.visit<T: std.Storable>(mut plugins: Plugins<T>, tick: |mut T| -> ()) {
+    if !plugins.active { return }
+    for i in 0u64..plugins.entries.len() {
+        tick(mut plugins.entries[i].service)
+    }
+}
+
+/// Check the allowlist before exposing the mutable service to the handler.
+pub fn Plugins.invoke<T: std.Storable, R: std.Storable>(mut plugins: Plugins<T>, name: str, method: str,
+    handle: |mut T| -> R from {}) -> Result<R, PluginError> from {} {
+    if !plugins.active { return .Err { error: .Inactive } }
+    if !plugin_name(name) || !plugin_name(method) { return .Err { error: .Invalid(name.clone()) } }
+    for i in 0u64..plugins.entries.len() {
+        if plugins.entries[i].name != name { continue }
+        if !plugin_in(plugins.entries[i].access.methods.view_of(), method) { return .Err { error: .Denied(method.clone()) } }
+        return .Ok { value: handle(mut plugins.entries[i].service) }
+    }
+    .Err { error: .Missing(name.clone()) }
+}
+
+/// A plugin may publish only the topics explicitly enabled by the app.
+pub fn Plugins.event<T: std.Storable>(plugins: Plugins<T>, name: str, topic: str) -> Option<str> {
+    if !plugins.active { return .None }
+    for entry in plugins.entries.view_of() {
+        if entry.name == name && plugin_in(entry.access.events.view_of(), topic) {
+            return .Some("plugin.${name}.${topic}")
+        }
+    }
+    .None
+}

@@ -1,0 +1,77 @@
+namespace dracula
+
+priv struct ReplySample {
+    doc: GenUi
+    clicks: u64 = 0
+    mounted: bool = true
+}
+
+priv fn reveal_sample(s: ReplySample, mut v: ui.View<u64>) {
+    if s.mounted {
+        generated(mut v, palette(false), "reply", s.doc, 300.0) { i => i }
+    }
+}
+
+priv fn reveal_action(mut s: ReplySample, move i: u64, move cmds: ui.Cmds<u64>) -> ui.Cmds<u64> {
+    if i == 4 { s.clicks += 1 }
+    move cmds
+}
+
+priv fn reveal_frame(mut scene: ui.Scene<u64>, mut sample: ReplySample, ms: u64) -> f32 {
+    let sh = ui.FakeShell {}
+    scene.input_with(mut sample, .Tick { now_ns: ms * 1000000 }, reveal_sample, reveal_action)
+    let _ = scene.step_with(sample, mut sh, ui.OutlineText {}, reveal_sample)
+    let fill = ui.key("reply").child("node-0").child("node-3").child("fill-3")
+    (scene.rect_of(fill) ?? ui.Rect.zero()).w
+}
+
+priv const REPLY_SAMPLE: str = "root = Stack([Title(\"Done\"), TextContent(\"Tasks\"), Progress(0.5), Button(\"Again\", @ToAssistant(\"More\"))])"
+
+test "generated reveal preserves button geometry and accepts input on the first frame" {
+    let .Some(doc) = GenUi.parse(.OpenUI, REPLY_SAMPLE) else { assert false; return }
+    let sample = ReplySample { doc: move doc }
+    let scene = ui.Scene.open<u64>(32, 300.0, 200.0)
+    let group = ui.key("reply").child("node-0")
+    let button = group.child("node-4")
+    assert reveal_frame(mut scene, mut sample, 1) == 0.0 && scene.wants_frame_now()
+    let .Some(start) = scene.rect_of(button) else { assert false; return }
+    assert dracula.testing.click(mut scene, mut sample, button, reveal_sample, reveal_action)
+    assert sample.clicks == 1
+    assert reveal_frame(mut scene, mut sample, 25) == 0.0
+    let mid = reveal_frame(mut scene, mut sample, 100)
+    assert mid > 0.0 && mid < 150.0
+    scene.input_with(mut sample, .Focus { id: button }, reveal_sample, reveal_action)
+    scene.input_with(mut sample, .Key { key: .Enter }, reveal_sample, reveal_action)
+    assert sample.clicks == 2
+    assert reveal_frame(mut scene, mut sample, 120) > mid
+    assert scene.rect_of(button) == .Some(start)
+    assert reveal_frame(mut scene, mut sample, 800) == 150.0
+    assert !scene.wants_frame_now()
+    scene.invalidate()
+    assert reveal_frame(mut scene, mut sample, 900) == 150.0 && !scene.wants_frame_now()
+    sample.mounted = false
+    scene.invalidate()
+    let _ = reveal_frame(mut scene, mut sample, 920)
+    sample.mounted = true
+    scene.invalidate()
+    assert reveal_frame(mut scene, mut sample, 980) == 0.0
+}
+
+test "generated reveal respects reduced and instant preferences on mount and in flight" {
+    for pref in [ui.MotionPref.Reduced, ui.MotionPref.Instant] {
+        let .Some(doc) = GenUi.parse(.OpenUI, REPLY_SAMPLE) else { assert false; return }
+        let sample = ReplySample { doc: move doc }
+        for start in [ui.MotionPref.Full, pref] {
+            let scene = ui.Scene.open<u64>(32, 300.0, 200.0)
+            scene.prefer(start)
+            let initial = reveal_frame(mut scene, mut sample, 1)
+            if start is .Full {
+                assert initial == 0.0 && reveal_frame(mut scene, mut sample, 95) < 150.0
+                scene.prefer(pref)
+            } else { assert initial == 150.0 }
+            assert reveal_frame(mut scene, mut sample, 100) == 150.0 && !scene.wants_frame_now()
+            scene.prefer(.Full)
+            assert reveal_frame(mut scene, mut sample, 120) == 150.0 && !scene.wants_frame_now()
+        }
+    }
+}
