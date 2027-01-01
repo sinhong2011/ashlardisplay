@@ -1,0 +1,118 @@
+namespace dracula
+
+test "grid bounded widths distribute surplus and clamp when the viewport shrinks" {
+    let m = GridModel.new()
+    m.replace([GridColumn { label: "ID", fixed: true, width: 52.0 },
+        GridColumn { label: "Item", min_width: 100.0, max_width: 150.0 },
+        GridColumn { label: "Type", min_width: 60.0 },
+        GridColumn { label: "Note", width: 100.0, max_width: 75.0 }], [])
+    let g = grid_layout(m, GridSpec { width: 560.0 })
+    assert g.widths[0] == 52.0 && g.widths[1] == 150.0 && g.widths[2] == 197.0 && g.widths[3] == 75.0
+    assert g.limit == 0.0
+    let narrow = grid_layout(m, GridSpec { width: 220.0, frozen: 1 })
+    assert narrow.widths[1] == 100.0 && narrow.widths[2] == 60.0 && narrow.pinned == 64.0
+    assert narrow.limit == 153.0
+    assert !m.move_column(0, 1) && !m.move_column(1, 0)
+    assert grid_bounded(GridColumn { label: "x", min_width: 80.0, max_width: 30.0 }, 22.0) == 80.0
+    assert grid_bounded(GridColumn { label: "x", min_width: 1.0 }, 3.0) == 16.0
+}
+
+test "grid fixed slots survive a move through the middle of the table" {
+    let m = file_model(1)
+    m.columns[1].fixed = true
+    m.columns[1].width = 84.0
+    assert m.move_column(0, 2)
+    assert m.column_at(1) == 1 && m.column_at(0) == 2 && m.column_at(2) == 0
+    let g = grid_layout(m, GridSpec { width: 420.0 })
+    grid_adjust_width(mut m, 1, g.room, 60.0, .Move, true)
+    assert m.column_widths.is_empty()
+    let w = ui.Scene.open<GridChange>(256, 420.0, 300.0)
+    w.prefer(.Instant)
+    wide_frame(mut w, m)
+    let first = ui.key("wide").child("grid").child("head").child("col-2")
+    w.input_with(mut m, .Focus { id: first }, wide_draw, files_event)
+    w.input_with(mut m, .Key { key: .Right, mods: ui.Mods { opt: true } }, wide_draw, files_event)
+    wide_frame(mut w, m)
+    assert m.column_at(1) == 1 && m.column_at(2) == 2
+    assert grid_layout(m, GridSpec { width: 420.0 }).widths[1] == 84.0
+}
+
+test "grid divider drag clamps at source bounds, restores on cancel and leaves earlier cells in place" {
+    let m = file_model(3)
+    m.columns[1].min_width = 72.0
+    m.columns[1].max_width = 155.0
+    let spec = GridSpec { width: 420.0 }
+    let g = grid_layout(m, spec)
+    grid_adjust_width(mut m, 1, g.room, 0.0, .Start, false)
+    grid_adjust_width(mut m, 1, g.room, 800.0, .Move, false)
+    let max = grid_layout(m, spec)
+    assert max.widths[0] == g.widths[0] && max.widths[1] == 155.0
+    assert m.column_settings().columns[1].width == 0.0
+    grid_adjust_width(mut m, 1, g.room, 0.0, .Cancel, false)
+    assert m.column_widths.is_empty() && grid_layout(m, spec).widths[1] == g.widths[1]
+    grid_adjust_width(mut m, 1, g.room, -800.0, .Move, true)
+    assert grid_layout(m, spec).widths[1] == 72.0
+    grid_adjust_width(mut m, 2, g.room, 500.0, .Move, true)
+    assert grid_layout(m, spec).limit > 0.0
+    m.horizontal = 84.0
+    m.reset_widths()
+    assert grid_layout(m, GridSpec { width: 420.0, content_width: 560.0 }).x == 84.0
+    assert grid_layout(m, spec).limit == 0.0
+}
+
+test "grid trailing handle keeps the gesture when resizing creates overflow" {
+    let m = file_model(8)
+    let w = ui.Scene.open<GridChange>(256, 420.0, 300.0)
+    w.prefer(.Instant)
+    files_frame(mut w, m)
+    let head = ui.key("files").child("grid").child("head")
+    let handle = w.rect_of(head.child("resize-2")) ?? ui.Rect.zero()
+    let x = handle.x + 6.0
+    let y = handle.y + 12.0
+    let g = grid_layout(m, GridSpec { width: 420.0 })
+    assert g.limit == 0.0 && handle.w > 0.0
+    w.input_with(mut m, .Down { x, y }, files_draw, files_event)
+    for dx in [14.0f32, 24.0f32, 40.0f32] {
+        w.input_with(mut m, .Move { x: x + dx, y }, files_draw, files_event)
+        files_frame(mut w, m)
+        assert m.resize_col == .Some(2)
+    }
+    w.input_with(mut m, .Up { x: x + 40.0, y }, files_draw, files_event)
+    files_frame(mut w, m)
+    let after = grid_layout(m, GridSpec { width: 420.0 })
+    assert m.resize_col is .None && std.f32.abs(after.limit - 40.0) < 0.01
+    assert std.f32.abs(after.widths[2] - g.widths[2] - 40.0) < 0.01
+}
+
+test "grid divider double click fits filtered offscreen rows and Shift Enter repeats after filtering" {
+    let m = file_model(32)
+    m.columns[0].width = 80.0
+    m.columns[0].max_width = 225.0
+    m.cells[31 * 3] = "Quarterly accounting 副本（第三次修正） 2026-04-30.csv"
+    m.paginate(7)
+    let w = ui.Scene.open<GridChange>(256, 420.0, 300.0)
+    w.prefer(.Instant)
+    files_frame(mut w, m)
+    let handle = ui.key("files").child("grid").child("head").child("resize-0")
+    let rect = w.rect_of(handle) ?? ui.Rect.zero()
+    for t in [1000000000u64, 1100000000u64] {
+        for event in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+            let input = ui.engine.HostEvent {
+                kind: event, mods: 0, a: ((rect.x + 6.0) * 16.0).to_i32(), b: ((rect.y + 12.0) * 16.0).to_i32(), t_ns: t
+            }
+            assert ui.engine.dispatch_host_event_with(input, mut w, mut m, files_draw, files_event)
+            files_frame(mut w, m)
+        }
+    }
+    assert m.column_widths.len() == 3 && m.column_widths[0] == 225.0
+    assert m.state.sort is .None && m.page == 1 && m.rows.len() == 32
+    m.filter(.Some(1), "PDF")
+    files_frame(mut w, m)
+    w.input_with(mut m, .Focus { id: handle }, files_draw, files_event)
+    w.input_with(mut m, .Key { key: .Enter, mods: ui.Mods { shift: true } }, files_draw, files_event)
+    files_frame(mut w, m)
+    assert m.column_widths[0] < 120.0 && m.column_widths[0] > 40.0
+    w.input_with(mut m, .Key { key: .Enter }, files_draw, files_event)
+    files_frame(mut w, m)
+    assert m.column_widths.is_empty() && w.rect_of(handle) == .Some(rect)
+}

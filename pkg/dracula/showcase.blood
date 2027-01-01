@@ -1,0 +1,173 @@
+namespace dracula
+
+/// A named color choice. Supply one label per color. Empty or mismatched
+/// lists render nothing. An out-of-range selection falls back to the last
+/// available swatch. Store choice.index and call choice.focus(mut cmds)
+/// to follow arrow keys, Home and End without forcing focus on a click.
+pub fn swatch_picker<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, colors: [ui.Color], labels: [str], selected: u64, pick: |RadioPick| -> Msg) {
+    if colors.len == 0 || labels.len != colors.len { return }
+    let n = colors.len
+    let current = if selected < n { selected } else { n - 1 }
+    v.row(key, ui.Box.hug()) { mut v =>
+        let group = v.scope_id()
+        for i in 0u64..n {
+            let choice = group_pick(group, "swatch", i)
+            let on = i == current
+            let hot = v.is_hovered(choice.id)
+            let color = ui.Color.over_srgb(p.surface, colors[i], colors[i].a)
+            let light = color.r * 0.2126 + color.g * 0.7152 + color.b * 0.0722
+            let ink = ui.Color.from_rgb(if light > 0.179 { 0x000000 } else { 0xffffff }, 1.0)
+            let ring = animated(mut v, .Control, ui.Style {
+                corners: .Circle, focus_for: choice.id, border_w: 2.0
+                border: .Some(p.ink.with_alpha(if on { 1.0 } else if hot { 0.34 } else { 0.0 }))
+            })
+            let fill = v.style(ui.Style {
+                corners: .Circle, bg: .Some(color), border: .Some(ink.with_alpha(0.13)), border_w: 1.0
+            })
+            v.row("swatch-${i}", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center }) { mut v =>
+                activate(mut v, labels[i], pick(choice), .Radio(on))
+                v.row("ring", ui.Box { style: ring, w: .Fixed(36.0), h: .Fixed(36.0), align: .Center, justify: .Center }) { mut v =>
+                    v.decorative()
+                    v.row("color", ui.Box { style: fill, w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center }) { mut v =>
+                        if on { menu_mark(mut v, ink, true, false) }
+                    }
+                }
+            }
+            choice_keys(mut v, group, "swatch", i, 0, n - 1) { choice => pick(choice) }
+        }
+    }
+}
+
+/// Display a keyboard shortcut as keycaps. The host owns the shortcut binding.
+pub fn kbd<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, keys: [str]) {
+    if keys.len == 0 { return }
+    let base = ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
+    let face = v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.line), border_w: 1.0, radius: 7.0 })
+    let edge = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.line, p.muted, 0.24)), radius: 7.0 })
+    v.row(key, ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        for i in 0u64..keys.len {
+            if i > 0 {
+                v.canvas_static("plus-${i}", ui.Size { w: 10.0, h: 10.0 }) { mut c =>
+                    let pen = ui.canvas.StrokeStyle { ink: p.muted, width: 1.4, caps: ui.CAP_ROUND }
+                    c.line(ui.canvas.Pt.new(1.0, 5.0), ui.canvas.Pt.new(9.0, 5.0), pen)
+                    c.line(ui.canvas.Pt.new(5.0, 1.0), ui.canvas.Pt.new(5.0, 9.0), pen)
+                }
+                v.decorative()
+            }
+            let font = p.text_font(base, keys[i])
+            let label = v.style(ui.Style { font, color: .Some(p.ink) })
+            let width = std.f32.max(32.0, widget_width(mut v, keys[i], font, 14.0) + 18.0)
+            v.col("cap-${i}", ui.Box { w: .Fixed(width), h: .Fixed(32.0), style: edge }) { mut v =>
+                v.row("face", ui.Box { h: .Fixed(29.0), style: face, align: .Center }) { mut v =>
+                    v.text_box("label", keys[i], .Fill, .Hug, label)
+                }
+            }
+        }
+    }
+}
+
+/// Format the metric and its change in the caller's locale.
+pub struct StatSpec {
+    pub title: str
+    pub value: str
+    pub change: str = ""
+    pub tone: NoticeTone = .Info
+}
+
+/// An empty change omits the badge.
+pub fn stat_card<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, spec: StatSpec) {
+    let style = v.style(ui.Style {
+        bg: .Some(p.surface), border: .Some(p.line), border_w: 1.0, radius: 14.0
+        shadow_blur: 8.0, shadow_dy: 2.0, shadow_alpha: 0.07
+    })
+    v.col(key, ui.Box { style, min_h: 100.0, pad: ui.Insets.xy(17.0, 12.0), gap: 8.0, justify: .Center }) { mut v =>
+        paragraph(mut v, p, "title", spec.title, .Muted)
+        v.row("reading", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            paragraph(mut v, p, "value", spec.value, .Title)
+            badge(mut v, p, "change", spec.change, spec.tone)
+        }
+    }
+}
+
+/// A centered inbox illustration and message. Add recovery actions beneath it.
+pub fn empty_state<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, title: str, detail: str) {
+    let tile = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.surface, p.accent, 0.12)), radius: 14.0 })
+    let heading = v.style(ui.Style { font: p.text_font(ui.Font.aligned(17.0, ui.FACE_SEMIBOLD, .Center), title), color: .Some(p.ink) })
+    let body = v.style(ui.Style { font: p.text_font(ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), detail), color: .Some(p.muted) })
+    v.col(key, ui.Box { min_h: 106.0, gap: 5.0, align: .Center, justify: .Center }) { mut v =>
+        v.row("icon", ui.Box { style: tile, w: .Fixed(46.0), h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.canvas_static("inbox", ui.Size { w: 36.0, h: 34.0 }) { mut c =>
+                let pen = ui.canvas.StrokeStyle { ink: p.accent, width: 1.9, caps: ui.CAP_ROUND }
+                let points = [
+                    ui.canvas.Pt.new(4.0, 18.0), ui.canvas.Pt.new(9.0, 7.0), ui.canvas.Pt.new(27.0, 7.0)
+                    ui.canvas.Pt.new(32.0, 18.0), ui.canvas.Pt.new(32.0, 27.0), ui.canvas.Pt.new(4.0, 27.0)
+                    ui.canvas.Pt.new(4.0, 18.0), ui.canvas.Pt.new(12.0, 18.0), ui.canvas.Pt.new(15.0, 22.0)
+                    ui.canvas.Pt.new(21.0, 22.0), ui.canvas.Pt.new(24.0, 18.0), ui.canvas.Pt.new(32.0, 18.0)
+                ]
+                for i in 1u64..points.len() { c.line(points[i - 1], points[i], pen) }
+            }
+        }
+        v.text_box("title", title, .Fill, .Hug, heading)
+        v.describe_heading()
+        if detail != "" { v.text_box("detail", detail, .Fill, .Hug, body) }
+    }
+}
+
+/// Static decorative placeholder with an avatar and up to twelve lines.
+/// Zero lines hides the entire placeholder.
+pub fn skeleton<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, lines: u64) {
+    if lines == 0 { return }
+    let count = if lines > 12 { 12u64 } else { lines }
+    let avatar_style = v.style(ui.Style { bg: .Some(p.line), corners: .Circle })
+    let bar = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.surface, p.line, 0.80)), corners: .Capsule })
+    v.row(key, ui.Box { min_h: 78.0, align: .Center, gap: 14.0 }) { mut v =>
+        v.decorative()
+        v.rect("avatar", ui.Box { style: avatar_style, w: .Fixed(44.0), h: .Fixed(44.0) })
+        v.col("text", ui.Box { gap: 9.0 }) { mut v =>
+            for i in 0u64..count {
+                let right = if i == 0 { 42.0f32 } else if i + 1 == count { 62.0f32 } else { 0.0f32 }
+                v.row("line-${i}", ui.Box { h: .Fixed(10.0), pad: ui.Insets { right } }) { mut v =>
+                    v.rect("fill", ui.Box { style: bar, h: .Fill })
+                }
+            }
+        }
+    }
+}
+
+/// Vertical progress. The current index starts at zero. A value at or beyond
+/// the number of labels marks every step complete.
+pub fn progress_tracker<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, labels: [str], current: u64) {
+    if labels.len == 0 { return }
+    v.col(key, ui.Box.hug()) { mut v =>
+        for i in 0u64..labels.len {
+            let done = i < current
+            let active = i == current
+            let ink = if done { p.success } else if active { p.accent } else { p.line }
+            let fill = if done { p.success } else if active { ui.Color.over_srgb(p.surface, p.accent, 0.12) } else { p.surface }
+            let dot = animated(mut v, .Control, ui.Style { bg: .Some(fill), border: .Some(ink), border_w: 1.8, corners: .Circle })
+            let above = if i == 0 { p.line.with_alpha(0.0) } else if i <= current { p.success } else { p.line }
+            let below = if i + 1 == labels.len { p.line.with_alpha(0.0) } else if done { p.success } else { p.line }
+            let top = animated(mut v, .Control, ui.Style { bg: .Some(above) })
+            let bottom = animated(mut v, .Control, ui.Style { bg: .Some(below) })
+            let font = p.text_font(ui.Font.sized(14.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }), labels[i])
+            let width = widget_width(mut v, labels[i], font, 15.0)
+            let text = animated(mut v, .Control, ui.Style { font, color: .Some(if active { p.accent } else if done { p.ink } else { p.muted }) })
+            v.row("step-${i}", ui.Box { w: .Hug, h: .Fixed(38.0), gap: 10.0, align: .Center }) { mut v =>
+                v.col("rail", ui.Box { w: .Fixed(24.0), h: .Fixed(38.0), align: .Center }) { mut v =>
+                    v.decorative()
+                    v.rect("above", ui.Box { style: top, w: .Fixed(2.0), h: .Fixed(7.0) })
+                    v.row("dot", ui.Box { style: dot, w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center }) { mut v =>
+                        if done { menu_mark(mut v, p.surface, true, false) } else if active {
+                            let center = v.style(ui.Style { bg: .Some(p.accent), corners: .Circle })
+                            v.rect("center", ui.Box { style: center, w: .Fixed(8.0), h: .Fixed(8.0) })
+                        }
+                    }
+                    v.rect("below", ui.Box { style: bottom, w: .Fixed(2.0), h: .Fixed(7.0) })
+                }
+                v.text_box("label", labels[i], .Fixed(width), .Hug, text)
+                if done { v.describe(ui.CHECKED, "") } else if active { v.describe(ui.SELECTED, "") }
+            }
+        }
+    }
+}

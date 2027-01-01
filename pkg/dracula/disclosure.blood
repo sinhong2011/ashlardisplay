@@ -1,0 +1,42 @@
+namespace dracula
+
+// Match the timings in both directions. When an accordion switches between
+// two equal-height answers, the space leaving one row enters the other.
+priv fn disclosure_amount<Msg>(mut v: ui.View<Msg>, key: str, open: bool) -> f32 {
+    let t = v.spring("disclosure:${key}", if open { 1.0 } else { 0.0 }, motion.TRAIL)
+    // Resolve the nearly invisible tail before a closing body can linger as
+    // a zero-alpha text run. Keeping both endpoints symmetric preserves height.
+    ui.clamp01((t - 0.01) / 0.98)
+}
+
+priv fn disclosure_arrow<Msg>(mut v: ui.View<Msg>, ink: ui.Color, amount: f32) {
+    v.canvas_static("mark", ui.Size { w: 16.0, h: 16.0 }) { mut c =>
+        let pen = ui.canvas.StrokeStyle { ink, width: 1.8, caps: ui.CAP_ROUND }
+        let center = ui.canvas.Pt.new(8.0, 8.0)
+        let angle = amount * 3.1415927
+        let tip = ui.canvas.Pt.new(8.0, 10.0).rotate(center, angle)
+        c.line(ui.canvas.Pt.new(3.5, 6.0).rotate(center, angle), tip, pen)
+        c.line(tip, ui.canvas.Pt.new(12.5, 6.0).rotate(center, angle), pen)
+    }
+    v.decorative()
+}
+
+// Change line spacing and vertical insets together, letting Blood wrap to
+// the actual parent width. Delay the ink until lines have room to breathe.
+priv fn disclosure_body<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, text_key: str, text: str,
+    open: bool, amount: f32, pad: ui.Insets) {
+    if !open && amount <= 0.0 { return }
+    let panel = v.style(ui.Style { clip_children: true, opacity: ui.clamp01((amount - 0.65) / 0.35) })
+    let inset = ui.Insets { top: pad.top * amount, bottom: pad.bottom * amount, ..pad }
+    v.col(key, ui.Box { style: panel, pad: inset }) { mut v =>
+        if !open { v.decorative() }
+        // A zero line height selects the host default. Keep the pitch positive
+        // even on the first frame, when the panel is still transparent.
+        let font = ui.Font {
+            line_height: std.f32.max(0.0625, 19.0 * amount), trim_line_height: false
+            ..p.text_font(TextRole.Muted.font(), text)
+        }
+        let label = v.style(ui.Style { font, color: .Some(p.muted) })
+        v.text_box(text_key, text, .Fill, .Hug, label)
+    }
+}

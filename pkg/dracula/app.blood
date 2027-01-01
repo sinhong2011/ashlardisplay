@@ -3,6 +3,7 @@ namespace dracula
 
 pub struct Window {
     pub title: str
+    pub fonts: Vec<ui.app.FontSpec> = []
     pub width: f32 = 960.0
     pub height: f32 = 640.0
     pub min_width: f32 = 640.0
@@ -27,6 +28,7 @@ pub struct App<S> {
     pub message: str = ""
     pub error: bool = false
     priv pending: Option<CopyRequest> = .None
+    priv fonts_installed: bool = false
     priv duration_ms: u64 = 0
     priv expires_ns: u64 = 0
 }
@@ -104,6 +106,14 @@ pub fn next_multi<Win: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: s
     draw: |Win, App<S>, mut ui.View<Msg>| -> (),
     update: |mut App<S>, move Msg, mut ui.Cmds<Msg>| -> (),
 ) -> bool from {} needs { ui.WindowHost } {
+    if !app.fonts_installed {
+        if options.fonts.len() == 0 && std.os.target_os() == FONT_WINDOWS {
+            for f in windows_fonts() { runner.font(f.face, f.spec, f.weight) }
+        } else {
+            for f in options.fonts { runner.font(f.face, f.spec, f.weight) }
+        }
+        app.fonts_installed = true
+    }
     if app.pending is .Some(_) || app.duration_ms != 0 { runner.wake_now() }
     runner.set_idle_wait_ms(wait_ms(app, runner.now_ns(), options.idle_ms))
     let keep = runner.next(mut app, { model, mut sh =>

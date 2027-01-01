@@ -1,0 +1,87 @@
+/// Inputs for a real Blood scene. The caller owns the model, rendering and
+/// assertions. These helpers need no filesystem access or desktop automation.
+namespace dracula.testing
+
+/// A line of the native scenario protocol. Only the numeric index identifies
+/// artifacts. Arguments are always literal data, including screenshot labels.
+pub struct Step {
+    pub number: u64
+    pub action: str
+    pub argument: str
+}
+
+pub fn Step.parse(line: str) -> Option<Step> {
+    if (try line.find("\n")).is_ok() || (try line.find("\r")).is_ok() { return .None }
+    let parts = line.split("\t")
+    if parts.len() != 3 || parts[1] == "" { return .None }
+    let .Some(number) = (try std.num.parse_u64(parts[0])).ok() else { return .None }
+    if number == 0 || parts[0] != "$number" { return .None }
+    .Some(Step { number, action: parts[1].clone(), argument: parts[2].clone() })
+}
+
+/// Encode a one-line result. Observations cannot inject another field or step.
+pub fn step_result(ok: bool, observed: str, elapsed_ms: Option<u64> = .None) -> str {
+    let status = if ok { "pass" } else { "fail" }
+    let value = observed.replace("\t", " ").replace("\r", " ").replace("\n", " ")
+    if elapsed_ms is .Some(ms) { return "$status\t$value\t$ms" }
+    "$status\t$value"
+}
+
+/// Commit a literal UTF-8 sequence into the currently focused edit field.
+@inline
+pub fn type_text<S, Msg: std.Clone + std.Storable>(
+    mut scene: ui.Scene<Msg>, mut state: S, text: str,
+    draw: |S, mut ui.View<Msg>| -> () from { draw },
+    on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { scene, on },
+) -> bool {
+    if scene.field_route(scene.focused()) is .None { return false }
+    scene.input_with(mut state, .Commit { text: text.clone(), composed: true }, draw, on)
+    true
+}
+
+/// Send a named key through the same route as a desktop key event. As with
+/// click(), success indicates dispatch. Check its effect in the model.
+@inline
+pub fn press<S, Msg: std.Clone + std.Storable>(
+    mut scene: ui.Scene<Msg>, mut state: S, name: str,
+    draw: |S, mut ui.View<Msg>| -> () from { draw },
+    on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { scene, on },
+) -> bool {
+    let key: ui.KeyIn = match name {
+        "Enter" => .Enter, "Tab" => .Tab, "Escape" => .Escape, "Space" => .Space
+        "Backspace" => .Backspace, "Delete" => .Delete, "Home" => .Home, "End" => .End
+        "ArrowLeft" => .Left, "ArrowRight" => .Right, "ArrowUp" => .Up, "ArrowDown" => .Down
+        "PageUp" => .PageUp, "PageDown" => .PageDown
+        _ => return false
+    }
+    scene.input_with(mut state, .Key { key }, draw, on)
+    true
+}
+
+/// Positive points scroll down. Require the requested viewport to move, so
+/// an absent panel, an edge or an unrelated nested scroll never pass silently.
+@inline
+pub fn scroll<S, Msg: std.Clone + std.Storable>(
+    mut scene: ui.Scene<Msg>, mut state: S, id: ui.Id, dy: f32,
+    draw: |S, mut ui.View<Msg>| -> () from { draw },
+    on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { scene, on },
+) -> bool {
+    let .Some(rect) = scene.rect_of(id) else { return false }
+    if rect.w <= 0.0 || rect.h <= 0.0 || dy == 0.0 { return false }
+    let before = scene.scroll_of(id)
+    scene.input_with(mut state, .Wheel { x: rect.x + rect.w * 0.5, y: rect.y + rect.h * 0.5, dy }, draw, on)
+    scene.scroll_of(id) != before
+}
+
+/// Present a headless window before taking evidence. A second pass lets any
+/// pending field layout settle. The caller chooses the scene's motion policy.
+pub fn screenshot<S, Msg: std.Clone + std.Storable>(
+    mut scene: ui.Scene<Msg>, mut win: ui.Window, state: S, name: str,
+    draw: |S, mut ui.View<Msg>| -> () from { draw },
+) -> bool needs { ui.WindowHost } {
+    for _ in 0..2 {
+        let kind = scene.step_host_with(state, mut win, draw)
+        let _ = win.present_offscreen(mut scene, kind, false)
+    }
+    win.screenshot(name)
+}

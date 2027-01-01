@@ -3,6 +3,7 @@ namespace dracula
 
 /// Override any role locally, e.g. Palette { accent: brand, ..palette(dark) }.
 pub struct Palette {
+    pub lang: Locale = .En
     pub canvas: ui.Color
     pub surface: ui.Color
     pub line: ui.Color
@@ -17,17 +18,17 @@ pub struct Palette {
 
 priv fn opaque(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
 
-pub fn palette(dark: bool) -> Palette {
+pub fn palette(dark: bool, lang: Locale = .En) -> Palette {
     if dark {
         Palette {
-            canvas: opaque(0x17171d), surface: opaque(0x23232d), line: opaque(0x454552)
+            lang, canvas: opaque(0x17171d), surface: opaque(0x23232d), line: opaque(0x454552)
             ink: opaque(0xf6f5fc), muted: opaque(0xb4b3c5), accent: opaque(0xc5aeff)
             on_accent: opaque(0x231539), success: opaque(0x78dcb2)
             warning: opaque(0xffcb77), danger: opaque(0xff999f)
         }
     } else {
         Palette {
-            canvas: opaque(0xf7f7fb), surface: opaque(0xffffff), line: opaque(0xdcdce6)
+            lang, canvas: opaque(0xf7f7fb), surface: opaque(0xffffff), line: opaque(0xdcdce6)
             ink: opaque(0x202031), muted: opaque(0x606073), accent: opaque(0x6540b8)
             on_accent: opaque(0xffffff), success: opaque(0x13684c)
             warning: opaque(0x85490b), danger: opaque(0xad233d)
@@ -47,9 +48,9 @@ pub fn TextRole.font(role: TextRole) -> ui.Font {
     }
 }
 
-priv fn text_style(p: Palette, role: TextRole) -> ui.Style {
+priv fn text_style(p: Palette, role: TextRole, text: str = "") -> ui.Style {
     let ink = if role == .Muted || role == .Caption { p.muted } else { p.ink }
-    ui.Style { font: role.font(), color: .Some(ink) }
+    ui.Style { font: p.text_font(role.font(), text), color: .Some(ink) }
 }
 
 /// One line in logical points. Keep whole grapheme clusters, including joined emoji.
@@ -80,14 +81,14 @@ pub fn fit_font<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) 
 
 /// Intrinsic-width text, suitable for a toolbar or a short label.
 pub fn label<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, text: str, role: TextRole) {
-    let style = v.style(text_style(p, role))
+    let style = v.style(text_style(p, role, text))
     v.text(key, text, style)
     if role == .Title || role == .Heading { v.describe_heading() }
 }
 
 /// Text wrapping to the available width.
 pub fn paragraph<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, text: str, role: TextRole) {
-    let style = v.style(text_style(p, role))
+    let style = v.style(text_style(p, role, text))
     v.text_box(key, text, .Fill, .Hug, style)
     if role == .Title || role == .Heading { v.describe_heading() }
 }
@@ -111,6 +112,15 @@ pub fn activate<Msg>(mut v: ui.View<Msg>, label: str, move msg: Msg, role: Actio
 
 /// Native button semantics include pointer, keyboard and accessibility activation.
 pub fn action<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, text: str, tone: ActionTone, move msg: Msg) {
+    action_box(mut v, p, key, text, tone, .Hug, move msg)
+}
+
+priv fn action_box<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, text: str, tone: ActionTone, width: ui.Sizing, move msg: Msg) {
+    let style = hover_style(mut v, key, action_style(p, tone, v.scope_id().child(key), text))
+    v.button_box(key, text, width, .Fixed { pt: 36.0 }, style, move msg)
+}
+
+priv fn action_style(p: Palette, tone: ActionTone, id: ui.Id, text: str = "") -> ui.Style {
     let (bg, fg) = match tone {
         .Primary => (p.accent, p.on_accent)
         .Plain => (p.surface, p.ink)
@@ -118,24 +128,24 @@ pub fn action<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, text: str, tone: A
         .Danger => (ui.Color.over_srgb(p.surface, p.danger, 0.09), p.danger)
     }
     let base = if tone == .Quiet { p.surface } else { bg }
-    let style = v.style(ui.Style {
-        font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center), color: .Some(fg)
+    ui.Style {
+        font: p.text_font(ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center), text), color: .Some(fg)
         bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(base, fg, 0.07))
         pressed_bg: .Some(ui.Color.over_srgb(base, fg, 0.14))
         pad: ui.Insets.xy(14.0, 6.0), radius: 8.0
         border_w: if tone == .Plain { 1.0 } else { 0.0 }, border: .Some(p.line)
-        focus_for: v.scope_id().child(key)
-    })
-    v.button_box(key, text, .Hug, .Fixed { pt: 36.0 }, style, move msg)
+        focus_for: id
+    }
 }
 
 /// A full-width sidebar action. Selection stays in the caller's route or page enum.
 pub fn nav_item<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, text: str, selected: bool, move msg: Msg) {
-    let ink = if selected { p.accent } else { p.ink }
-    let style = v.style(ui.Style {
-        font: ui.Font.sized(14.0, if selected { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+    let active = ui.clamp01(animated_value(mut v, "selected:${key}", if selected { 1.0 } else { 0.0 }))
+    let ink = ui.Color.mix_srgb(p.ink, p.accent, active)
+    let style = hover_style(mut v, key, ui.Style {
+        font: p.text_font(ui.Font.sized(14.0, if selected { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }), text)
         text_align: .Some(.Left), color: .Some(ink)
-        bg: .Some(if selected { ui.Color.over_srgb(p.surface, p.accent, 0.11) } else { ui.Color.clear() })
+        bg: .Some(ui.Color.over_srgb(p.surface, p.accent, 0.11).scale_alpha(active))
         hover_bg: .Some(ui.Color.over_srgb(p.surface, ink, if selected { 0.16 } else { 0.06 }))
         pressed_bg: .Some(ui.Color.over_srgb(p.surface, ink, 0.19))
         pad: ui.Insets.xy(12.0, 6.0), radius: 8.0, focus_for: v.scope_id().child(key)
@@ -151,7 +161,7 @@ pub fn field<Msg>(
     move submit: Msg, edit: |move ui.FieldChange| -> Msg,
 ) {
     let style = v.style(ui.Style {
-        font: ui.Font.sized(14.0, ui.FACE_REGULAR)
+        font: field_font(p, ui.Font.sized(14.0, ui.FACE_REGULAR), model, hint)
         color: .Some(if model.value == "" { p.muted } else { p.ink }), caret_ink: .Some(p.ink)
         bg: .Some(p.surface), pressed_bg: .Some(ui.Color.over_srgb(p.surface, p.ink, 0.04))
         border_w: 1.0, border: .Some(p.line), hover_border: .Some(p.muted)

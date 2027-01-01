@@ -1,0 +1,68 @@
+namespace dracula
+
+/// Dismissed suppresses repeat pointer moves until the pointer leaves the trigger.
+@derive(Copy, Eq)
+pub enum TooltipState { Hidden, Visible, Dismissed }
+
+priv fn tooltip_bubble<Msg>(mut v: ui.View<Msg>, p: Palette, text: str) {
+    let font = p.text_font(ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), text)
+    let limit = std.f32.clamp(v.width() - 40.0, 1.0, 240.0)
+    let line = fit_font(mut v, text, font, limit)
+    // OutlineText does not always have the browser's fallback CJK face.
+    let width = 0.0f32
+    let at = 0u64
+    while at < line.len() {
+        let next = line.next_grapheme(at)
+        let cluster = line[at..next]
+        let advance = v.measure_text(cluster, font)
+        width += if cluster.len() >= 3 { std.f32.max(14.0, advance) } else { advance }
+        at = next
+    }
+    let bubble = animated(mut v, .Popup, ui.Style { overlay: true, blocks_input: false })
+    let chip = v.style(ui.Style {
+        bg: .Some(p.ink), radius: 8.0, shadow_blur: 9.0, shadow_dy: 2.0, shadow_alpha: 0.12
+    })
+    let label = v.style(ui.Style { font, color: .Some(p.surface) })
+    v.col("bubble", ui.Box { style: bubble, align: .Center }) { mut v =>
+        v.decorative()
+        v.row("chip", ui.Box { style: chip, w: .Fixed(std.f32.min(width, limit) + 24.0), h: .Fixed(30.0), align: .Center }) { mut v =>
+            v.text_box("label", line, .Fill, .Hug, label)
+        }
+        // Stroke the pointer so it renders on Canvas 2D as well as native GPU backends.
+        v.canvas_static("pointer", ui.Size { w: 12.0, h: 5.0 }) { mut c =>
+            for i in 0u64..5u64 {
+                let x = i.to_f32() + 1.0
+                c.line(ui.canvas.Pt.new(x, x - 0.5), ui.canvas.Pt.new(12.0 - x, x - 0.5),
+                    ui.canvas.StrokeStyle { ink: p.ink, width: 2.0, caps: ui.CAP_ROUND })
+            }
+        }
+    }
+}
+
+/// Wrap one focusable button. The wrapper reserves 40 points above it so the
+/// button stays put when the tip appears. It listens via the button's raw input
+/// handler and leaves the button's own action intact. Send .Visible on tap for
+/// a help-only control. Store the states from send in the caller's model.
+pub fn tooltip<Msg>(
+    mut v: ui.View<Msg>, p: Palette, key: str, text: str, state: TooltipState,
+    send: |TooltipState| -> Msg, trigger: |mut ui.View<Msg>| -> (),
+) {
+    v.col(key, ui.Box { align: .Center }) { mut v =>
+        v.col("slot", ui.Box { h: .Fixed(40.0), align: .Center }) { mut v =>
+            if state == .Visible && text != "" { tooltip_bubble(mut v, p, text) }
+        }
+        trigger(mut v)
+        if text == "" { return }
+        v.describe(0u8, text)
+        let mask = ui.InputMask.focus_change().with(.Move).with(.Leave).with(.Cancel)
+        v.on_input_masked(mask) { move e =>
+            match e.kind {
+                .Move => if state == .Hidden { .Send(send(.Visible)) } else { .Pass }
+                .Focus => .Send(send(.Visible))
+                .Leave | .Blur | .Cancel => .Send(send(.Hidden))
+                _ => .Pass
+            }
+        }
+        if state == .Visible { v.key(.Escape, ui.Mods {}, send(.Dismissed)) }
+    }
+}

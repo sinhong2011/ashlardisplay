@@ -1,0 +1,74 @@
+namespace dracula
+
+@derive(Copy)
+priv struct TooltipExample {
+    tip: TooltipState = .Hidden
+    clicks: u64 = 0
+}
+
+@derive(Copy)
+priv enum TooltipMsg { Tip(TooltipState), Save, Next }
+
+priv fn draw_tooltip(s: TooltipExample, mut v: ui.View<TooltipMsg>) {
+    let p = palette(false)
+    v.col("test", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+        tooltip(mut v, p, "tip", "Save a local copy", s.tip, { state => .Tip(state) }) { mut v =>
+            action(mut v, p, "save", "Save", .Plain, .Save)
+        }
+        action(mut v, p, "next", "Next", .Plain, .Next)
+    }
+}
+
+priv fn apply_tooltip(mut s: TooltipExample, move msg: TooltipMsg, move cmds: ui.Cmds<TooltipMsg>) -> ui.Cmds<TooltipMsg> {
+    match msg {
+        .Tip(state) => s.tip = state
+        .Save => s.clicks += 1
+        .Next => {}
+    }
+    cmds
+}
+
+test "a tooltip follows hover, suppresses repeat moves after Escape, and leaves its button fixed" {
+    let scene = ui.Scene.open<TooltipMsg>(64, 260.0, 180.0)
+    let sh = ui.FakeShell {}
+    let s = TooltipExample {}
+    let wrap = ui.key("test").child("tip")
+    let trigger = wrap.child("save")
+    let bubble = wrap.child("slot").child("bubble")
+    scene.prefer(.Instant)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_tooltip)
+    assert scene.rect_of(bubble) is .None
+    assert scene.rect_of(trigger) is .Some(r) && r.y == 40.0
+    scene.input_with(mut s, .Move { x: 130.0, y: 55.0 }, draw_tooltip, apply_tooltip)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_tooltip)
+    assert s.tip == .Visible && scene.rect_of(bubble) is .Some(_)
+    assert scene.rect_of(trigger) is .Some(r) && r.y == 40.0
+    scene.input_with(mut s, .Key { key: .Escape }, draw_tooltip, apply_tooltip)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_tooltip)
+    scene.input_with(mut s, .Move { x: 131.0, y: 55.0 }, draw_tooltip, apply_tooltip)
+    assert s.tip == .Dismissed && scene.rect_of(bubble) is .None
+    scene.input_with(mut s, .Move { x: 10.0, y: 10.0 }, draw_tooltip, apply_tooltip)
+    assert s.tip == .Hidden
+    scene.input_with(mut s, .Move { x: 130.0, y: 55.0 }, draw_tooltip, apply_tooltip)
+    assert s.tip == .Visible
+    scene.input_with(mut s, .Move { x: 9.0, y: 9.0 }, draw_tooltip, apply_tooltip)
+    assert s.tip == .Hidden
+}
+
+test "a tooltip responds to focus and blur without swallowing the button's action" {
+    let scene = ui.Scene.open<TooltipMsg>(64, 260.0, 180.0)
+    let sh = ui.FakeShell {}
+    let s = TooltipExample {}
+    let trigger = ui.key("test").child("tip").child("save")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_tooltip)
+    scene.input_with(mut s, .Key { key: .Tab }, draw_tooltip, apply_tooltip)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_tooltip)
+    assert scene.focused() == trigger && s.tip == .Visible
+    scene.input_with(mut s, .Key { key: .Enter }, draw_tooltip, apply_tooltip)
+    assert s.clicks == 1
+    scene.input_with(mut s, .Key { key: .Tab }, draw_tooltip, apply_tooltip)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_tooltip)
+    assert s.tip == .Hidden && scene.focused() == ui.key("test").child("next")
+    assert testing.click(mut scene, mut s, trigger, draw_tooltip, apply_tooltip)
+    assert s.clicks == 2
+}

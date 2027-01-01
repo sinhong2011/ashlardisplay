@@ -1,0 +1,41 @@
+namespace dracula
+
+@derive(Copy)
+priv enum PrefMsg { Theme, Language(Locale) }
+
+priv fn draw_preferences(s: App<Locale>, mut v: ui.View<PrefMsg>) {
+    let p = palette(s.dark)
+    v.row("prefs", ui.Box { gap: 12.0 }) { mut v =>
+        language_picker(mut v, p, "language", s.state) { locale => .Language(locale) }
+        theme_switch(mut v, p, "theme", s.state, s.dark, .Theme)
+    }
+}
+
+priv fn change_preference(mut s: App<Locale>, move msg: PrefMsg, move cmds: ui.Cmds<PrefMsg>) -> ui.Cmds<PrefMsg> {
+    match msg {
+        .Language(lang) => s.state = lang
+        .Theme => s.dark = !s.dark
+    }
+    cmds
+}
+
+test "language and theme controls operate independently and localize the switch" {
+    let s = App.new(Locale.En)
+    let scene = ui.Scene.open<PrefMsg>(64, 320.0, 48.0)
+    let sh = ui.FakeShell {}
+    let languages = ui.key("prefs").child("language")
+    let toggle = ui.key("prefs").child("theme").child("toggle").child("action")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_preferences)
+    assert scene.rect_of(languages) is .Some(r) && r.w == 150.0 && r.h == 32.0
+    assert scene.a11y.speak(toggle).contains("Dark mode")
+    for (key, expected) in [("c1", Locale.ZhHans), ("c0", Locale.ZhHant), ("c2", Locale.En)] {
+        scene.input_with(mut s, .Activate { id: languages.child("set").child(key) }, draw_preferences, change_preference)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_preferences)
+        assert s.state == expected && s.dark
+        let title = if expected == .En { "Dark mode" } else { "深色模式" }
+        // Access.speak replaces non-ASCII bytes with '?'. Check the UTF-8 label length.
+        assert scene.a11y.node(toggle) is .Some(node) && node.label_len.to_u64() == title.len()
+    }
+    scene.input_with(mut s, .Activate { id: toggle }, draw_preferences, change_preference)
+    assert !s.dark && s.state == .En
+}

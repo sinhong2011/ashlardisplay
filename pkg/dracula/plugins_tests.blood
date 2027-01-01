@@ -1,0 +1,136 @@
+namespace dracula
+
+// A service retains local state across runs, while each run owns its resources.
+@derive(Copy)
+priv struct PluginProbe {
+    id: u64
+    live: bool = false
+    calls: u64 = 0
+}
+
+priv fn probe_phase(mut probe: PluginProbe, phase: PluginPhase) -> bool {
+    assert probe.live == (phase == .Stop)
+    probe.live = phase == .Start
+    true
+}
+
+priv fn probe_call(mut probe: PluginProbe) -> u64 {
+    assert probe.live
+    probe.calls += 1
+    probe.calls
+}
+
+test "plugin names are single channel segments and registration rejects duplicate identities" {
+    let plugins = Plugins<PluginProbe> {}
+    let limit = std.text.repeat("A", 40)
+    let names = ["", "1abc", "-bad", "sub.name", "a b", "a\n", "檔案", "__proto__", "constructor", "prototype", "${limit}x"]
+    for name in names {
+        assert !plugin_name(name)
+        assert plugins.install(Plugin { name: name.clone() }, PluginProbe { id: 1 }) == .Err(.Invalid(name.clone()))
+    }
+    assert plugin_name("aB-9_z") && plugin_name(limit)
+    let spec = Plugin { name: limit.clone() }
+    assert plugins.install(spec, PluginProbe { id: 1 }) == .Ok(0)
+    assert plugins.install(spec, PluginProbe { id: 2 }) == .Err(.Duplicate(limit))
+    assert plugins.install(Plugin { name: "next" }, PluginProbe { id: 3 }) == .Ok(1)
+}
+
+test "plugin capabilities must match and web grants must be valid declared subsets" {
+    let plugins = Plugins<u64> {}
+    let spec = Plugin { name: "files", capabilities: ["Read"], methods: ["status"], events: ["changed"] }
+    assert plugins.install(spec, 0) == .Err(.Denied("Read"))
+    assert plugins.install(spec, 0, PluginAccess { capabilities: ["Read", "Write"] }) == .Err(.Invalid("Write"))
+    assert plugins.install(spec, 0, PluginAccess { capabilities: ["Read"], methods: ["changed"] }) == .Err(.Invalid("changed"))
+    assert plugins.install(spec, 0, PluginAccess { capabilities: ["Read"], events: ["status"] }) == .Err(.Invalid("status"))
+    assert plugins.install(spec, 0, PluginAccess { capabilities: ["Read", "Read"] }) == .Err(.Invalid("files"))
+    assert plugins.install(spec, 0, PluginAccess { capabilities: ["Read"], methods: ["status", "status"] }) == .Err(.Invalid("files"))
+    assert plugins.install(spec, 0, PluginAccess { capabilities: ["Read"], events: ["changed", "changed"] }) == .Err(.Invalid("files"))
+    assert plugins.install(spec, 0, PluginAccess { capabilities: ["Read"], events: ["x.y"] }) == .Err(.Invalid("files"))
+    assert plugins.install(Plugin { name: "files", methods: ["bad.name"] }, 0) == .Err(.Invalid("files"))
+    assert plugins.install(Plugin { name: "files", events: ["x", "x"] }, 0) == .Err(.Invalid("files"))
+    assert plugins.install(Plugin { name: "files", capabilities: ["prototype"] }, 0) == .Err(.Invalid("files"))
+    // Rejected declarations and grants did not reserve the name or an index.
+    assert plugins.install(spec, 1, PluginAccess { capabilities: ["Read"] }) == .Ok(0)
+}
+
+test "plugin lists accept 128 distinct entries but reject a 129th declaration or grant" {
+    let plugins = Plugins<u64> {}
+    let spec = Plugin { name: "users" }
+    let access = PluginAccess {}
+    for i in 0u64..128u64 {
+        spec.methods.push("method${i}")
+        access.methods.push("method${i}")
+    }
+    spec.methods.push("overflow")
+    assert plugins.install(spec, 1) == .Err(.Invalid("users"))
+    assert spec.methods.pop()? == "overflow"
+    let extra = access.methods.clone()
+    extra.push("overflow")
+    assert plugins.install(spec, 1, PluginAccess { methods: move extra }) == .Err(.Invalid("users"))
+    assert plugins.install(spec, 1, move access) == .Ok(0)
+}
+
+test "plugin visits reach native services and only granted calls may mutate a service" {
+    let plugins = Plugins<PluginProbe> {}
+    let private_spec = Plugin { name: "local", methods: ["status"], events: ["changed"] }
+    assert plugins.install(private_spec, PluginProbe { id: 1 }) == .Ok(0)
+    let public_spec = Plugin { name: "files", methods: ["status", "reset"], events: ["changed", "deleted"] }
+    let access = PluginAccess { methods: ["status"], events: ["changed"] }
+    assert plugins.install(public_spec, PluginProbe { id: 2 }, move access) == .Ok(1)
+    assert plugins.invoke("files", "status", probe_call) == .Err(.Inactive)
+    assert plugins.event("files", "changed") is .None
+    plugins.visit({ mut _probe => assert false })
+    let result = plugins.run(probe_phase, { mut running =>
+        assert running.invoke("local", "status", probe_call) == .Err(.Denied("status"))
+        assert running.event("local", "changed") is .None
+        assert running.invoke("absent", "status", probe_call) == .Err(.Missing("absent"))
+        assert running.invoke("files", "status.x", probe_call) == .Err(.Invalid("files"))
+        assert running.invoke("files", "reset", probe_call) == .Err(.Denied("reset"))
+        assert running.invoke("files", "changed", probe_call) == .Err(.Denied("changed"))
+        assert running.event("files", "status") is .None
+        assert running.event("files", "deleted") is .None
+        assert running.event("files", "changed") == .Some("plugin.files.changed")
+        assert running.invoke("files", "status", probe_call) == .Ok(1)
+        let visits = 0u64
+        running.visit({ mut probe =>
+            visits += 1
+            assert probe.live && probe.id == visits && probe.calls == visits - 1
+            probe.calls += 4
+        })
+        assert visits == 2
+        assert running.invoke("files", "status", probe_call) == .Ok(6)
+        23u8
+    })
+    assert result == .Ok(23)
+    assert plugins.invoke("files", "status", probe_call) == .Err(.Inactive)
+    assert plugins.event("files", "changed") is .None
+    plugins.visit({ mut _probe => assert false })
+}
+
+test "plugin setup failure stops the partial service then earlier services and supports retry" {
+    let plugins = Plugins<PluginProbe> {}
+    for i in 1u64..4u64 {
+        assert plugins.install(Plugin { name: "svc${i}" }, PluginProbe { id: i }) == .Ok(i - 1)
+    }
+    let order = 0u64
+    let failed = plugins.run({ mut probe, phase =>
+        let _ = probe_phase(mut probe, phase)
+        order = order * 10 + probe.id
+        !(phase == .Start && probe.id == 2)
+    }, { mut _running => assert false; 0u8 })
+    assert failed == .Err(.Setup("svc2")) && order == 1221
+    assert plugins.invoke("svc1", "read", probe_call) == .Err(.Inactive)
+    order = 0
+    let retry = plugins.run({ mut probe, phase =>
+        let _ = probe_phase(mut probe, phase)
+        order = order * 10 + probe.id
+        phase == .Start
+    }, { mut running =>
+        assert running.install(Plugin { name: "late" }, PluginProbe { id: 4 }) == .Err(.Busy)
+        assert running.run(probe_phase, { mut _nested => assert false; 0u8 }) == .Err(.Busy)
+        17u8
+    })
+    // Even a false return from Stop cannot prevent the remaining cleanup.
+    assert retry == .Ok(17) && order == 123321
+    assert plugins.install(Plugin { name: "late" }, PluginProbe { id: 4 }) == .Ok(3)
+}

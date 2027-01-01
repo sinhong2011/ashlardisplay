@@ -1,0 +1,112 @@
+namespace dracula
+
+@derive(Copy)
+priv struct LoadingExample {
+    current: Option<u64> = .None
+    presses: u64 = 0
+    dark: bool = true
+    chinese: bool = false
+    reverse: bool = false
+}
+
+priv fn draw_jobs(s: LoadingExample, mut v: ui.View<u64>) {
+    let names = ["Notes.pdf", "Photos.zip", "Budget.csv"]
+    let title = if s.chinese { "下載" } else { "Download" }
+    let working = if s.chinese { "下載中" } else { "Downloading" }
+    let p = palette(s.dark)
+    v.col("list", ui.Box {}) { mut v =>
+        for pos in 0u64..3u64 {
+            let id = if s.reverse { 2 - pos } else { pos }
+            v.row_ix(id, ui.Box {}) { mut v =>
+                loading_button(mut v, p, "get", title, working, loading_state(s.current, id), .Primary, id, names[id])
+            }
+        }
+        action(mut v, p, "back", "Back", .Plain, 9u64)
+    }
+}
+
+priv fn start_job(mut s: LoadingExample, move id: u64, move cmds: ui.Cmds<u64>) -> ui.Cmds<u64> {
+    s.current = .Some(id)
+    s.presses += 1
+    cmds
+}
+
+priv fn draw_jobs_frame(mut scene: ui.Scene<u64>, s: LoadingExample) {
+    let sh = ui.FakeShell {}
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_jobs)
+}
+
+test "loading buttons scope busy state by stable ID and disable pointer and keyboard reentry" {
+    let scene = ui.Scene.open<u64>(64, 320.0, 220.0)
+    scene.prefer(.Instant)
+    let s = LoadingExample {}
+    let root = ui.key("list")
+    let first = root.index(0).child("get")
+    let third = root.index(2).child("get")
+    draw_jobs_frame(mut scene, s)
+    assert scene.a11y.speak(first) == "Download Notes.pdf, button"
+    scene.input_with(mut s, .Key { key: .Tab }, draw_jobs, start_job)
+    assert scene.focused() == first
+    scene.input_with(mut s, .Key { key: .Enter }, draw_jobs, start_job)
+    draw_jobs_frame(mut scene, s)
+    assert s.presses == 1 && s.current == .Some(0)
+    assert scene.a11y.speak(first) == "Downloading Notes.pdf, button, dimmed"
+    assert scene.a11y.speak(third) == "Download Budget.csv, button, dimmed"
+    assert testing.click(mut scene, mut s, third, draw_jobs, start_job)
+    assert testing.click(mut scene, mut s, first, draw_jobs, start_job)
+    scene.input_with(mut s, .Key { key: .Enter }, draw_jobs, start_job)
+    assert s.presses == 1
+    scene.input_with(mut s, .Key { key: .Tab }, draw_jobs, start_job)
+    assert scene.focused() == root.child("back")
+    s.reverse = true
+    draw_jobs_frame(mut scene, s)
+    assert scene.rect_of(first.child("indicator")) is .Some(_)
+    assert scene.rect_of(third.child("indicator")) is .None
+    s.current = .None
+    draw_jobs_frame(mut scene, s)
+    assert testing.click(mut scene, mut s, third, draw_jobs, start_job)
+    assert s.presses == 2 && s.current == .Some(2)
+}
+
+test "loading button labels and indicators fit stable rectangles across locales and motion modes" {
+    let scene = ui.Scene.open<u64>(64, 320.0, 220.0)
+    let id = ui.key("list").index(1).child("get")
+    for chinese in [false, true] {
+        let s = LoadingExample { chinese, dark: chinese }
+        scene.prefer(.Instant)
+        draw_jobs_frame(mut scene, s)
+        let ready = scene.rect_of(id) ?? ui.Rect.zero()
+        assert ready.w > 70.0 && ready.h == 36.0
+        s.current = .Some(1)
+        for pref in [ui.MotionPref.Full, ui.MotionPref.Reduced, ui.MotionPref.Instant] {
+            scene.prefer(pref)
+            draw_jobs_frame(mut scene, s)
+            assert scene.rect_of(id) is .Some(rect) && rect.w == ready.w && rect.h == ready.h
+            let arc = scene.rect_of(id.child("indicator")) ?? ui.Rect.zero()
+            let caption = scene.rect_of(id.child("label")) ?? ui.Rect.zero()
+            assert arc.w == 14.0 && arc.x >= ready.x && arc.x + arc.w < caption.x
+            assert caption.w >= 42.0 && caption.x + caption.w <= ready.x + ready.w
+            assert scene.wants_frame_now() == (pref is .Full)
+        }
+    }
+}
+
+priv fn draw_spinner(running: bool, mut v: ui.View<u64>) {
+    if running { spinner(mut v, palette(false), "sync", "Syncing files") }
+}
+
+test "spinner honors motion changes and releases its frame request on unmount" {
+    let scene = ui.Scene.open<u64>(32, 240.0, 70.0)
+    let sh = ui.FakeShell {}
+    for pref in [ui.MotionPref.Full, ui.MotionPref.Reduced, ui.MotionPref.Instant, ui.MotionPref.Full] {
+        scene.prefer(pref)
+        scene.invalidate()
+        let _ = scene.step_with(true, mut sh, ui.OutlineText {}, draw_spinner)
+        assert scene.a11y.speak(ui.key("sync").child("label")) == "Syncing files, text"
+        assert scene.wants_frame_now() == (pref is .Full)
+    }
+    scene.invalidate()
+    let _ = scene.step_with(false, mut sh, ui.OutlineText {}, draw_spinner)
+    assert !scene.wants_frame_now()
+}

@@ -1,0 +1,138 @@
+namespace dracula
+
+/// A sort key always identifies a source column, even after a header drag.
+@derive(Copy, Eq)
+pub struct GridSort {
+    pub col: u64
+    pub descending: bool = false
+}
+
+/// The first key is also reflected in state.sort and state.descending.
+pub fn GridModel.sort_keys(m: GridModel) -> [GridSort] { m.sorts.view_of() }
+
+/// One-based priority in the sort order, or zero for an unsorted column.
+pub fn GridModel.sort_rank(m: GridModel, col: u64) -> u64 {
+    for i in 0u64..m.sorts.len() {
+        if m.sorts[i].col == col { return i + 1 }
+    }
+    0
+}
+
+priv fn GridModel.sortable(m: GridModel, col: u64) -> bool {
+    col < m.columns.len() && m.columns[col].sortable && !m.columns[col].row_header
+}
+
+/// Apply a saved order atomically. Empty keys restore manual order. Invalid
+/// indexes, repeated keys, disabled columns and row headers are rejected.
+pub fn GridModel.set_sort(mut m: GridModel, move keys: Vec<GridSort>) -> bool {
+    if keys.len() > m.columns.len() { return false }
+    for i in 0u64..keys.len() {
+        let col = keys[i].col
+        if !m.sortable(col) { return false }
+        for j in 0u64..i {
+            if keys[j].col == col { return false }
+        }
+    }
+    m.sorts = move keys
+    m.apply_sort()
+    true
+}
+
+/// Shift or Cmd/Ctrl on a header appends a key, reverses it, then removes
+/// it. The other keys keep their relative priorities throughout.
+pub fn GridModel.sort_more(mut m: GridModel, col: u64) {
+    if !m.sortable(col) { return }
+    let rank = m.sort_rank(col)
+    if rank == 0 { m.sorts.push(GridSort { col }) }
+    else if !m.sorts[rank - 1].descending { m.sorts[rank - 1].descending = true }
+    else { let _ = m.sorts.remove(rank - 1) catch { NotFound {} => return } }
+    m.apply_sort()
+}
+
+priv fn GridModel.apply_sort(mut m: GridModel) {
+    m.state.sort = if m.sorts.is_empty() { .None } else { .Some(m.sorts[0].col) }
+    m.state.descending = !m.sorts.is_empty() && m.sorts[0].descending
+    m.order_rows()
+    m.refine()
+}
+
+fn GridModel.order_rows(mut m: GridModel) {
+    // The unfiltered manual order lives in ordered while no sort is active.
+    // Retain it across key changes and edits without copying the source data.
+    if m.sorts.is_empty() {
+        if !m.manual_rows.is_empty() {
+            m.ordered = move m.manual_rows
+            m.manual_rows = []
+        }
+        return
+    }
+    if m.manual_rows.is_empty() { m.manual_rows = move m.ordered; m.ordered = [] }
+    m.ordered = if m.sorts.len() == 1 { grid_order(m.columns.view_of(), m.cells.view_of(), m.state) }
+        else { grid_multi_order(m.columns.view_of(), m.cells.view_of(), m.sorts.view_of()) }
+}
+
+// Parse each numeric key once per row. Text comparisons borrow the source
+// strings. Only a tie on every key falls back to the original row index.
+priv fn grid_multi_order(columns: [GridColumn], cells: [str], keys: [GridSort]) -> Vec<u64> {
+    let width = columns.len
+    let order = grid_order(columns, cells, GridState {})
+    if order.len() < 2 { return order }
+    let numbers: Vec<Option<f64>> = []
+    let starts: Vec<u64> = []
+    for key in keys {
+        starts.push(numbers.len())
+        if columns[key.col].numeric {
+            for row in 0u64..order.len() { numbers.push(grid_number(grid_value(cells, width, row, key.col))) }
+        }
+    }
+    order.sort_by { a, b =>
+        let result = std.Ordering.Equal
+        for i in 0u64..keys.len {
+            let key = keys[i]
+            result = if columns[key.col].numeric {
+                grid_number_order(numbers[starts[i] + a], numbers[starts[i] + b], key.descending)
+            } else { grid_text_order(cells, a * width + key.col, b * width + key.col, key.descending) }
+            if result != .Equal { break }
+        }
+        if result == .Equal { a.cmp(b) } else { result }
+    }
+    order
+}
+
+priv fn grid_rank_width(rank: u64) -> f32 {
+    let i = rank
+    let width = 0.0f32
+    while i != 0 { width += 8.0; i /= 10 }
+    width
+}
+
+fn GridModel.sort_span(m: GridModel, rank: u64) -> f32 {
+    if rank == 0 || rank > m.sorts.len() { return 0.0 }
+    if m.sorts.len() == 1 { 14.0 } else { 14.0 + grid_rank_width(rank) }
+}
+
+fn GridModel.sort_max_span(m: GridModel) -> f32 {
+    let count = 0u64
+    for i in 0u64..m.columns.len() {
+        if m.sortable(i) { count += 1 }
+    }
+    if count == 0 { 0.0 } else if count == 1 { 14.0 } else { 14.0 + grid_rank_width(count) }
+}
+
+fn GridModel.sort_description(m: GridModel, rank: u64, lang: Locale) -> str {
+    if rank == 0 || rank > m.sorts.len() { return "" }
+    let direction = if m.sorts[rank - 1].descending { tr(lang, "Descending", "遞減", "降序") }
+        else { tr(lang, "Ascending", "遞增", "升序") }
+    if m.sorts.len() == 1 { return direction }
+    tr(lang, "${direction}, priority ${rank}", "${direction}，第 ${rank} 順位", "${direction}，第 ${rank} 顺位")
+}
+
+priv fn grid_sort_badge<Msg>(mut v: ui.View<Msg>, ink: ui.Color, m: GridModel, rank: u64) {
+    if rank == 0 || rank > m.sorts.len() { return }
+    grid_sort_mark(mut v, ink, m.sorts[rank - 1].descending)
+    if m.sorts.len() == 1 { return }
+    let font = ui.Font.aligned(11.0, ui.FACE_MEDIUM, .Center)
+    let style = v.style(ui.Style { color: .Some(ink), font })
+    v.text_box("priority", "${rank}", .Fixed(grid_rank_width(rank)), .Hug, style)
+    v.decorative()
+}

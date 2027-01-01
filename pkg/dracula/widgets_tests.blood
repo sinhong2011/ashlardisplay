@@ -1,0 +1,146 @@
+namespace dracula
+
+@derive(Copy)
+priv struct WidgetState {
+    checked: bool = false
+    delivery: u64 = 1
+    current: u64 = 2
+    page: u64 = 1
+    total: u64 = 5
+    changes: u64 = 0
+}
+
+@derive(Copy)
+priv enum WidgetMsg { Toggle, Pick(RadioPick), Path(u64), Page(u64) }
+
+/// Access.speak renders non-ASCII bytes as '?'. Check the actual UTF-8 label.
+priv fn widget_label(scene: ui.Scene<WidgetMsg>, id: ui.Id, expected: str) -> bool {
+    let .Some(node) = scene.a11y.node(id) else { return false }
+    if node.label_len.to_u64() != expected.len() { return false }
+    let bytes = scene.a11y.curr.name_bytes()
+    for i in 0u64..expected.len() {
+        if bytes[node.label_at.to_u64() + i] != expected.byte(i) { return false }
+    }
+    true
+}
+
+priv fn widget_update(mut s: WidgetState, move msg: WidgetMsg, move cmds: ui.Cmds<WidgetMsg>) -> ui.Cmds<WidgetMsg> {
+    match move msg {
+        .Toggle => s.checked = !s.checked
+        .Pick(choice) => { s.delivery = choice.index; choice.focus(mut cmds) }
+        .Path(i) => s.current = i
+        .Page(n) => { s.page = n; s.changes += 1 }
+    }
+    cmds
+}
+
+priv fn widgets(s: WidgetState, mut v: ui.View<WidgetMsg>) {
+    let p = palette(s.checked)
+    v.col("test", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
+        checkbox(mut v, p, "emails", "Email updates", s.checked, .Toggle)
+        radio_group(mut v, p, "delivery", ["Daily", "Weekly", "Monthly"], s.delivery) { choice => .Pick(choice) }
+        badge(mut v, p, "status", "已發佈", .Success)
+        avatar(mut v, p, "user", "AC", "Ada Chen", 44.0)
+        breadcrumb(mut v, p, "path", ["Home", "Files", "Photos"], s.current) { i => .Path(i) }
+        pagination(mut v, p, "pages", s.page, s.total, .ZhHant) { n => .Page(n) }
+    }
+}
+
+test "widgets checkbox shares a single hit target between the square and label" {
+    let scene = ui.Scene.open<WidgetMsg>(128, 278.0, 320.0)
+    let sh = ui.FakeShell {}
+    let s = WidgetState {}
+    let id = ui.key("test").child("emails")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, widgets)
+    assert scene.a11y.speak(id) == "Email updates, switch"
+    assert scene.a11y.node(id.child("label")) is .None
+    assert testing.click(mut scene, mut s, id, widgets, widget_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, widgets)
+    assert s.checked && scene.a11y.speak(id) == "Email updates, switch, checked"
+    scene.input_with(mut s, .Key { key: .Space }, widgets, widget_update)
+    assert !s.checked
+}
+
+test "widgets radio selection follows wrapping arrow keys, Home and End" {
+    let scene = ui.Scene.open<WidgetMsg>(128, 278.0, 320.0)
+    let sh = ui.FakeShell {}
+    let s = WidgetState {}
+    let group = ui.key("test").child("delivery")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, widgets)
+    assert scene.a11y.speak(group.child("option-1")) == "Weekly, radio button, checked"
+    assert testing.click(mut scene, mut s, group.child("option-2"), widgets, widget_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, widgets)
+    assert s.delivery == 2 && scene.focused() == group.child("option-2")
+    assert !scene.focus_visible() && scene.slab.shown.focus_anchor == ui.NO_NODE
+    scene.input_with(mut s, .Key { key: .Down }, widgets, widget_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, widgets)
+    assert s.delivery == 0 && scene.focused() == group.child("option-0")
+    assert scene.focus_visible() && scene.slab.shown.focus_anchor != ui.NO_NODE
+    assert scene.a11y.speak(group.child("option-1")) == "Weekly, radio button"
+    scene.input_with(mut s, .Key { key: .Right }, widgets, widget_update)
+    assert s.delivery == 1
+    scene.input_with(mut s, .Key { key: .End }, widgets, widget_update)
+    assert s.delivery == 2
+    scene.input_with(mut s, .Key { key: .Home }, widgets, widget_update)
+    assert s.delivery == 0
+}
+
+test "widgets badge retains readable CJK text and avatar exposes its full name" {
+    let scene = ui.Scene.open<WidgetMsg>(128, 278.0, 320.0)
+    let sh = ui.FakeShell {}
+    let s = WidgetState {}
+    let root = ui.key("test")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, widgets)
+    assert widget_label(scene, root.child("status").child("label"), "已發佈")
+    assert scene.rect_of(root.child("status")) is .Some(r) && r.h == 26.0 && r.w >= 57.0
+    assert scene.a11y.speak(root.child("user")) == "Ada Chen, image"
+    assert scene.a11y.node(root.child("user").child("initials")) is .None
+    assert scene.rect_of(root.child("user")) is .Some(r) && r.w == 44.0 && r.h == 44.0
+}
+
+test "widgets breadcrumb selection trims descendants without changing ancestor keys" {
+    let scene = ui.Scene.open<WidgetMsg>(128, 278.0, 320.0)
+    let sh = ui.FakeShell {}
+    let s = WidgetState {}
+    let path = ui.key("test").child("path")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, widgets)
+    assert scene.a11y.speak(path.child("part-2")) == "Photos, button, selected"
+    assert testing.click(mut scene, mut s, path.child("part-1"), widgets, widget_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, widgets)
+    assert s.current == 1 && scene.rect_of(path.child("part-2")) is .None
+    assert scene.a11y.speak(path.child("part-1")) == "Files, button, selected"
+    scene.input_with(mut s, .Focus { id: path.child("part-0") }, widgets, widget_update)
+    scene.input_with(mut s, .Key { key: .Enter }, widgets, widget_update)
+    assert s.current == 0
+}
+
+test "widgets pagination localizes boundary buttons and never requests an invalid page" {
+    let scene = ui.Scene.open<WidgetMsg>(128, 278.0, 320.0)
+    let sh = ui.FakeShell {}
+    let s = WidgetState {}
+    let pages = ui.key("test").child("pages")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, widgets)
+    assert scene.rect_of(pages) is .Some(box) && box.w <= 246.0
+    assert widget_label(scene, pages.child("previous"), "上一頁")
+    assert scene.a11y.node(pages.child("previous")) is .Some(a) && (a.flags & ui.DISABLED) != 0
+    assert testing.click(mut scene, mut s, pages.child("previous"), widgets, widget_update)
+    assert s.changes == 0
+    assert testing.click(mut scene, mut s, pages.child("next"), widgets, widget_update)
+    assert s.page == 2 && s.changes == 1
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, widgets)
+    assert testing.click(mut scene, mut s, pages.child("page-5"), widgets, widget_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, widgets)
+    assert widget_label(scene, pages.child("next"), "下一頁")
+    assert scene.a11y.node(pages.child("next")) is .Some(a) && (a.flags & ui.DISABLED) != 0
+    assert scene.a11y.speak(pages.child("page-5")) == "5, button, selected"
+    s.total = 1000
+    s.page = 999
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, widgets)
+    assert scene.rect_of(pages.child("page-999")) is .Some(_)
+    assert scene.rect_of(pages) is .Some(r) && r.w <= 246.0
+    s.total = 0
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, widgets)
+    assert scene.rect_of(pages) is .None
+}

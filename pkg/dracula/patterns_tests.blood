@@ -1,0 +1,183 @@
+namespace dracula
+
+@derive(Copy)
+priv struct PatternExample {
+    command: u64 = 3
+    selected: u64 = 1
+    time: u64 = 1439
+    limit: u64 = 2
+    visible: bool = true
+    expanded: bool = false
+    lang: Locale = .En
+}
+
+@derive(Copy)
+priv enum PatternMsg { Action(u64), Choose(RadioPick), Time(u64), Close, Toggle }
+
+priv fn pattern_update(mut s: PatternExample, move msg: PatternMsg, move cmds: ui.Cmds<PatternMsg>) -> ui.Cmds<PatternMsg> {
+    match move msg {
+        .Action(index) => s.command = index
+        .Choose(choice) => { s.selected = choice.index; choice.focus(mut cmds) }
+        .Time(minutes) => s.time = minutes
+        .Close => s.visible = false
+        .Toggle => s.expanded = !s.expanded
+    }
+    cmds
+}
+
+priv fn draw_patterns(s: PatternExample, mut v: ui.View<PatternMsg>) {
+    let p = palette(s.lang != .En)
+    v.col("test", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        button_group(mut v, p, "zoom", ["Zoom out", "Reset", "Zoom in"]) { i => .Action(i) }
+        listbox(mut v, p, "list", ["Small", "Medium", "Large"], s.selected) { choice => .Choose(choice) }
+        time_picker(mut v, p, "time", s.time, s.lang) { minutes => .Time(minutes) }
+        avatar_group(mut v, p, "team", ["Ada Chen", "Kai Lee", "Sam Park", "Jo Lin"], s.limit)
+        if s.visible { banner(mut v, p, "banner", "Updates available", .Info, s.lang, .Close) }
+        collapsible(mut v, p, "more", "File details", "Notes.txt", s.expanded, .Toggle)
+    }
+}
+
+test "patterns adjacent commands stay independent after a click or keypress" {
+    let scene = ui.Scene.open<PatternMsg>(180, 228.0, 540.0)
+    let sh = ui.FakeShell {}
+    let s = PatternExample {}
+    let zoom = ui.key("test").child("zoom")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_patterns)
+    assert scene.rect_of(zoom) is .Some(r) && r.w == 228.0 && r.h == 38.0
+    for i in 0u64..3u64 {
+        let id = zoom.child("button-${i}")
+        assert scene.rect_of(id) is .Some(r) && r.w >= 70.0 && r.h == 32.0
+        assert testing.click(mut scene, mut s, id, draw_patterns, pattern_update)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_patterns)
+        assert s.command == i && !scene.focus_visible()
+        assert scene.a11y.node(id) is .Some(node) && (node.flags & ui.SELECTABLE) == 0
+    }
+    scene.input_with(mut s, .Focus { id: zoom.child("button-1") }, draw_patterns, pattern_update)
+    scene.input_with(mut s, .Key { key: .Enter }, draw_patterns, pattern_update)
+    assert s.command == 1
+}
+
+test "patterns listbox follows keyboard focus and wraps without a pointer ring" {
+    let scene = ui.Scene.open<PatternMsg>(180, 228.0, 540.0)
+    let sh = ui.FakeShell {}
+    let s = PatternExample {}
+    let list = ui.key("test").child("list")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_patterns)
+    assert scene.rect_of(list) is .Some(r) && r.h == 116.0
+    assert scene.a11y.speak(list.child("option-1")) == "Medium, radio button, checked"
+    assert testing.click(mut scene, mut s, list.child("option-2"), draw_patterns, pattern_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_patterns)
+    assert s.selected == 2 && !scene.focus_visible()
+    scene.input_with(mut s, .Key { key: .Down }, draw_patterns, pattern_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_patterns)
+    assert scene.focus_visible() && s.selected == 0 && scene.focused() == list.child("option-0")
+    scene.input_with(mut s, .Key { key: .End }, draw_patterns, pattern_update)
+    assert s.selected == 2
+    scene.input_with(mut s, .Key { key: .Home }, draw_patterns, pattern_update)
+    assert s.selected == 0
+}
+
+test "patterns picker wraps hours and minutes independently" {
+    let scene = ui.Scene.open<PatternMsg>(180, 228.0, 540.0)
+    let sh = ui.FakeShell {}
+    let s = PatternExample {}
+    let time = ui.key("test").child("time")
+    let hour = time.child("hour")
+    let minute = time.child("minute")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_patterns)
+    assert scene.rect_of(time) is .Some(r) && r.w == 154.0 && r.h == 108.0
+    assert scene.a11y.speak(hour.child("up")) == "Increase hour, button"
+    assert testing.click(mut scene, mut s, hour.child("up"), draw_patterns, pattern_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_patterns)
+    assert s.time == 59 && scene.a11y.speak(hour.child("value").child("digits")) == "00, text"
+    assert testing.click(mut scene, mut s, minute.child("up"), draw_patterns, pattern_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_patterns)
+    assert s.time == 0
+    scene.input_with(mut s, .Key { key: .Down }, draw_patterns, pattern_update)
+    assert s.time == 59
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_patterns)
+    assert testing.click(mut scene, mut s, hour.child("down"), draw_patterns, pattern_update)
+    assert s.time == 1439
+    s.time = 1440 + 5
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_patterns)
+    assert scene.a11y.speak(minute.child("value").child("digits")) == "05, text"
+}
+
+test "patterns avatars overlap by ten points and expose names and overflow" {
+    let scene = ui.Scene.open<PatternMsg>(180, 228.0, 540.0)
+    let sh = ui.FakeShell {}
+    let s = PatternExample {}
+    let team = ui.key("test").child("team")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_patterns)
+    assert scene.rect_of(team) is .Some(r) && r.w == 100.0 && r.h == 40.0
+    let first = team.child("slot-0").child("rim")
+    let second = team.child("slot-1").child("rim")
+    let .Some(a) = scene.rect_of(first) else { assert false; return }
+    let .Some(b) = scene.rect_of(second) else { assert false; return }
+    assert b.x - a.x == 30.0 && a.w == 40.0
+    assert scene.a11y.speak(first.child("person")) == "Ada Chen, image"
+    assert scene.a11y.speak(team.child("slot-2").child("rim").child("person")) == "+2, image"
+    s.limit = 0
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_patterns)
+    assert scene.a11y.speak(first.child("person")) == "+4, image"
+    assert member_initials("  ada  Beth  chen ") == "AC"
+    assert member_initials("陳小姐") == "陳"
+    assert member_initials("👩‍💻 Lin") == "👩‍💻L"
+    assert member_initials("") == "?"
+}
+
+test "patterns banner can be dismissed during entry and by keyboard in another locale" {
+    let scene = ui.Scene.open<PatternMsg>(180, 228.0, 540.0)
+    let sh = ui.FakeShell {}
+    let s = PatternExample {}
+    let bar = ui.key("test").child("banner")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_patterns)
+    assert scene.a11y.speak(bar.child("close")) == "Dismiss, button"
+    assert scene.a11y.speak(bar.child("message")) == "Updates available, text"
+    assert scene.rect_of(bar) is .Some(r) && r.w == 228.0 && r.h >= 54.0
+    assert testing.click(mut scene, mut s, bar.child("close"), draw_patterns, pattern_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_patterns)
+    assert !s.visible && scene.rect_of(bar) is .None
+    s.visible = true
+    s.lang = .ZhHant
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_patterns)
+    assert scene.a11y.node(bar.child("close")) is .Some(node) && node.label_len == 6
+    scene.input_with(mut s, .Focus { id: bar.child("close") }, draw_patterns, pattern_update)
+    scene.input_with(mut s, .Key { key: .Space }, draw_patterns, pattern_update)
+    assert !s.visible
+}
+
+test "patterns disclosure keeps its trigger in place and only exposes open details" {
+    let scene = ui.Scene.open<PatternMsg>(180, 228.0, 540.0)
+    let sh = ui.FakeShell {}
+    let s = PatternExample {}
+    let more = ui.key("test").child("more")
+    let trigger = more.child("toggle")
+    scene.prefer(.Instant)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_patterns)
+    let .Some(before) = scene.rect_of(trigger) else { assert false; return }
+    assert scene.rect_of(more) is .Some(r) && r.h == 40.0
+    assert scene.rect_of(more.child("body")) is .None
+    assert testing.click(mut scene, mut s, trigger, draw_patterns, pattern_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_patterns)
+    assert s.expanded && scene.a11y.speak(trigger) == "File details, button, expanded"
+    assert scene.rect_of(trigger) is .Some(r) && r.y == before.y
+    assert scene.rect_of(more) is .Some(r) && r.h <= 100.0
+    assert scene.a11y.speak(more.child("body").child("detail")) == "Notes.txt, text"
+    scene.input_with(mut s, .Key { key: .Enter }, draw_patterns, pattern_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_patterns)
+    assert !s.expanded && scene.a11y.speak(trigger) == "File details, button"
+    assert scene.a11y.node(more.child("body").child("detail")) is .None
+}
+
+test "patterns empty collections do not create invisible controls" {
+    let v = ui.View.empty<PatternMsg>(228.0, 320.0)
+    let p = palette(false)
+    button_group(mut v, p, "buttons", []) { index => .Action(index) }
+    listbox(mut v, p, "list", [], 0) { choice => .Choose(choice) }
+    avatar_group(mut v, p, "avatars", [], 3)
+    assert v.node_count() == 0
+}

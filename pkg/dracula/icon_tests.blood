@@ -1,0 +1,48 @@
+namespace dracula
+
+test "every icon paints within the canvas budget at compact and gallery sizes" {
+    let symbols = [
+        Icon.Monitor, Icon.Speaker, Icon.Muted, Icon.Tv, Icon.Bulb, Icon.Gear, Icon.Sun,
+        Icon.Contrast, Icon.Expand, Icon.Refresh, Icon.Text, Icon.Rotate, Icon.Hdr, Icon.Heat,
+        Icon.Wave, Icon.Sync, Icon.Copy, Icon.Power, Icon.Keys, Icon.Tray, Icon.Paint,
+        Icon.Down, Icon.Up, Icon.Pair, Icon.Check, Icon.Apps, Icon.Link, Icon.Plug,
+        Icon.Moon, Icon.Mic, Icon.NoMic, Icon.Speakers, Icon.Headphones, Icon.Headset, Icon.Digital,
+        Icon.Scenes, Icon.Work, Icon.Movie, Icon.Game, Icon.Music, Icon.Star, Icon.Clock,
+        Icon.Document, Icon.Spreadsheet, Icon.Image
+    ]
+    let ink = palette(true).ink
+    for size in [10.0f32, 16.0, 28.0] {
+        let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, size, size), 0)
+        for symbol in symbols {
+            c.begin()
+            paint_icon(mut c, symbol, size, ink, 0.0)
+            assert c.len() > 0 && c.dropped() == 0
+        }
+    }
+}
+
+@derive(Copy)
+priv enum IconMsg { Open }
+
+priv fn draw_icons(_s: u64, mut v: ui.View<IconMsg>) {
+    let p = palette(true)
+    v.row("row", ui.Box {}) { mut v =>
+        activate(mut v, "Settings", .Open)
+        icon(mut v, "small", .Gear, 16.0, p.ink, 2.0)
+        icon(mut v, "large", .Game, 28.0, p.accent)
+        icon(mut v, "negative", .Tv, -5.0, p.accent)
+    }
+}
+
+test "icons occupy their padded slot and the parent names the control" {
+    let scene = ui.Scene.open<IconMsg>(32, 150.0, 72.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(0u64, mut sh, ui.OutlineText {}, draw_icons)
+    let root = ui.key("row")
+    for (name, side) in [("small", 20.0f32), ("large", 28.0f32)] {
+        let .Some(r) = scene.rect_of(root.child(name)) else { assert false; return }
+        assert r.w == side && r.h == side
+    }
+    assert scene.rect_of(root.child("negative")) is .None
+    assert scene.a11y.speak(root) == "Settings, button"
+}

@@ -1,0 +1,88 @@
+namespace dracula
+
+test "insights normalize by peak or by share without overflowing a u64 sum" {
+    let v = ui.View.empty<ChartMsg>(220.0, 92.0)
+    let levels = insight_series(mut v, "heights", [3u64, 0, 6], false)
+    assert levels[0] == 0.5 && levels[1] == 0.0 && levels[2] == 1.0
+    let shares = insight_series(mut v, "distribution", [9223372036854775808u64, 9223372036854775808u64], true)
+    assert shares[0] == 0.5 && shares[1] == 0.5
+    let blank = insight_series(mut v, "empty", [0u64, 0], true)
+    assert blank[0] == 0.0 && blank[1] == 0.0
+}
+
+test "insights area scan runs stay within one canvas even at the sample limit" {
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 220.0, 92.0), 0)
+    let p = palette(true)
+    let series: [f32; 64] = [0.0; 64]
+    for i in 0u64..32u64 { series[i * 2] = 1.0 }
+    insight_grid(mut c, p)
+    area_fill(mut c, p, series, 210.0 / 63.0)
+    // Leave space for the 63 connecting strokes and two endpoint marks.
+    assert c.len() > 4 && c.len() + 65 <= ui.canvas.CTX_STROKES
+    assert c.tri_len() == 0 && c.dropped() == 0
+    c.begin()
+    area_fill(mut c, p, [0.0f32, 0.0], 210.0)
+    assert c.len() == 0
+}
+
+test "insights zero categories leave no spurious arcs or separators" {
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 92.0, 92.0), 0)
+    let p = palette(false)
+    insight_segments(mut c, p, [0.5f32, 0.0, 0.25, 0.25], true)
+    assert c.len() == 3 && c.dropped() == 0
+    assert insight_ink(p, 0) == p.accent && insight_ink(p, 2) == p.warning
+    c.begin()
+    insight_segments(mut c, p, [0.5f32, 0.0, 0.5], false)
+    assert c.len() == 6
+    c.begin()
+    insight_segments(mut c, p, [0.0f32, 0.0], true)
+    assert c.len() == 1
+    c.begin()
+    insight_segments(mut c, p, [], false)
+    assert c.len() == 3
+}
+
+priv fn insight_demo(blank: bool, mut v: ui.View<ChartMsg>) {
+    let p = palette(blank)
+    let wide = ui.Size { w: 220.0, h: 92.0 }
+    v.col("charts", ui.Box {}) { mut v =>
+        bar_chart(mut v, p, "bar", wide, [1u64, 4, 2, 3, 6, 5, 2])
+        area_chart(mut v, p, "area", wide, [0u64, 5, 3, 6, 5, 8, 2, 4, 6, 8, 9, 3])
+        donut_chart(mut v, p, "donut", ui.Size { w: 92.0, h: 92.0 }, [5u64, 3, 2])
+        heatmap(mut v, p, "heat", wide, [1u64; 48], if blank { 0 } else { 12 })
+        gauge(mut v, p, "meter", ui.Size { w: 152.0, h: 92.0 }, 120.0, if blank { 0.0 } else { 100.0 })
+        breakdown_chart(mut v, p, "shares", ui.Size { w: 220.0, h: 24.0 }, [1u64, 2, 3])
+    }
+}
+
+test "insights chart IDs and layouts survive missing totals and zero columns" {
+    let scene = ui.Scene.open<ChartMsg>(64, 220.0, 520.0)
+    let sh = ui.FakeShell {}
+    scene.prefer(.Instant)
+    for blank in [true, false] {
+        scene.invalidate()
+        let _ = scene.step_with(blank, mut sh, ui.OutlineText {}, insight_demo)
+        let root = ui.key("charts")
+        for name in ["bar", "area", "heat"] {
+            assert scene.rect_of(root.child(name)) is .Some(r) && r.w == 220.0 && r.h == 92.0
+        }
+        assert scene.rect_of(root.child("donut")) is .Some(r) && r.w == 92.0 && r.h == 92.0
+        assert scene.rect_of(root.child("meter")) is .Some(r) && r.w == 152.0 && r.h == 92.0
+        assert scene.rect_of(root.child("shares")) is .Some(r) && r.w == 220.0 && r.h == 24.0
+    }
+}
+
+test "insights invalid chart bounds or excessive samples leave no partial data" {
+    let v = ui.View.empty<ChartMsg>(220.0, 92.0)
+    let p = palette(false)
+    let bad = ui.Size { w: 0.0, h: 10.0 }
+    let wide = ui.Size { w: 220.0, h: 92.0 }
+    gauge(mut v, p, "meter", bad, -1.0, 0.0)
+    area_chart(mut v, p, "area", bad, [])
+    bar_chart(mut v, p, "bars", wide, [1u64; 65])
+    assert v.node_count() == 0
+    area_chart(mut v, p, "single", wide, [0u64])
+    bar_chart(mut v, p, "none", wide, [])
+    heatmap(mut v, p, "empty", wide, [], 0)
+    assert v.node_count() == 3
+}

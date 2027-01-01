@@ -1,0 +1,211 @@
+namespace dracula
+
+/// The complete manual permutation, including hidden rows and other pages.
+/// While a column sort is active this is the order to which it will return.
+pub fn GridModel.row_order(m: GridModel) -> [u64] {
+    if m.manual_rows.is_empty() { m.ordered.view_of() } else { m.manual_rows.view_of() }
+}
+
+/// Restore an unsorted grid's complete permutation and return to page one.
+/// The source data must still have the same identities. Empty restores the
+/// original source order. Invalid permutations leave all state untouched.
+pub fn GridModel.set_row_order(mut m: GridModel, move order: Vec<u64>) -> bool {
+    if !m.sorts.is_empty() { return false }
+    let count = m.ordered.len()
+    if order.is_empty() {
+        for i in 0u64..count { order.push(i) }
+    } else {
+        if order.len() != count { return false }
+        let seen = std.Vec.filled(count, false)
+        for row in order.view_of() {
+            if row >= count || seen[row] { return false }
+            seen[row] = true
+        }
+    }
+    m.ordered = move order
+    m.refine()
+    true
+}
+
+/// Insert a source row at the current position of another on this unsorted
+/// page. Only matching rows shift. Cells, drafts and checks keep their IDs.
+pub fn GridModel.move_row(mut m: GridModel, row: u64, target: u64) -> bool {
+    if !m.sorts.is_empty() || row == target || !m.on_page(GridCell { row, col: 0 }) ||
+        !m.on_page(GridCell { row: target, col: 0 }) { return false }
+    m.cancel_drag()
+    let from = m.positions[row]
+    let to = m.positions[target]
+    let first = std.num.min(from, to)
+    let end = std.num.max(from, to) + 1
+    let i = from
+    while i != to {
+        let next = if from < to { i + 1 } else { i - 1 }
+        let id = m.rows[next]
+        m.rows[i] = id
+        i = next
+    }
+    m.rows[to] = row
+    if m.rows.len() == m.ordered.len() {
+        for slot in first..end { m.ordered[slot] = m.rows[slot] }
+    } else {
+        // positions still maps the old source IDs to their display slots.
+        // Hidden rows carry a sentinel beyond the range and keep their slots.
+        for slot in 0u64..m.ordered.len() {
+            let pos = m.positions[m.ordered[slot]]
+            if pos >= first && pos < end { m.ordered[slot] = m.rows[pos] }
+        }
+    }
+    for slot in first..end {
+        let id = m.rows[slot]
+        m.positions[id] = slot
+    }
+    m.index_row_sizes()
+    true
+}
+
+/// Pointer positions stay relative to the viewport as the page scrolls.
+@derive(Copy)
+pub struct GridRowDrag {
+    priv root: ui.Id
+    priv row: u64
+    priv target: u64
+    priv visible: u64
+    priv start_y: f32
+    priv y: f32 = 0.0
+    priv moved: bool = false
+    priv moving: bool = false
+    priv pending: bool = false
+}
+
+fn GridModel.row_drop_target(m: GridModel, row: u64) -> bool {
+    m.dragging_row is .Some(d) && d.row != row && d.target == row
+}
+
+priv fn grid_row_bind<Msg>(mut v: ui.View<Msg>, m: GridModel, initial: GridRowDrag,
+    spec: GridSpec, change: |move GridChange| -> Msg) {
+    v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+        let d = initial
+        if ev.kind is .Start {
+            d.start_y += ev.start_y - ev.rect.y
+        } else {
+            let .Some(active) = m.dragging_row else { return .None }
+            if d.root != active.root || d.row != active.row { return .None }
+            d = active
+        }
+        d.visible = grid_visible(spec)
+        d.moved = d.moved || std.f32.abs(ev.dx) >= 4.0 || std.f32.abs(ev.dy) >= 4.0
+        d.y = d.start_y + ev.dy
+        .Some(change(.RowDrag(d, ev.kind)))
+    })
+}
+
+priv fn grid_row_grip<Msg>(mut v: ui.View<Msg>, p: Palette, m: GridModel, spec: GridSpec,
+    root: ui.Id, i: u64, offset: f32, change: |move GridChange| -> Msg) {
+    let at = m.start() + i
+    let row = m.rows[at]
+    let title = m.cells[row * m.columns.len()]
+    let id = v.scope_id().child("move-row")
+    let hot = v.is_hovered(id) || (m.dragging_row is .Some(d) && d.row == row)
+    let ink = if hot { p.accent } else { p.muted.scale_alpha(0.64) }
+    let style = v.style(ui.Style { radius: 3.0, focus_for: id })
+    v.row("move-row", ui.Box { w: .Fixed(12.0), h: .Fill, align: .Center, justify: .Center, style }) { mut v =>
+        let label = tr(spec.lang, "Move ${title}", "移動 ${title}", "移动 ${title}")
+        activate(mut v, label, change(.Rows(row, false)))
+        v.describe(0u8, tr(spec.lang, "Alt + Up or Down", "Alt + 上下鍵", "Alt + 上下键"))
+        v.canvas_static("dots", ui.Size { w: 8.0, h: 12.0 }) { mut c =>
+            let stroke = ui.canvas.StrokeStyle { ink, width: 1.8, caps: ui.CAP_ROUND }
+            for y in [2.0f32, 6.0f32, 10.0f32] {
+                c.line(ui.canvas.Pt.new(2.0, y), ui.canvas.Pt.new(2.1, y), stroke)
+                c.line(ui.canvas.Pt.new(6.0, y), ui.canvas.Pt.new(6.1, y), stroke)
+            }
+        }
+        v.decorative()
+    }
+    let visible = grid_visible(spec)
+    let d = GridRowDrag { root, row, target: row, visible, start_y: m.row_top(i) - offset }
+    grid_row_bind(mut v, m, d, spec, change)
+    v.on_input_masked(ui.InputMask.of(.Key)) { move e =>
+        let .Key { key, .. } = e.kind else { return .Pass }
+        if e.mods != (ui.Mods { opt: true }) || (key != .Up && key != .Down) { return .Pass }
+        if (key == .Up && i == 0) || (key == .Down && at + 1 == m.end()) { return .Take }
+        let target = m.rows[if key == .Up { at - 1 } else { at + 1 }]
+        .Send(change(.ShiftRow(row, target, root, visible)))
+    }
+}
+
+// Mirror only the captured node's ancestry once its row leaves the list.
+priv fn grid_row_drag_owner<Msg>(mut v: ui.View<Msg>, m: GridModel, root: ui.Id, spec: GridSpec,
+    first: u64, end: u64, change: |move GridChange| -> Msg) {
+    let .Some(d) = m.dragging_row else { return }
+    if !spec.movable_rows || d.root != root || !m.on_page(GridCell { row: d.row, col: 0 }) { return }
+    let i = m.positions[d.row] - m.start()
+    if i >= first && i < end { return }
+    let empty = ui.Box { w: .Fixed(0.0), h: .Fixed(0.0) }
+    v.col_ix(d.row, empty) { mut v =>
+        v.row("cells", empty) { mut v =>
+            v.rect("move-row", empty)
+            v.decorative()
+            grid_row_bind(mut v, m, d, spec, change)
+        }
+    }
+}
+
+priv fn grid_shift_row<Msg>(mut m: GridModel, mut cmds: ui.Cmds<Msg>, row: u64,
+    target: u64, root: ui.Id, visible: u64) {
+    if m.move_row(row, target) {
+        m.offset = m.row_reveal(m.positions[row] - m.start(), m.offset, visible)
+        cmds.focus(grid_row_id(root, row).child("move-row"))
+    }
+}
+
+priv fn grid_row_drag_update<Msg>(mut m: GridModel, mut cmds: ui.Cmds<Msg>, drag: GridRowDrag, kind: ui.DragKind) {
+    let d = drag
+    if !(kind is .Start) {
+        let .Some(active) = m.dragging_row else { return }
+        if active.root != d.root || active.row != d.row { return }
+    }
+    if kind is .Cancel || !m.sorts.is_empty() || !m.on_page(GridCell { row: d.row, col: 0 }) {
+        m.dragging_row = .None
+        return
+    }
+    if kind is .Start {
+        m.cancel_drag()
+        m.dragging_row = .Some(d)
+        return
+    }
+    // A click selects the row just like Enter. Small movements near the
+    // viewport edge must not start a scroll timer or move the row.
+    if !d.moved {
+        if kind is .End { m.dragging_row = .None; m.select_rows(d.row) }
+        return
+    }
+    let h = grid_view_height(d.visible)
+    let limit = m.scroll_limit(d.visible)
+    let y = grid_clamp(m.offset, limit)
+    let dy = grid_edge(d.y, h)
+    if !d.pending && kind is .Move { y = grid_clamp(y + dy, limit) }
+    d.moving = grid_clamp(y + dy, limit) != y
+    m.offset = y
+    let i = m.row_at(y + grid_clamp(d.y, h - 0.5))
+    d.target = m.rows[m.start() + i]
+    if kind is .End {
+        m.dragging_row = .None
+        grid_shift_row(mut m, mut cmds, d.row, d.target, d.root, d.visible)
+    } else { m.dragging_row = .Some(d) }
+}
+
+priv fn grid_row_drag_tick<Msg>(mut m: GridModel, mut cmds: ui.Cmds<Msg>, token: u64) {
+    let .Some(d) = m.dragging_row else { return }
+    if !d.pending || m.drag_token != token { return }
+    d.pending = false
+    grid_row_drag_update(mut m, mut cmds, d, .Move)
+}
+
+priv fn grid_queue_row_tick<Msg>(mut m: GridModel, mut cmds: ui.Cmds<Msg>, change: |move GridChange| -> Msg) {
+    let .Some(d) = m.dragging_row else { return }
+    if d.pending || !d.moving { return }
+    d.pending = true
+    m.dragging_row = .Some(d)
+    m.drag_token = m.drag_token.wrapping_add(1u64)
+    cmds.after(std.time.millis(16), change(.RangeTick(m.drag_token)))
+}

@@ -40,6 +40,7 @@ priv fn draw_meters(_s: u64, mut v: ui.View<ChartMsg>) {
         progress(mut v, "half", "pct", size, p.line, p.accent, 5.0, 10.0)
         progress(mut v, "high", "pct", size, p.line, p.accent, 11.0, 10.0)
         progress(mut v, "empty", "pct", size, p.line, p.accent, 11.0, 0.0)
+        progress(mut v, "tiny", "pct", size, p.line, p.accent, 1.0, 100.0)
         v.row("choice", ui.Box { h: .Fixed(40.0) }) { mut _v => }
         activate(mut v, "First", .Press, .Radio(true))
         v.row("toggle", ui.Box { h: .Fixed(40.0) }) { mut _v => }
@@ -58,4 +59,7 @@ test "meter widths stay bounded and custom rows retain their roles" {
     }
     assert scene.a11y.speak(root.child("choice")) == "First, radio button, checked"
     assert scene.a11y.speak(root.child("toggle")) == "Live, switch"
+    let .Some(track) = scene.rect_of(root.child("tiny")) else { assert false; return }
+    let .Some(dot) = scene.rect_of(root.child("tiny").child("pct")) else { assert false; return }
+    assert dot.w == 1.0 && dot.h == 1.0 && dot.x == track.x + 2.5 && dot.y == track.y + 2.5
 }

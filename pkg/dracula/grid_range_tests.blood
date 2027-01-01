@@ -1,0 +1,141 @@
+namespace dracula
+
+priv fn grid_range_records() -> GridModel {
+    let m = GridModel.new()
+    m.replace([
+        GridColumn { label: "Name" }, GridColumn { label: "Team" }, GridColumn { label: "Score", numeric: true }
+    ], [
+        "Bea", "A", "10", "Cal", "B", "1", "Ana", "A", "3", "Dan", "B", "2", "陳"
+    ])
+    move m
+}
+
+test "grid range moves source columns in both directions without moving data or widths" {
+    let m = grid_range_records()
+    m.widths = [0.55, 0.35, 0.1]
+    m.choose(2, 0, false)
+    m.toggle(1)
+    assert m.order.is_empty() && m.column_at(1) == 1 && m.column_slot(2) == 2
+    assert !m.move_column(2, 2) && !m.move_column(3, 1) && !m.move_column(1, 3)
+    assert m.column_at(18446744073709551615u64) == 3 && m.column_slot(3) == 3
+    assert m.move_column(0, 2)
+    assert m.column_at(0) == 1 && m.column_at(1) == 2 && m.column_at(2) == 0
+    assert m.move_column(2, 0)
+    assert m.column_slot(2) == 0 && m.column_slot(1) == 1 && m.column_slot(0) == 2
+    assert m.columns[0].label == "Name" && m.cells[0] == "Bea" && m.rows[2] == 2
+    assert m.widths[0] == 0.55 && m.widths[2] == 0.1 && m.checked[1] && m.checked_count == 1
+    assert m.state.selected == .Some(2) && m.state.column == 0 && m.selected_tsv() == "Ana"
+    m.order = [18446744073709551615u64, 1, 2]
+    assert m.column_at(0) == 0 && m.column_slot(0) == 0 && m.selected_tsv() == "Ana"
+    m.replace([GridColumn { label: "New" }], ["one"])
+    assert m.order.is_empty() && m.anchor is .None && m.cell_range() is .None
+}
+
+test "grid range follows sorted rows and moved columns when extending in reverse" {
+    let m = grid_range_records()
+    m.sort_by(2)
+    assert m.move_column(2, 0)
+    m.choose(0, 0, false)
+    m.choose(3, 2, true)
+    assert m.anchor == .Some(GridCell { row: 0, col: 0 })
+    assert m.state.selected == .Some(3) && m.state.column == 2
+    assert m.cell_range() == .Some(GridRange { top: 1, bottom: 3, left: 0, right: 1 })
+    assert m.cell_selected(2, 2) && m.cell_selected(3, 0) && m.cell_selected(0, 0)
+    assert !m.cell_selected(1, 0) && !m.cell_selected(2, 1) && !m.cell_selected(4, 0)
+    assert m.selected_tsv() == "2\tDan\n3\tAna\n10\tBea"
+    m.choose(2, 1, true)
+    assert m.selected_tsv() == "Ana\tA\nBea\tA"
+    m.choose(1, 1, false)
+    assert m.selected_tsv() == "B" && !m.cell_selected(2, 1)
+}
+
+test "grid range ignores invalid picks and falls back to the visible active cell on shift" {
+    let m = grid_range_records()
+    assert m.selected_tsv() == ""
+    m.state.selected = .Some(2)
+    m.state.column = 0
+    assert m.cell_selected(2, 0) && !m.cell_selected(2, 1)
+    m.filter(.Some(1), "A")
+    m.choose(0, 1, true)
+    assert m.selected_tsv() == "Bea\tA\nAna\tA"
+    m.choose(1, 0, false)
+    m.choose(2, 3, false)
+    m.choose(18446744073709551615u64, 0, true)
+    assert !m.cell_selected(1, 0) && !m.cell_selected(5, 0) && !m.cell_selected(0, 3)
+    assert m.selected_tsv() == "Bea\tA\nAna\tA"
+    m.anchor = .Some(GridCell { row: 1, col: 0 })
+    assert m.selected_tsv() == "A"
+    m.choose(2, 2, true)
+    assert m.selected_tsv() == "A\t10\nA\t3"
+    m.find("Ana")
+    assert m.anchor is .None && m.selected_tsv() == "3"
+    m.find("Bea")
+    assert m.cell_range() is .None && m.selected_tsv() == ""
+    m.choose(0, 0, true)
+    assert m.selected_tsv() == "Bea"
+}
+
+test "grid range selects only current page cells, preserves checks and fills missing cells" {
+    let m = grid_range_records()
+    m.paginate(2)
+    m.toggle(0)
+    m.toggle(3)
+    assert m.move_column(1, 0)
+    m.go(2)
+    m.select_page_cells()
+    assert m.anchor == .Some(GridCell { row: 2, col: 1 })
+    assert m.selected_tsv() == "A\tAna\t3\nB\tDan\t2"
+    assert !m.cell_selected(0, 0) && !m.cell_selected(4, 1)
+    m.go(3)
+    assert m.anchor is .None && m.selected_tsv() == ""
+    m.choose(4, 0, true)
+    assert m.selected_tsv() == "陳"
+    m.select_page_cells()
+    assert m.selected_tsv() == "\t陳\t" && m.cells.len() == 13
+    assert m.checked[0] && m.checked[3] && m.checked_count == 2 && !m.all_checked()
+}
+
+test "grid range TSV quotes tabs, line breaks and double quotes and preserves UTF8" {
+    let m = GridModel.new()
+    m.replace([GridColumn { label: "A" }, GridColumn { label: "B" }], [
+        "x\ty", "a\"b", "繁體\r\n🙂", "\r", "", "雪"
+    ])
+    m.select_page_cells()
+    assert m.selected_tsv() == "\"x\ty\"\t\"a\"\"b\"\n\"繁體\r\n🙂\"\t\"\r\"\n\t雪"
+}
+
+test "grid range handles empty data, no columns and empty filtered pages" {
+    let m = GridModel.new()
+    m.select_page_cells()
+    m.choose(0, 0, true)
+    assert !m.move_column(0, 0) && !m.cell_selected(0, 0) && m.selected_tsv() == ""
+    m.replace([], ["no columns"])
+    m.select_page_cells()
+    assert m.cell_range() is .None
+    m.replace([GridColumn { label: "Name" }], ["Ada"])
+    m.choose(0, 0, false)
+    m.find("missing")
+    m.select_page_cells()
+    assert m.state.selected is .None && m.anchor is .None && m.selected_tsv() == ""
+}
+
+test "grid whole-column selection returns stable IDs in display order after moving columns" {
+    let m = GridModel.new()
+    m.replace([
+        GridColumn { id: "file", label: "檔案" },
+        GridColumn { label: "KB" },
+        GridColumn { id: "type", label: "類型" }
+    ], ["A", "2", "PDF", "B", "1", "CSV", "C", "3", "CSV"])
+    assert m.selected_columns().is_empty()
+    m.paginate(2)
+    assert m.move_column(2, 0) && m.select_columns(1, 0)
+    let ids = m.selected_columns()
+    assert ids.len() == 2 && ids[0] == "file" && ids[1] == "KB"
+    assert m.state.column == 0 && m.state.selected == .Some(1)
+    assert !m.select_columns(9, 0) && m.selected_tsv() == "A\t2\nB\t1"
+    m.go(2)
+    assert m.selected_columns().is_empty() && m.select_columns(2, 2)
+    assert m.selected_tsv() == "CSV" && m.selected_columns()[0] == "type"
+    m.find("not present")
+    assert !m.select_columns(0, 1) && m.selected_columns().is_empty()
+}

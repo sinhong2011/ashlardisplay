@@ -1,0 +1,250 @@
+namespace dracula
+
+// Position is relative to this page. The header stays above the virtual list.
+priv fn grid_row_id(root: ui.Id, row: u64) -> ui.Id {
+    root.child("body").child("rows").index(row).child("cells")
+}
+
+priv fn grid_drag_slot(g: GridLayout, m: GridModel, slot: u64, x: f32) -> u64 {
+    let target = slot
+    while target + 1 < m.columns.len() {
+        let next = target + 1
+        let center = g.starts[next] + g.widths[m.column_at(next)] * 0.5
+        if x < center - (if next < g.frozen { 0.0 } else { g.x }) { break }
+        target = next
+    }
+    while target > 0 {
+        let prev = target - 1
+        let center = g.starts[prev] + g.widths[m.column_at(prev)] * 0.5
+        if x > center - (if prev < g.frozen { 0.0 } else { g.x }) { break }
+        target = prev
+    }
+    target
+}
+
+priv fn grid_header_drag<Msg>(mut v: ui.View<Msg>, m: GridModel, spec: GridSpec, g: GridLayout,
+    slot: u64, change: |move GridChange| -> Msg) {
+    let col = m.column_at(slot)
+    if !spec.reorderable || m.columns[col].fixed { return }
+    let rtl = v.rtl()
+    let start = g.starts[slot] - (if slot < g.frozen { 0.0 } else { g.x })
+    v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+        if ev.kind is .End && std.f32.abs(ev.dx) < 4.0 && std.f32.abs(ev.dy) < 4.0 &&
+            (m.drop_slot is .None || m.drop_slot == .Some(slot)) {
+            if m.columns[col].row_header && spec.ranges { return .Some(change(.AllRows)) }
+            return .Some(change(.Sort(col)))
+        }
+        let x = start + (if rtl { ev.rect.x + ev.rect.w - ev.x } else { ev.x - ev.rect.x })
+        let target = if ev.kind is .Start { slot } else { grid_drag_slot(g, m, slot, x) }
+        while target != slot && m.columns[m.column_at(target)].fixed {
+            target = if target > slot { target - 1 } else { target + 1 }
+        }
+        .Some(change(.Reorder(col, target, ev.kind)))
+    })
+}
+
+priv fn grid_header_enabled(m: GridModel, col: u64, spec: GridSpec) -> bool {
+    let c = m.columns[col]
+    (spec.reorderable && !c.fixed) || (if c.row_header { spec.ranges } else { c.sortable })
+}
+
+priv fn window_keys<Msg>(mut v: ui.View<Msg>, m: GridModel, root: ui.Id, spec: GridSpec, g: GridLayout,
+    pos: Option<u64>, slot: u64, offset: f32, change: |move GridChange| -> Msg) {
+    let rtl = v.rtl()
+    let visible = grid_visible(spec)
+    let col = m.column_at(slot)
+    let editable = pos is .Some(_) && m.columns[col].editable && !m.columns[col].row_header
+    let mask = ui.InputMask.of(.Key)
+    if editable { mask = mask.with(.Text) }
+    if editable || spec.context_menu || spec.ranges || pos is .None { mask = mask.with(.Down) }
+    v.on_input_masked(mask) { move e =>
+        let n = m.end() - m.start()
+        let last = m.columns.len() - 1
+        let chord = e.mods.cmd || e.mods.ctrl
+        if spec.context_menu && e.kind is .Down { button: .Right, .. } {
+            let row: Option<u64> = if pos is .Some(i) { .Some(m.rows[m.start() + i]) } else { .None }
+            return .Send(change(.Context(GridContext {
+                col, row, x: e.rect.x + e.x, y: e.rect.y + e.y, ranges: spec.ranges, keep_selection: spec.keep_selection
+            })))
+        }
+        if pos is .None && (chord || e.mods.shift) && !e.mods.opt && !m.columns[col].row_header && m.columns[col].sortable {
+            if e.kind is .Down { button: .Left, .. } { return .Send(change(.SortMore(col))) }
+            if e.kind is .Key { key, repeat } && (key == .Enter || key == .Space) {
+                if repeat { return .Take }
+                return .Send(change(.SortMore(col)))
+            }
+        }
+        if pos is .Some(i) {
+            let row = m.rows[m.start() + i]
+            let cell = GridCell { row, col }
+            let id = grid_id(grid_row_id(root, row), g, slot, col)
+            let x = grid_reveal(g, slot, col)
+            if e.kind is .Down { button: .Left, clicks } {
+                if spec.ranges && chord { return .Send(change(.Check(row))) }
+                if spec.ranges && m.columns[col].row_header && e.mods.shift { return .Send(change(.Rows(row, true))) }
+                if spec.ranges && e.mods.shift { return .Send(change(.Navigate(cell, id, x, offset, true))) }
+                if editable && clicks == 2 { return .Send(change(.Edit(cell, id, x, ""))) }
+                return .Pass
+            }
+            if editable && !chord && e.kind is .Text { text } && text != "" {
+                return .Send(change(.Edit(cell, id, x, text.clone())))
+            }
+            if e.kind is .Key { key, .. } {
+                if editable && e.mods == (ui.Mods {}) && (key == .Enter || key == .F { n: 2 }) {
+                    return .Send(change(.Edit(cell, id, x, "")))
+                }
+                if spec.ranges && chord && !e.mods.opt && !e.mods.shift && key is .Char { ch } {
+                    if ch == 99 || ch == 67 { return .Send(change(.Copy(m.selected_tsv()))) }
+                    if ch == 97 || ch == 65 {
+                        let end = m.column_at(last)
+                        let line = grid_row_id(root, m.rows[m.end() - 1])
+                        return .Send(change(.SelectPage(grid_id(line, g, last, end), grid_reveal(g, last, end), m.scroll_limit(visible))))
+                    }
+                }
+            }
+        }
+        let .Key { key, .. } = e.kind else { return .Pass }
+        if spec.reorderable && pos is .None && e.mods == (ui.Mods { opt: true }) && (key == .Left || key == .Right) {
+            if m.columns[col].fixed { return .Take }
+            let forward = (key == .Right) != rtl
+            let target = slot
+            loop {
+                if (forward && target == last) || (!forward && target == 0) { return .Take }
+                target = if forward { target + 1 } else { target - 1 }
+                if !m.columns[m.column_at(target)].fixed { break }
+            }
+            return .Send(change(.ShiftColumn(col, target, root.child("head"), spec.width, spec.content_width, spec.frozen)))
+        }
+        let extend = spec.ranges && e.mods.shift && pos is .Some(_)
+        if chord || e.mods.opt || (e.mods.shift && !extend) { return .Pass }
+        let at = if pos is .Some(i) { i + 1 } else { 0u64 }
+        let to = slot
+        match key {
+            .Space => {
+                if at == 0 || extend { return .Pass }
+                return .Send(change(.Check(m.rows[m.start() + at - 1])))
+            }
+            .Up => if at > (if extend { 1u64 } else { 0u64 }) { at -= 1 }
+            .Down => if at < n { at += 1 }
+            .PageUp => if at > 1 {
+                let target = m.row_at(m.row_top(at - 1) - grid_view_height(visible))
+                at = std.num.min(at - 1, target + 1)
+            }
+            .PageDown => if at < n {
+                let y = if at == 0 { grid_view_height(visible) - 0.01 } else { m.row_top(at - 1) + grid_view_height(visible) }
+                at = std.num.max(at + 1, m.row_at(y) + 1)
+            }
+            .Left | .Right | .Home | .End => {
+                let forward = key == .Home || (key == .Right && !rtl) || (key == .Left && rtl)
+                if key == .Home { to = 0 }
+                else if key == .End { to = last }
+                else if forward && to < last { to += 1 }
+                else if !forward && to > 0 { to -= 1 }
+                while at == 0 && !grid_header_enabled(m, m.column_at(to), spec) {
+                    if forward && to < last { to += 1 }
+                    else if !forward && to > 0 { to -= 1 }
+                    else { return .Pass }
+                }
+            }
+            _ => return .Pass
+        }
+        let dest = m.column_at(to)
+        let x = grid_reveal(g, to, dest)
+        if at == 0 {
+            if !grid_header_enabled(m, dest, spec) { return .Pass }
+            return .Send(change(.GoHeader(grid_id(root.child("head"), g, to, dest), x)))
+        }
+        let row = m.rows[m.start() + at - 1]
+        let target = m.row_reveal(at - 1, offset, visible)
+        let id = grid_id(grid_row_id(root, row), g, to, dest)
+        .Send(change(.Navigate(GridCell { row, col: dest }, id, x, target, extend)))
+    }
+}
+
+priv fn grid_handle<Msg>(mut v: ui.View<Msg>, p: Palette, lang: Locale, name: str,
+    m: GridModel, g: GridLayout, slot: u64, col: u64, change: |move GridChange| -> Msg) {
+    let width = g.widths[col]
+    let room = g.room
+    let min = grid_lower(m.columns[col])
+    let max = if slot + 1 < m.columns.len() && g.plain && room > 38.0 * m.columns.len().to_f32() {
+        width + g.widths[m.column_at(slot + 1)] - min
+    } else { grid_upper(m.columns[col]) }
+    let key = "resize-${col}"
+    let rtl = v.rtl()
+    let id = v.scope_id().child(key)
+    let hot = v.is_hovered(id)
+    let rail = v.style(ui.Style { focus_for: id, radius: 4.0, pressed_bg: .Some(p.line) })
+    let mark = v.style(ui.Style { bg: .Some(if hot { p.accent } else { p.line }) })
+    v.row(key, ui.Box { w: .Fixed(12.0), h: .Fill, align: .Center, justify: .Center, style: rail }) { mut v =>
+        activate(mut v, tr(lang, "Resize ${name}", "調整${name}欄寬", "调整${name}列宽"), change(.ResetWidths))
+        let span = std.f32.max(1.0, max - min)
+        v.describe_u64(0u8, std.f32.round(100.0 * ui.clamp01((width - min) / span)).to_u64())
+        v.describe_range(width, min, max, true, true)
+        v.rect("grip", ui.Box { w: .Fixed(if hot { 2.0 } else { 1.0 }), h: .Fixed(if hot { 22.0 } else { 12.0 }), style: mark })
+        v.decorative()
+    }
+    v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+        if ev.kind is .Start { return .Some(change(.BeginResize(col, room, g.frozen, g.limit > 0.0))) }
+        .Some(change(.Resize(col, room, if rtl { -ev.dx } else { ev.dx }, ev.kind)))
+    })
+    // Take the same targeted probe as on_input_masked, so we can borrow
+    // the view's text metrics only during a double-click or keyboard fit.
+    let mask = ui.InputMask.of(.Key).with(.Down)
+    if !ui.engine.mark_input_last(mut v, mask) { return }
+    let .Some(e) = ui.engine.take_input_event(mut v, mask) else { return }
+    let fit = e.kind is .Down { button: .Left, clicks: 2 } ||
+        (e.kind is .Key { key: .Enter, .. } && e.mods == (ui.Mods { shift: true }))
+    if fit {
+        let desired = grid_measure_column(mut v, p, m, col)
+        ui.engine.record_input_reply(mut v, .Send(change(.FitWidth(col, room, desired))))
+        return
+    }
+    let dx = 0.0f32
+    if e.kind is .Key { key: k, .. } && e.mods == (ui.Mods {}) {
+        dx = match k {
+            .Home => min - width
+            .End => if max < 65536.0 { max - width } else { std.f32.max(room, width) - width }
+            .Up => 8.0f32
+            .Down => -8.0f32
+            .Left | .Right => if (k == .Right) != rtl { 8.0f32 } else { -8.0f32 }
+            _ => 0.0f32
+        }
+    }
+    if dx != 0.0 { ui.engine.record_input_reply(mut v, .Send(change(.Nudge(col, room, dx)))) }
+    else { ui.engine.record_input_reply(mut v, .Pass) }
+}
+
+priv fn grid_track<Msg>(mut v: ui.View<Msg>, p: Palette, lang: Locale, m: GridModel, height: f32,
+    limit: f32, offset: f32, change: |move GridChange| -> Msg) {
+    let thumb = std.f32.max(18.0, height * height / (height + limit))
+    let top = offset * (height - thumb) / limit
+    let id = v.scope_id().child("scroll")
+    let ink = if v.is_hovered(id) { p.muted } else { p.muted.scale_alpha(0.42) }
+    let bar = v.style(ui.Style { bg: .Some(ink), radius: 3.0 })
+    let style = v.style(ui.Style { radius: 6.0, focus_for: id })
+    v.col("scroll", ui.Box { w: .Fixed(14.0), h: .Fill, style, align: .Center, pad: ui.Insets { top } }) { mut v =>
+        activate(mut v, tr(lang, "Scroll rows", "捲動資料列", "滚动数据行"), change(.Scroll(grid_clamp(offset + height, limit))))
+        v.describe_u64(0u8, std.f32.round(100.0 * offset / limit).to_u64())
+        v.describe_range(offset, 0.0, limit, true, true)
+        v.rect("thumb", ui.Box { w: .Fixed(4.0), h: .Fixed(thumb), style: bar })
+        v.decorative()
+    }
+    v.on_drag(|ev: ui.DragEvent| -> Option<Msg> { .Some(change(.ScrollDrag(ev, limit, top, thumb))) })
+    v.on_input_masked(ui.InputMask.of(.Key)) { move e =>
+        let .Key { key, .. } = e.kind else { return .Pass }
+        if e.mods != (ui.Mods {}) { return .Pass }
+        let y = match key {
+            .Home => 0.0f32
+            .End => limit
+            .Up => {
+                let index = m.row_at(offset)
+                m.block_top(if index > 0 && offset <= m.block_top(index) { index - 1 } else { index })
+            }
+            .Down => m.block_top(m.row_at(offset) + 1)
+            .PageUp => offset - height
+            .PageDown => offset + height
+            _ => return .Pass
+        }
+        .Send(change(.Scroll(grid_clamp(y, limit))))
+    }
+}

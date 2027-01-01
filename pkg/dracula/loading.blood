@@ -1,0 +1,79 @@
+/// The application owns the job. No shared timer, callback or global busy flag.
+namespace dracula
+
+@derive(Copy, Eq)
+pub enum LoadingState { Ready, Busy, Disabled }
+
+/// For a single worker, use stable record IDs even if the list is reordered.
+/// None releases all rows. Independent jobs can supply LoadingState directly.
+pub fn loading_state(active: Option<u64>, id: u64) -> LoadingState {
+    let .Some(current) = active else { return .Ready }
+    if current == id { .Busy } else { .Disabled }
+}
+
+priv fn loading_arc<Msg>(mut v: ui.View<Msg>, ink: ui.Color, size: f32) {
+    // Blood's canvas drift runs on paint frames and does not consult the
+    // scene's motion preference on its own. Reduced and instant use a still arc.
+    let drift: ui.canvas.Drift = if v.springs.pref is .Full { .Spin { rad_per_s: 5.5 } } else { .Still }
+    v.canvas("indicator", ui.Size { w: size, h: size }) { mut c, _ =>
+        let mid = ui.canvas.Pt.new(size * 0.5, size * 0.5)
+        let stroke = std.f32.max(1.8, size * 0.115)
+        let radius = (size - stroke) * 0.5 - 0.5
+        c.arc(mid, radius, 0.0, 6.2831853, ui.canvas.StrokeStyle { ink: ink.scale_alpha(0.18), width: stroke })
+        c.arc(mid, radius, -1.5707963, 2.6179939, ui.canvas.StrokeStyle { ink, width: stroke, caps: ui.CAP_ROUND, drift })
+    }
+    v.decorative()
+}
+
+/// Indeterminate progress with a visible text alternative. Unmount on completion.
+pub fn spinner<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, label: str) {
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 9.0 }) { mut v =>
+        loading_arc(mut v, p.accent, 18.0)
+        if label != "" {
+            let style = text_style(p, .Body, label)
+            let width = widget_width(mut v, label, style.font, 15.0)
+            v.text_box("label", label, .Fixed(width), .Hug, v.style(style))
+            v.describe_live_polite()
+        }
+    }
+}
+
+/// Reserve both labels up front so a change in state cannot move the row.
+/// Context distinguishes repeated commands for assistive technology.
+pub fn loading_button<Msg>(
+    mut v: ui.View<Msg>, p: Palette, key: str, text: str, working: str,
+    state: LoadingState, tone: ActionTone, move msg: Msg, context: str = "",
+) {
+    let id = v.scope_id().child(key)
+    let base = action_style(p, tone, id)
+    let idle = ui.field_single_line(text)
+    let busy = ui.field_single_line(working)
+    let idle_font = p.text_font(base.font, idle)
+    let busy_font = p.text_font(base.font, busy)
+    let idle_width = widget_width(mut v, idle, idle_font, 15.0)
+    let busy_width = widget_width(mut v, busy, busy_font, 15.0)
+    let width = std.f32.max(idle_width, busy_width + 21.0) + 28.0
+    let active = state == .Busy
+    let ready = state == .Ready
+    let line = if active { busy } else { idle }
+    let font = if active { busy_font } else { idle_font }
+    let name = if context == "" { line.clone() } else { "${line} ${context}" }
+    let ink = if state == .Disabled { p.muted } else { base.color ?? p.ink }
+    let style = if ready {
+        hover_style(mut v, key, ui.Style { pad: ui.Insets.all(0.0), ..base })
+    } else {
+        v.style(ui.Style {
+            radius: base.radius, border: base.border, border_w: base.border_w
+            bg: if active { base.bg } else { .Some(ui.Color.over_srgb(p.surface, p.muted, 0.09)) }
+        })
+    }
+    v.row(key, ui.Box { w: .Fixed(width), h: .Fixed(36.0), style, gap: 7.0, justify: .Center, align: .Center }) { mut v =>
+        activate(mut v, name, move msg)
+        if !ready { v.describe(ui.DISABLED, "") }
+        if active { v.describe_live_polite() }
+        if active { loading_arc(mut v, ink, 14.0) }
+        v.text_box("label", line, .Fixed(if active { busy_width } else { idle_width }), .Hug,
+            v.style(ui.Style { font, color: .Some(ink) }))
+        v.decorative()
+    }
+}

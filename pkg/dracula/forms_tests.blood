@@ -1,0 +1,186 @@
+namespace dracula
+
+priv struct FormExample {
+    count: i32 = 1
+    star: u64 = 4
+    query: ui.TextField = ui.TextField {}
+    submitted: bool = false
+    tags: [bool; 3] = [true, false, false]
+    expanded: Option<u64> = .Some(0)
+    tab: u64 = 0
+}
+
+priv enum FormMsg {
+    Count(i32), Star(RadioPick), Search, Clear(ui.Id), Edit(ui.FieldChange)
+    Tag(u64), Expand(Option<u64>), Tab(RadioPick)
+}
+
+priv fn forms_update(mut s: FormExample, move msg: FormMsg, move cmds: ui.Cmds<FormMsg>) -> ui.Cmds<FormMsg> {
+    match move msg {
+        .Count(n) => s.count = n
+        .Star(choice) => { s.star = choice.index; choice.focus(mut cmds) }
+        .Search => s.submitted = true
+        .Clear(id) => { s.query.set(""); cmds.focus(id) }
+        .Edit(change) => { let _ = s.query.apply_change(change) }
+        .Tag(i) => s.tags[i] = !s.tags[i]
+        .Expand(open) => s.expanded = open
+        .Tab(choice) => { s.tab = choice.index; choice.focus(mut cmds) }
+    }
+    cmds
+}
+
+priv fn forms_draw(s: FormExample, mut v: ui.View<FormMsg>) {
+    let p = palette(false)
+    v.col("form", ui.Box { gap: 5.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        stepper(mut v, p, "qty", s.count, 1, 2, .En) { n => .Count(n) }
+        rating(mut v, p, "stars", s.star, .En) { choice => .Star(choice) }
+        search_field(mut v, p, "search", "Search files", s.query, .En, .Search,
+            { id => .Clear(id) }) { move edit => .Edit(move edit) }
+        tag_group(mut v, p, "tags", ["Design", "Code", "Docs"], s.tags) { i => .Tag(i) }
+        accordion(mut v, p, "help", ["Offline use", "Updates"], ["Local only", "Check for updates"],
+            s.expanded) { open => .Expand(open) }
+        tabs(mut v, p, "mail", ["Inbox", "Sent", "Drafts"], s.tab) { choice => .Tab(choice) }
+    }
+}
+
+test "forms stepper disables the limit buttons and accepts keyboard activation" {
+    let scene = ui.Scene.open<FormMsg>(160, 268.0, 400.0)
+    let sh = ui.FakeShell {}
+    let s = FormExample {}
+    let qty = ui.key("form").child("qty")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, forms_draw)
+    assert scene.a11y.speak(qty.child("decrease")) == "Decrease, button, dimmed"
+    assert testing.click(mut scene, mut s, qty.child("increase"), forms_draw, forms_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, forms_draw)
+    assert s.count == 2 && scene.a11y.speak(qty.child("increase")) == "Increase, button, dimmed"
+    scene.input_with(mut s, .Focus { id: qty.child("decrease") }, forms_draw, forms_update)
+    scene.input_with(mut s, .Key { key: .Space }, forms_draw, forms_update)
+    assert s.count == 1
+}
+
+test "forms rating keeps hover separate from the score and moves keyboard focus" {
+    let scene = ui.Scene.open<FormMsg>(160, 268.0, 400.0)
+    let sh = ui.FakeShell {}
+    let s = FormExample {}
+    let stars = ui.key("form").child("stars")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, forms_draw)
+    assert scene.a11y.speak(stars.child("star-4")) == "4 stars, radio button, checked"
+    let .Some(r) = scene.rect_of(stars.child("star-1")) else { assert false; return }
+    scene.input_with(mut s, .Move { x: r.x + 10.0, y: r.y + 10.0 }, forms_draw, forms_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, forms_draw)
+    assert s.star == 4
+    assert testing.click(mut scene, mut s, stars.child("star-1"), forms_draw, forms_update)
+    scene.input_with(mut s, .Move { x: 2.0, y: 2.0 }, forms_draw, forms_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, forms_draw)
+    assert s.star == 1 && scene.focused() == stars.child("star-1")
+    assert !scene.focus_visible() && scene.slab.shown.focus_anchor == ui.NO_NODE
+    scene.input_with(mut s, .Key { key: .Right }, forms_draw, forms_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, forms_draw)
+    assert s.star == 2 && scene.focused() == stars.child("star-2")
+    assert scene.focus_visible() && scene.slab.shown.focus_anchor != ui.NO_NODE
+    scene.input_with(mut s, .Key { key: .End }, forms_draw, forms_update)
+    assert s.star == 5
+}
+
+test "forms search field clears without losing focus and respects marked text" {
+    let scene = ui.Scene.open<FormMsg>(160, 268.0, 400.0)
+    let sh = ui.FakeShell {}
+    let s = FormExample {}
+    let search = ui.key("form").child("search")
+    let id = search.child("input")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, forms_draw)
+    assert scene.rect_of(search.child("clear")) is .None
+    scene.input_with(mut s, .Focus { id }, forms_draw, forms_update)
+    scene.input_with(mut s, .Commit { text: "文檔", composed: true }, forms_draw, forms_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, forms_draw)
+    assert s.query.value == "文檔"
+    assert scene.a11y.speak(search.child("clear")) == "Clear search, button"
+    assert testing.click(mut scene, mut s, search.child("clear"), forms_draw, forms_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, forms_draw)
+    assert s.query.value == "" && scene.focused() == id
+    scene.input_with(mut s, .Commit { text: "report", composed: true }, forms_draw, forms_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, forms_draw)
+    scene.input_with(mut s, .Key { key: .Escape }, forms_draw, forms_update)
+    assert s.query.value == ""
+    s.query.set("draft")
+    s.query.preedit("文", 0, 3)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, forms_draw)
+    assert scene.rect_of(search.child("clear")) is .None
+    scene.input_with(mut s, .Key { key: .Enter }, forms_draw, forms_update)
+    assert !s.submitted
+    s.query.set("complete")
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, forms_draw)
+    scene.input_with(mut s, .Key { key: .Enter }, forms_draw, forms_update)
+    assert s.submitted
+}
+
+test "forms tags can be selected independently and fit a narrow screen" {
+    let scene = ui.Scene.open<FormMsg>(160, 268.0, 400.0)
+    let sh = ui.FakeShell {}
+    let s = FormExample {}
+    let tags = ui.key("form").child("tags")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, forms_draw)
+    assert scene.rect_of(tags) is .Some(r) && r.w <= 236.0
+    assert testing.click(mut scene, mut s, tags.child("tag-1"), forms_draw, forms_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, forms_draw)
+    assert s.tags[0] && s.tags[1] && !s.tags[2]
+    assert scene.a11y.speak(tags.child("tag-1")) == "Code, button, selected"
+    assert testing.click(mut scene, mut s, tags.child("tag-0"), forms_draw, forms_update)
+    assert !s.tags[0] && s.tags[1]
+}
+
+test "forms accordion shows one body at a time and closes on repeated selection" {
+    let scene = ui.Scene.open<FormMsg>(160, 268.0, 400.0)
+    let sh = ui.FakeShell {}
+    let s = FormExample {}
+    let help = ui.key("form").child("help")
+    scene.prefer(.Instant)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, forms_draw)
+    assert scene.a11y.speak(help.child("header-0")) == "Offline use, button, expanded"
+    assert testing.click(mut scene, mut s, help.child("header-1"), forms_draw, forms_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, forms_draw)
+    assert scene.rect_of(help.child("body-0")) is .None
+    assert scene.a11y.speak(help.child("body-1").child("details")) == "Check for updates, text"
+    let .Some(header) = scene.rect_of(help.child("header-1")) else { assert false; return }
+    let .Some(body) = scene.rect_of(help.child("body-1").child("details")) else { assert false; return }
+    assert body.y >= header.y + header.h + 5.0
+    assert scene.rect_of(help) is .Some(box) && box.h <= 136.0
+    assert testing.click(mut scene, mut s, help.child("header-1"), forms_draw, forms_update)
+    assert s.expanded is .None
+}
+
+test "forms tabs expose the active selection and wrap keyboard focus" {
+    let scene = ui.Scene.open<FormMsg>(160, 268.0, 400.0)
+    let sh = ui.FakeShell {}
+    let s = FormExample {}
+    let mail = ui.key("form").child("mail")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, forms_draw)
+    assert scene.rect_of(mail) is .Some(r) && r.w <= 236.0
+    assert scene.a11y.speak(mail.child("tab-0")) == "Inbox, button, selected"
+    scene.input_with(mut s, .Focus { id: mail.child("tab-0") }, forms_draw, forms_update)
+    scene.input_with(mut s, .Key { key: .Left }, forms_draw, forms_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, forms_draw)
+    assert s.tab == 2 && scene.focused() == mail.child("tab-2")
+    assert scene.focus_visible() && scene.slab.shown.focus_anchor != ui.NO_NODE
+    assert testing.click(mut scene, mut s, mail.child("tab-1"), forms_draw, forms_update)
+    scene.input_with(mut s, .Move { x: 2.0, y: 2.0 }, forms_draw, forms_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, forms_draw)
+    assert s.tab == 1 && scene.focused() == mail.child("tab-1")
+    assert !scene.focus_visible() && scene.slab.shown.focus_anchor == ui.NO_NODE
+    assert scene.a11y.speak(mail.child("tab-1")) == "Sent, button, selected"
+    scene.input_with(mut s, .Key { key: .Home }, forms_draw, forms_update)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, forms_draw)
+    assert s.tab == 0 && scene.focused() == mail.child("tab-0") && scene.focus_visible()
+}
+
+test "forms empty and mismatched collections and inverted bounds are no-ops" {
+    let v = ui.View.empty<FormMsg>(268.0, 320.0)
+    let p = palette(true)
+    stepper(mut v, p, "bad", 0, 2, 1, .En) { n => .Count(n) }
+    tag_group(mut v, p, "tags", ["one", "two"], [false]) { i => .Tag(i) }
+    accordion(mut v, p, "help", ["one"], [], .Some(0)) { open => .Expand(open) }
+    tabs(mut v, p, "tabs", [], 0) { choice => .Tab(choice) }
+    assert v.node_count() == 0
+}

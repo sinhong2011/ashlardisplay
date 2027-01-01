@@ -6,6 +6,27 @@ namespace dracula
 @derive(Copy, Eq)
 pub enum Effect { Control, Navigation, Pane, Popup }
 
+// Direct feedback settles first. Larger changes have more time to travel.
+// The same curve in both directions keeps a reversal from changing pace.
+priv fn effect_curve(effect: Effect) -> motion.Spring {
+    let duration = match effect {
+        .Control => 0.18f32
+        .Navigation => 0.25f32
+        .Pane => 0.30f32
+        .Popup => 0.21f32
+    }
+    motion.Spring { duration, bounce: 0.0 }
+}
+
+/// Animate a number for a custom control or canvas. Reuse the key between
+/// frames to retarget from the current position and velocity. The first frame
+/// and reduced or instant motion return the requested value without a delay.
+/// Use the result directly, without a second style transition on that property.
+pub fn animated_value<Msg>(mut v: ui.View<Msg>, key: str, target: f32, effect: Effect = .Control) -> f32 {
+    let curve = effect_curve(effect)
+    v.spring(key, target, motion.Token { enter: curve, exit: curve })
+}
+
 /// Use the same motion policy for an existing style or an unstyled layout.
 pub fn animated<Msg>(mut v: ui.View<Msg>, effect: Effect, base: ui.Style = ui.Style {}, immediate_input: bool = false) -> ui.StyleId {
     v.style(transition(base, effect, immediate_input))
@@ -16,13 +37,12 @@ pub fn animated<Msg>(mut v: ui.View<Msg>, effect: Effect, base: ui.Style = ui.St
 pub fn transition(base: ui.Style, effect: Effect, immediate_input: bool = false) -> ui.Style {
     let distance = match effect {
         .Control => 0.0f32
-        .Navigation => 3.0f32
-        .Pane => 6.0f32
-        .Popup => -4.0f32
+        .Navigation => 4.0f32
+        .Pane => 10.0f32
+        .Popup => -6.0f32
     }
-    let duration = if effect is .Pane { 0.22f32 } else { 0.16f32 }
     ui.Style {
-        transition: .Curve(.{ duration, bounce: 0.0 })
+        transition: .Curve(effect_curve(effect))
         fade_enter: !immediate_input && !(effect is .Control)
         fade_exit: false
         enter_dy: distance

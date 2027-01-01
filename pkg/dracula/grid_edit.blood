@@ -1,0 +1,118 @@
+namespace dracula
+
+/// The active editor follows source coordinates, including after a column drag.
+pub fn GridModel.editing(m: GridModel, row: u64, col: u64) -> bool {
+    m.edit_cell == .Some(GridCell { row, col })
+}
+
+/// Start a single-line draft on an editable cell of the current page.
+/// Re-entering the same cell keeps the draft, caret and undo history.
+pub fn GridModel.begin_edit(mut m: GridModel, row: u64, col: u64) -> bool {
+    let cell = GridCell { row, col }
+    if !m.on_page(cell) || !m.columns[col].editable || m.columns[col].row_header { return false }
+    if m.editing(row, col) { return true }
+    m.state.selected = .Some(row)
+    m.state.column = col
+    m.anchor = .None
+    m.edit_cell = .Some(cell)
+    m.edit_invalid = false
+    let at = row * m.columns.len() + col
+    if at < m.cells.len() { m.editor.set(m.cells[at]) } else { m.editor.set("") }
+    m.editor.select_all()
+    true
+}
+
+/// Ignore delayed field events from a cell that no longer owns the editor.
+pub fn GridModel.edit_change(mut m: GridModel, row: u64, col: u64, move edit: ui.FieldChange) {
+    if !m.editing(row, col) { return }
+    if m.editor.apply_change(edit) is .Changed { m.edit_invalid = false }
+}
+
+/// Discard the draft and its undo history without changing the source data.
+pub fn GridModel.cancel_edit(mut m: GridModel) {
+    if m.edit_cell is .None { return }
+    m.edit_cell = .None
+    m.edit_invalid = false
+    m.editor.set("")
+}
+
+/// Save the active draft. A pending IME composition or invalid numeric value
+/// leaves it open. Editing a sparse final row fills only the intervening cells.
+pub fn GridModel.commit_edit(mut m: GridModel) -> bool {
+    let .Some(cell) = m.edit_cell else { return false }
+    let row = cell.row
+    let col = cell.col
+    if m.editor.marked_line != "" || m.editor.read_only { return false }
+    if m.columns[col].numeric && grid_number(m.editor.value) is .None {
+        m.edit_invalid = true
+        return false
+    }
+    let at = row * m.columns.len() + col
+    // The single-line field normalizes tabs and line endings on entry.
+    // Pressing Enter without a visible change must preserve the source text.
+    if at < m.cells.len() && (m.cells[at] == m.editor.value || ui.field_single_line(m.cells[at]) == m.editor.value) {
+        m.cancel_edit()
+        return true
+    }
+    if at >= m.cells.len() {
+        let missing = at - m.cells.len()
+        m.cells.reserve(missing + 1)
+        for _ in 0u64..missing { m.cells.push("") }
+        m.cells.push(m.editor.value.clone())
+    } else { m.cells[at] = m.editor.value.clone() }
+    m.cancel_edit()
+
+    // Plain edits cost one cell write. Rebuild only indexes that can change.
+    if m.sort_rank(col) > 0 {
+        m.order_rows()
+    } else if m.query == "" && m.filter_col != .Some(col) { return true }
+    let old_pos = m.positions[row]
+    let page = m.page
+    let offset = m.offset
+    m.refine()
+    let pos = m.positions[row]
+    if pos >= m.rows.len() || pos == old_pos {
+        if page != m.page { m.go(page) }
+        m.offset = offset
+    } else {
+        if m.page_size > 0 { m.go(1 + pos / m.page_size) }
+        m.offset = m.row_start_offset(pos - m.start())
+    }
+    true
+}
+
+priv fn grid_editor<Msg>(mut v: ui.View<Msg>, p: Palette, m: GridModel, lang: Locale, row: u64, col: u64,
+    width: f32, fallback: ui.Id, change: |move GridChange| -> Msg) {
+    let cell = v.scope_id()
+    let ink = if m.edit_invalid { p.danger } else { p.accent }
+    let hint = if m.edit_invalid { tr(lang, "Enter a number", "請輸入數字", "请输入数字") }
+        else { m.columns[col].label.clone() }
+    let base = ui.Font.sized(if width < 90.0 { 12.0 } else { 13.0 }, ui.FACE_REGULAR)
+    let style = v.style(ui.Style {
+        font: field_font(p, base, m.editor, hint)
+        color: .Some(p.ink), caret_ink: .Some(p.ink), bg: .Some(p.surface)
+        border: .Some(ink), pressed_border: .Some(ink), border_w: 1.0, radius: 3.0
+        pad: ui.Insets.xy(if width < 60.0 { 2.0 } else { 5.0 }, 4.0)
+    })
+    v.text_field("editor", hint, m.editor, ui.FieldSpec { style, h: .Fixed(std.f32.min(27.0, m.row_height(row) - 1.0)) }) { move edit =>
+        change(.EditChange(row, col, move edit))
+    }
+    if m.editor.marked_line == "" {
+        if !m.editor.read_only { v.on_key(.Enter, ui.Mods {}, change(.EditCommit(row, col, cell, fallback))) }
+        v.on_key(.Escape, ui.Mods {}, change(.EditCancel(row, col, cell)))
+    }
+    if m.edit_invalid {
+        v.describe_live_polite()
+        if width >= 48.0 && m.editor.value != "" {
+            let mark = ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
+            let hint_font = p.text_font(mark, hint)
+            let span = widget_width(mut v, hint, hint_font, 12.0) + 8.0
+            let full = width > span + 76.0
+            let label = if full { hint.clone() } else { "!" }
+            let font = if full { hint_font } else { mark }
+            v.text_box("error", label, .Fixed(if full { span } else { 14.0 }), .Hug,
+                v.style(ui.Style { font, color: .Some(p.danger) }))
+            v.decorative()
+        }
+    }
+}

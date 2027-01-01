@@ -1,0 +1,134 @@
+namespace dracula
+
+priv fn grid_records() -> GridModel {
+    let m = GridModel {}
+    let columns: Vec<GridColumn> = [
+        GridColumn { label: "Name" }, GridColumn { label: "Team", sortable: false },
+        GridColumn { label: "Points", numeric: true }
+    ]
+    let cells: Vec<str> = [
+        "Ada", "Docs", "12", "Bob", "Design", "2", "陳", "Docs", "2.0",
+        "Ana", "Web", "N/A", "Adams", "Docs", "10", "Amir"
+    ]
+    m.replace(move columns, move cells)
+    move m
+}
+
+test "grid search and exact filters preserve the cached numeric order and active source row" {
+    let m = grid_records()
+    m.state.selected = .Some(4)
+    m.state.column = 2
+    m.sort_by(2)
+    assert m.rows[0] == 1 && m.rows[1] == 2 && m.rows[2] == 4 && m.rows[3] == 0
+    m.filter(.Some(1), "Docs")
+    assert m.rows.len() == 3 && m.rows[0] == 2 && m.rows[1] == 4 && m.rows[2] == 0
+    m.find("  aDA ")
+    assert m.rows.len() == 2 && m.rows[0] == 4 && m.rows[1] == 0
+    assert m.search.value == "  aDA "
+    m.sort_by(2)
+    assert m.state.descending && m.rows[0] == 0 && m.rows[1] == 4
+    m.find("陳")
+    assert m.rows.len() == 1 && m.rows[0] == 2
+    m.filter(.Some(1), "docs")
+    assert m.rows.is_empty() && m.state.selected == .Some(4) && m.state.column == 2
+    m.filter(.None, "")
+    m.find("dOCS")
+    assert m.rows.len() == 3 && m.rows[0] == 0 && m.rows[2] == 2
+    m.search.set("12")
+    let revision = m.search.rev
+    m.find("12")
+    assert m.search.rev == revision && m.query == "12" && m.rows.len() == 1 && m.rows[0] == 0
+    m.find("")
+    m.filter(.Some(2), "")
+    assert m.rows.len() == 1 && m.rows[0] == 5
+    m.filter(.Some(3), "missing")
+    m.sort_by(1)
+    m.sort_by(3)
+    assert m.filter_col == .Some(2) && m.state.sort == .Some(2) && m.state.descending
+}
+
+test "grid pages clamp extremes, reset scrolling and guard empty and partial pages" {
+    let m = grid_records()
+    let max = 18446744073709551615u64
+    assert m.pages() == 1 && m.start() == 0 && m.end() == 6
+    m.paginate(4)
+    m.go(max)
+    assert m.page == 2 && m.pages() == 2 && m.start() == 4 && m.end() == 6
+    m.offset = 18.5
+    m.go(0)
+    assert m.page == 1 && m.offset == 0.0 && m.start() == 0 && m.end() == 4
+    m.go(2)
+    m.offset = 12.0
+    m.sort_by(0)
+    assert m.page == 1 && m.offset == 0.0
+    m.go(2)
+    m.offset = 3.5
+    m.filter(.Some(1), "Docs")
+    assert m.pages() == 1 && m.page == 1 && m.offset == 0.0 && m.end() == 3
+    m.offset = 20.0
+    m.find("no match")
+    assert m.pages() == 1 && m.page == 1 && m.offset == 0.0 && m.start() == 0 && m.end() == 0
+    m.check_page(true)
+    assert !m.all_checked() && m.checked_count == 0
+    m.find("")
+    m.filter(.None, "")
+    for size in [0u64, max] {
+        m.paginate(size)
+        m.go(max)
+        assert m.pages() == 1 && m.page == 1 && m.start() == 0 && m.end() == 6
+    }
+}
+
+test "grid page checks keep hidden selections and clear them when replacing the dataset" {
+    let m = grid_records()
+    m.paginate(2)
+    m.check_page(true)
+    m.check_page(true)
+    assert m.all_checked() && m.checked_count == 2 && m.checked[0] && m.checked[1]
+    m.go(2)
+    m.toggle(2)
+    m.toggle(6)
+    assert m.checked_count == 3 && !m.all_checked()
+    m.filter(.Some(1), "Docs")
+    assert m.all_checked() && m.checked_count == 3
+    m.check_page(false)
+    assert m.checked[1] && m.checked_count == 1 && !m.all_checked()
+    m.toggle(4)
+    m.go(2)
+    assert m.all_checked() && m.checked_count == 2
+    m.sort_by(2)
+    assert m.page == 1 && !m.all_checked() && m.checked[4]
+    m.check_page(true)
+    assert m.checked_count == 3 && m.all_checked()
+    m.clear_checked()
+    assert !m.all_checked() && m.checked_count == 0 && !m.checked[1] && !m.checked[4]
+    m.go(2)
+    assert !m.all_checked()
+    m.toggle(4)
+    m.widths.push(128.0)
+    m.drag_origin = 32.0
+    m.scroll_grab = 9.0
+    m.find("adams")
+    m.replace([], ["no columns"])
+    assert m.rows.is_empty() && m.checked.is_empty() && m.checked_count == 0 && m.page_size == 2
+    assert m.widths.is_empty() && m.drag_origin == 0.0 && m.scroll_grab == 0.0
+    assert m.search.value == "" && m.query == "" && m.filter_col is .None && m.state == (GridState {})
+}
+
+test "large grid selects the complete filtered page without touching adjacent records" {
+    let cells: Vec<str> = []
+    for id in 0u64..20000u64 {
+        cells.push(if id % 2 == 0 { "A" } else { "B" })
+    }
+    let m = GridModel {}
+    m.replace([GridColumn { label: "Group" }], move cells)
+    m.find("b")
+    m.paginate(3000)
+    m.go(4)
+    assert m.start() == 9000 && m.end() == 10000 && m.rows[9999] == 19999
+    m.check_page(true)
+    assert m.checked_count == 1000 && m.all_checked()
+    assert !m.checked[17999] && m.checked[18001] && !m.checked[19998] && m.checked[19999]
+    m.find("")
+    assert !m.all_checked() && m.checked_count == 1000
+}

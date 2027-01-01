@@ -1,0 +1,206 @@
+namespace dracula
+
+// Heights and section labels are keyed by source row. The derived end offsets
+// describe the current page only. Uniform pages need no index or binary search.
+priv fn grid_valid_height(height: f32) -> bool {
+    std.f32.is_finite(height) && height >= 24.0 && height <= 4096.0
+}
+
+/// Use a single row height in logical points, replacing per-row overrides.
+pub fn GridModel.set_row_height(mut m: GridModel, height: f32) -> bool {
+    if !grid_valid_height(height) { return false }
+    let anchor = m.scroll_anchor()
+    m.default_height = height
+    m.row_sizes = []
+    m.resize_rows(anchor)
+    true
+}
+
+/// Supply exactly one height (24 to 4096 points) per source row. An empty
+/// vector restores the uniform height. Invalid requests leave the view intact.
+pub fn GridModel.set_row_heights(mut m: GridModel, move heights: Vec<f32>) -> bool {
+    if !heights.is_empty() && heights.len() != m.positions.len() { return false }
+    for height in heights.view_of() {
+        if !grid_valid_height(height) { return false }
+    }
+    let anchor = m.scroll_anchor()
+    m.row_sizes = move heights
+    m.resize_rows(anchor)
+    true
+}
+
+/// Take the largest requested cell height in each source row. The callback
+/// gets source row, source column, text and usable content width. Return zero
+/// for the default. Rerun when wrapping, column widths or cell content change.
+pub fn GridModel.measure_rows(mut m: GridModel, spec: GridSpec, measure: |u64, u64, str, f32| -> f32) -> bool {
+    if !std.f32.is_finite(spec.width) || spec.width <= 0.0 || m.columns.is_empty() { return false }
+    let layout = grid_layout(m, spec)
+    let heights: Vec<f32> = []
+    for row in 0u64..m.positions.len() {
+        let height = m.default_height
+        for col in 0u64..m.columns.len() {
+            let text = grid_value(m.cells.view_of(), m.columns.len(), row, col)
+            let w = layout.widths[col]
+            let room = std.f32.max(0.0, w - (if w < 90.0 { 4.0 } else { 8.0 }))
+            let needed = measure(row, col, text, room)
+            if !std.f32.is_finite(needed) || needed < 0.0 || needed > 4096.0 { return false }
+            height = std.f32.max(height, needed)
+        }
+        heights.push(height)
+    }
+    m.set_row_heights(move heights)
+}
+
+/// Start a new section at each label change in display order. Empty labels
+/// indicate ungrouped rows. The first row of each page starts a fresh run.
+pub fn GridModel.set_sections(mut m: GridModel, move labels: Vec<str>) -> bool {
+    if !labels.is_empty() && labels.len() != m.positions.len() { return false }
+    let anchor = m.scroll_anchor()
+    m.sections = move labels
+    m.resize_rows(anchor)
+    true
+}
+
+@derive(Copy)
+struct GridScrollAnchor { pos: u64, within: f32 }
+
+fn GridModel.scroll_anchor(m: GridModel) -> GridScrollAnchor {
+    let pos = m.row_at(m.offset)
+    GridScrollAnchor { pos, within: m.offset - m.block_top(pos) }
+}
+
+// Keep the leading block and intra-block offset on a resize or locale
+// change. The final scroll limit also depends on the current viewport.
+fn GridModel.resize_rows(mut m: GridModel, anchor: GridScrollAnchor) {
+    m.cancel_drag()
+    m.index_row_sizes()
+    if m.end() == m.start() { m.offset = 0.0; return }
+    let top = m.block_top(anchor.pos)
+    let span = m.block_top(anchor.pos + 1) - top
+    m.offset = top + grid_clamp(anchor.within, std.f32.max(0.0, span - 0.01))
+}
+
+/// The data row itself, excluding any section heading.
+pub fn GridModel.row_height(m: GridModel, row: u64) -> f32 {
+    if row < m.row_sizes.len() { m.row_sizes[row] } else { m.default_height }
+}
+
+fn GridModel.starts_section(m: GridModel, pos: u64) -> bool {
+    if m.sections.is_empty() { return false }
+    let at = m.start() + pos
+    pos == 0 || m.sections[m.rows[at]] != m.sections[m.rows[at - 1]]
+}
+
+fn GridModel.has_heading(m: GridModel, pos: u64) -> bool {
+    m.starts_section(pos) && m.sections[m.rows[m.start() + pos]] != ""
+}
+
+fn GridModel.index_row_sizes(mut m: GridModel) {
+    m.row_ends.clear()
+    m.section_starts.clear()
+    if m.row_sizes.is_empty() && m.sections.is_empty() { return }
+    let start = m.start()
+    let total = 0.0f64
+    for at in start..m.end() {
+        let id = m.rows[at]
+        if m.starts_section(at - start) {
+            m.section_starts.push(at - start)
+            if m.sections[id] != "" { total += 24.0 }
+        }
+        total += m.row_height(id).to_f64()
+        m.row_ends.push(total)
+    }
+}
+
+// A block starts at the optional heading. row_top always names the first
+// point occupied by the data, which is also the origin of a drag gesture.
+fn GridModel.block_top(m: GridModel, pos: u64) -> f32 {
+    if m.row_ends.is_empty() { return pos.to_f32() * m.default_height }
+    if pos == 0 { 0.0 } else { m.row_ends[pos - 1].to_f32() }
+}
+
+fn GridModel.row_top(m: GridModel, pos: u64) -> f32 {
+    m.block_top(pos) + (if m.has_heading(pos) { 24.0 } else { 0.0 })
+}
+
+fn GridModel.row_start_offset(m: GridModel, pos: u64) -> f32 {
+    let grouped = !m.sections.is_empty() && m.sections[m.rows[m.start() + pos]] != ""
+    m.row_top(pos) - (if grouped { 24.0 } else { 0.0 })
+}
+
+fn GridModel.row_at(m: GridModel, y: f32) -> u64 {
+    let n = m.end() - m.start()
+    if n == 0 || y <= 0.0 || !std.f32.is_finite(y) { return 0 }
+    if m.row_ends.is_empty() {
+        return std.num.min(n - 1, (std.f32.min(y, m.block_top(n)) / m.default_height).to_u64())
+    }
+    let lo = 0u64
+    let hi = n
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if m.row_ends[mid].to_f32() <= y { lo = mid + 1 } else { hi = mid }
+    }
+    std.num.min(lo, n - 1)
+}
+
+priv fn grid_view_height(visible: u64) -> f32 { std.num.clamp(visible, 1u64, 256u64).to_f32() * 32.0 }
+
+/// Maximum vertical offset for this page and GridSpec.visible.
+pub fn GridModel.scroll_limit(m: GridModel, visible: u64) -> f32 {
+    std.f32.max(0.0, m.block_top(m.end() - m.start()) - grid_view_height(visible))
+}
+
+fn GridModel.row_reveal(m: GridModel, pos: u64, offset: f32, visible: u64) -> f32 {
+    let top = if visible > 1 { m.row_start_offset(pos) } else { m.row_top(pos) }
+    let bottom = m.block_top(pos + 1) - grid_view_height(visible)
+    grid_clamp(std.f32.min(top, std.f32.max(offset, bottom)), m.scroll_limit(visible))
+}
+
+/// Reveal a source row on the current page. Hidden and off-page rows leave
+/// the current viewport unchanged.
+pub fn GridModel.reveal_row(mut m: GridModel, row: u64, visible: u64) -> bool {
+    if row >= m.positions.len() || m.positions[row] < m.start() || m.positions[row] >= m.end() { return false }
+    m.offset = m.row_reveal(m.positions[row] - m.start(), m.offset, visible)
+    true
+}
+
+// Return the first row of the active section and the top of its pinned
+// header. The next group pushes this header out, including at an empty label.
+fn GridModel.pinned_section(m: GridModel, first: u64, y: f32) -> Option<ui.Sticky> {
+    if m.section_starts.is_empty() { return .None }
+    let lo = 0u64
+    let hi = m.section_starts.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if m.section_starts[mid] <= first { lo = mid + 1 } else { hi = mid }
+    }
+    let pos = m.section_starts[lo - 1]
+    if !m.has_heading(pos) { return .None }
+    let top = if lo == m.section_starts.len() { 0.0f32 }
+        else { std.f32.min(0.0, m.block_top(m.section_starts[lo]) - y - 24.0) }
+    .Some(ui.Sticky { row: pos, y: top })
+}
+
+/// Page-relative range of realized row blocks, including partially visible
+/// edges. Access source indexes through m.rows[m.start() + i] for first..end.
+@derive(Copy)
+pub struct GridRowWindow {
+    pub first: u64
+    pub end: u64
+    pub offset: f32
+    pub limit: f32
+    pub height: f32
+    priv pinned: Option<ui.Sticky>
+}
+
+pub fn GridModel.row_window(m: GridModel, visible: u64) -> GridRowWindow {
+    let n = m.end() - m.start()
+    let height = grid_view_height(visible)
+    let limit = m.scroll_limit(visible)
+    let offset = grid_clamp(m.offset, limit)
+    let first = m.row_at(offset)
+    let end = m.row_at(offset + height)
+    if end < n && m.block_top(end) < offset + height { end += 1 }
+    let pinned: Option<ui.Sticky> = if visible > 1 { m.pinned_section(first, offset) } else { .None }
+    GridRowWindow { first, end, offset, limit, height, pinned }
+}

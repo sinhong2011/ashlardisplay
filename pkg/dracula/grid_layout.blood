@@ -1,0 +1,116 @@
+namespace dracula
+
+// Widths belong to source columns. Starts, frozen slots and the clipped
+// interval follow the display order. Compute once for header and body.
+priv struct GridLayout {
+    widths: Vec<f32> = []
+    starts: Vec<f32> = []
+    room: f32
+    plain: bool = false
+    frozen: u64 = 0
+    pinned: f32 = 0.0
+    viewport: f32
+    limit: f32 = 0.0
+    x: f32 = 0.0
+    first: u64 = 0
+    end: u64
+    range: Option<GridRange> = .None
+    search: ui.Id = ui.NO_KEY
+}
+
+priv fn grid_layout(m: GridModel, spec: GridSpec) -> GridLayout {
+    let count = m.columns.len()
+    if count == 0 { return GridLayout { room: 0.0, viewport: 0.0, end: 0 } }
+    let content = if std.f32.is_finite(spec.content_width) { std.f32.max(spec.width, spec.content_width) } else { spec.width }
+    let viewport = std.f32.max(0.0, spec.width - 50.0)
+    let room = std.f32.max(0.0, content - 50.0 - 12.0 * (count - 1).to_f32())
+    let widths = grid_widths(m, room)
+    let total = 0.0f32
+    for width in widths.view_of() { total += width }
+    // Keep the exact endpoint of a fully allocated strip. Summing f32
+    // fractions can leave a narrow seam or an extra pixel of scroll.
+    let overflow = if std.f32.abs(total - room) < 0.01 { content - spec.width }
+        else { total + 12.0 * (count - 1).to_f32() - viewport }
+    let limit = if overflow > 0.01 { overflow } else { 0.0f32 }
+    // A live divider keeps its original parent until release. Crossing the
+    // overflow or pin threshold must not revoke Blood's drag authority.
+    if m.resize_col is .Some(_) {
+        limit = if m.resize_strip { std.f32.max(0.001, limit) } else { 0.0 }
+    }
+    let g = GridLayout { room, viewport, end: count, limit, widths: move widths, plain: grid_plain(m) }
+    if spec.ranges { g.range = m.cell_range() }
+    let left = 0.0f32
+    for slot in 0u64..count {
+        g.starts.push(left)
+        left += g.widths[m.column_at(slot)] + 12.0
+        let pin = if m.resize_col is .Some(_) { slot < m.resize_frozen }
+            else { slot < spec.frozen && left + 68.0 <= viewport }
+        if g.limit > 0.0 && slot + 1 < count && pin {
+            g.pinned = left
+            g.frozen = slot + 1
+        }
+    }
+    g.viewport = std.f32.max(0.0, viewport - g.pinned)
+    g.x = grid_clamp(m.horizontal, g.limit)
+    if g.limit > 0.0 {
+        g.first = g.frozen
+        while g.first + 1 < count && g.starts[g.first + 1] <= g.pinned + g.x { g.first += 1 }
+        g.end = g.first + 1
+        while g.end < count && g.starts[g.end] < viewport + g.x { g.end += 1 }
+    }
+    move g
+}
+
+priv fn grid_reveal(g: GridLayout, slot: u64, col: u64) -> f32 {
+    if slot < g.frozen || g.limit == 0.0 { return g.x }
+    let start = g.starts[slot] - g.pinned
+    let end = start + g.widths[col]
+    // Reuse the exact strip endpoint even when summed widths round down.
+    if slot + 1 == g.widths.len() { return g.limit }
+    grid_clamp(std.f32.min(start, std.f32.max(g.x, end - g.viewport)), g.limit)
+}
+
+priv fn grid_id(line: ui.Id, g: GridLayout, slot: u64, col: u64) -> ui.Id {
+    let host = if g.limit > 0.0 && slot >= g.frozen { line.child("viewport").child("strip") } else { line }
+    host.child("col-${col}")
+}
+
+priv fn grid_x_track<Msg>(mut v: ui.View<Msg>, p: Palette, lang: Locale, g: GridLayout,
+    y: f32, change: |move GridChange| -> Msg) {
+    let width = g.viewport
+    if width <= 0.0 { return }
+    let thumb = std.f32.min(width, std.f32.max(18.0, width * width / (width + g.limit)))
+    let start = g.x * (width - thumb) / g.limit
+    let rtl = v.rtl()
+    v.row("foot", ui.Box { h: .Fixed(14.0) }) { mut v =>
+        v.rect("fixed", ui.Box { w: .Fixed(32.0 + g.pinned), h: .Fill })
+        v.decorative()
+        let id = v.scope_id().child("scroll-x")
+        let ink = if v.is_hovered(id) { p.muted } else { p.muted.scale_alpha(0.42) }
+        let bar = v.style(ui.Style { bg: .Some(ink), radius: 3.0 })
+        let style = v.style(ui.Style { radius: 6.0, focus_for: id })
+        let pad = if rtl { ui.Insets { right: start } } else { ui.Insets { left: start } }
+        v.row("scroll-x", ui.Box { w: .Fixed(width), h: .Fill, align: .Center, style, pad }) { mut v =>
+            let title = tr(lang, "Scroll columns", "捲動欄位", "滚动列")
+            activate(mut v, title, change(.Pan(grid_clamp(g.x + width, g.limit), y)))
+            v.describe_u64(0u8, std.f32.round(100.0 * g.x / g.limit).to_u64())
+            v.describe_range(g.x, 0.0, g.limit, true, true)
+            v.rect("thumb", ui.Box { w: .Fixed(thumb), h: .Fixed(4.0), style: bar })
+            v.decorative()
+        }
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> { .Some(change(.PanDrag(ev, g.limit, start, thumb, rtl))) })
+        v.on_input_masked(ui.InputMask.of(.Key)) { move e =>
+            let .Key { key, .. } = e.kind else { return .Pass }
+            if e.mods != (ui.Mods {}) { return .Pass }
+            let x = match key {
+                .Home => 0.0f32
+                .End => g.limit
+                .Left | .Right => if (key == .Right) != rtl { g.x + 32.0 } else { g.x - 32.0 }
+                .PageUp => g.x - width
+                .PageDown => g.x + width
+                _ => return .Pass
+            }
+            .Send(change(.Pan(grid_clamp(x, g.limit), y)))
+        }
+    }
+}

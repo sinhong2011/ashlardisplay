@@ -1,0 +1,146 @@
+namespace dracula
+
+priv fn check_reply_items(items: [ReplyBlock]) {
+    assert items.len == 5
+    assert items[0].kind == .Text && items[0].text == "前🙂\r\n" && items[0].ui is .None
+    assert items[1].kind == .Html && items[1].text == "<p>日</p>" && items[1].ui is .None
+    assert items[2].kind == .Text && items[2].text == "After\n"
+    assert items[3].kind == .OpenUI && items[3].text == "root = Button(\"是\", @ToAssistant(\"Book\"))"
+    assert items[3].ui is .Some(doc) && doc.nodes()[0].payload == "Book"
+    assert items[4].kind == .ChatKit && items[4].ui is .Some(card) && card.nodes()[0].text == "Thanks"
+}
+
+test "reply stream preserves every split across multibyte text CRLF and adjacent components" {
+    let input = "前🙂\r\n```html\r\n<p>日</p>\r\n```\r\nAfter\n```openui\nroot = Button(\"是\", @ToAssistant(\"Book\"))\n```\n```chatkit\n{\"type\":\"Title\",\"value\":\"Thanks\"}\n```"
+    let data: [u8] = std.bytes.of_str(input)
+    for at in 0u64..data.len() + 1 {
+        let r = ReplyStream.new()
+        assert r.push(data[0..at]) && r.push(data[at..data.len()])
+        assert r.finish() && r.status() == .Done && r.finish()
+        check_reply_items(r.blocks())
+    }
+    let r = ReplyStream.new()
+    for at in 0u64..data.len() { assert r.push(data[at..at + 1]) }
+    assert r.blocks().len == 4 && r.finish()
+    assert !r.push("later")
+    r.cancel()
+    let items = ReplyStream.into_blocks(move r)
+    check_reply_items(items.view_of())
+}
+
+test "reply stream reveals prose immediately and holds unfinished fences until a full closing line" {
+    let r = ReplyStream.new()
+    assert r.status() == .Reading && r.blocks().len == 0 && r.pending_kind() is .None
+    assert r.push("Hi ") && r.push([0xf0u8, 0x9fu8])
+    assert r.blocks()[0].text == "Hi "
+    assert r.push([0x99u8, 0x82u8]) && r.push("\n`")
+    assert r.blocks()[0].text == "Hi 🙂\n"
+    assert r.push("``ht") && r.push("ml\r") && r.pending_kind() is .None
+    assert r.push("\n") && r.pending_kind() is .Some(.Html)
+    assert r.push("<b>A</b>\r\n```\r") && r.pending_kind() is .Some(.Html)
+    assert r.blocks().len == 1
+    assert r.push("\nTail") && r.blocks().len == 3
+    assert r.pending_kind() is .None
+    assert r.blocks()[1].text == "<b>A</b>" && r.blocks()[2].text == "Tail"
+    assert r.finish()
+}
+
+test "reply stream reports just the pending widget kind until it commits or aborts" {
+    let r = ReplyStream.new()
+    assert r.push("```openui\nroot = Divider()\n```")
+    assert r.pending_kind() is .Some(.OpenUI) && r.blocks().len == 0
+    assert r.push("\n```chatkit\r\n") && r.pending_kind() is .Some(.ChatKit)
+    assert r.blocks().len == 1 && r.blocks()[0].kind == .OpenUI
+    assert r.push("{\"type\":\"Divider\"}\n```")
+    assert r.pending_kind() is .Some(.ChatKit) && r.blocks().len == 1
+    assert r.finish() && r.pending_kind() is .None && r.blocks().len == 2
+
+    let invalid = ReplyStream.new()
+    assert invalid.push("```chatkit\n{}") && invalid.pending_kind() is .Some(.ChatKit)
+    assert !invalid.push("\n```\n") && invalid.pending_kind() is .None
+    let cancelled = ReplyStream.new()
+    assert cancelled.push("```html\n<p>") && cancelled.pending_kind() is .Some(.Html)
+    cancelled.cancel()
+    assert cancelled.pending_kind() is .None && cancelled.blocks().len == 0
+}
+
+test "reply stream preserves literal code fences raw markup and column offsets" {
+    for input in [
+        "<div>plain text</div>\n  ```html\nliteral\n",
+        "```python\n```html\n<b>x</b>\n```\n",
+        "```\n```openui\nbad()\n```",
+        "```HTML\n```chatkit\n{}",
+        "```html \n<i>x</i>\n```\n",
+        "here ```html\ntext\n``",
+        "````html\n<p>x</p>\n````"
+    ] {
+        let r = ReplyStream.new()
+        let data: [u8] = std.bytes.of_str(input)
+        for i in 0u64..data.len() {
+            assert r.push(data[i..i + 1])
+            assert r.pending_kind() is .None
+        }
+        assert r.finish() && r.blocks().len == 1
+        assert r.blocks()[0].kind == .Text && r.blocks()[0].text == input
+    }
+    let r = ReplyStream.new()
+    assert r.push("```js\n```html\nliteral\n```\n```html\n1\n``` tail\n2\n\n```\n")
+    assert r.finish() && r.blocks().len == 2
+    assert r.blocks()[1].text == "1\n``` tail\n2\n"
+}
+
+priv fn reply_refused(input: str) -> bool {
+    let r = ReplyStream.new()
+    let ok = r.push(input) && r.finish()
+    !ok && r.status() == .Failed && r.blocks().len == 0 && !r.push("recovered") && !r.finish()
+}
+
+test "reply stream drops earlier blocks when another block fails or is cancelled" {
+    for bad in [
+        "```html", "```html\n", "```html\n  \r\n```", "```html\nx\n```\r",
+        "```openui\nroot = Stack([\n```\n", "```chatkit\n{}\n```\n",
+        "```openui\nroot = Divider()\n", "```chatkit\n{\"type\":\"Divider\"}\n``"
+    ] {
+        assert reply_refused("First\n```html\nok\n```\n$bad")
+    }
+    let r = ReplyStream.new()
+    assert r.push("```openui\nroot = Divider()\n```\n```ht") && r.blocks().len == 1
+    r.cancel()
+    assert r.status() == .Cancelled && !r.push("ml") && !r.finish() && r.blocks().len == 0
+    let partial = ReplyStream.new()
+    assert partial.push("uncommitted")
+    assert ReplyStream.into_blocks(move partial).is_empty()
+}
+
+test "reply stream validates incomplete and malformed UTF8 and forbids NUL in HTML" {
+    let cut = ReplyStream.new()
+    assert cut.push("first") && cut.push([0xe2u8, 0x82u8])
+    assert !cut.finish() && cut.status() == .Failed && cut.blocks().len == 0
+    let overlong = ReplyStream.new()
+    assert !overlong.push([0xf0u8, 0x80u8]) && overlong.status() == .Failed
+    let broken = ReplyStream.new()
+    assert broken.push([0xe2u8]) && !broken.push("Q")
+    let nul = ReplyStream.new()
+    assert nul.push("```html\n<p>") && !nul.push([0u8])
+}
+
+test "reply stream enforces total bytes block count and body limits excluding the last CRLF" {
+    let million = std.text.repeat("x", 1048576)
+    let prose = ReplyStream.new()
+    assert prose.push(million) && prose.finish() && prose.blocks()[0].text == million
+    assert reply_refused("$million!")
+    let html = std.text.repeat("x", 524288)
+    let r = ReplyStream.new()
+    assert r.push("```html\n") && r.push(html) && r.push("\r") && r.push("\n```") && r.finish()
+    assert r.blocks()[0].text == html
+    assert reply_refused("```html\n$html!\n```")
+    let ui = "root = Divider()"
+    ui.push(std.text.repeat(" ", 32768 - ui.len()))
+    let exact = ReplyStream.new()
+    assert exact.push("```openui\n$ui\n```") && exact.finish()
+    assert reply_refused("```openui\n$ui \n```")
+    let many = std.text.repeat("```html\nx\n```\n", 64)
+    let capped = ReplyStream.new()
+    assert capped.push(many) && capped.finish() && capped.blocks().len == 64
+    assert reply_refused("$many!")
+}

@@ -1,0 +1,65 @@
+namespace dracula
+
+@derive(Copy)
+priv struct MeterSample {
+    value: f32 = 0.0
+    live: bool = false
+}
+
+priv fn motion_meters(s: MeterSample, mut v: ui.View<u64>) {
+    let p = palette(true)
+    v.col("examples", ui.Box {}) { mut v =>
+        progress(mut v, "bar", "fill", ui.Size { w: 100.0, h: 8.0 }, p.line, p.accent, s.value, 100.0, s.live)
+        progress_ring(mut v, "ring", ui.Size { w: 70.0, h: 70.0 }, p.line, p.accent, s.value, 100.0, 5.0, s.live)
+    }
+}
+
+priv fn meter_frame(mut scene: ui.Scene<u64>, mut sample: MeterSample, ms: u64) -> f32 {
+    let sh = ui.FakeShell {}
+    scene.input_with(mut sample, .Tick { now_ns: ms * 1000000 }, motion_meters, { mut _s, move _msg, move cmds => move cmds })
+    let _ = scene.step_with(sample, mut sh, ui.OutlineText {}, motion_meters)
+    let fill = ui.key("examples").child("bar").child("fill")
+    (scene.rect_of(fill) ?? ui.Rect.zero()).w
+}
+
+test "meter motion starts at the supplied value and retargets without a jump" {
+    let scene = ui.Scene.open<u64>(32, 150.0, 150.0)
+    let sample = MeterSample { value: 20.0 }
+    assert meter_frame(mut scene, mut sample, 1) == 20.0
+    sample.value = 90.0
+    scene.invalidate()
+    let first = meter_frame(mut scene, mut sample, 10)
+    let middle = meter_frame(mut scene, mut sample, 75)
+    assert first == 20.0 && middle > first && middle < 90.0
+    sample.value = 10.0
+    scene.invalidate()
+    let turn = meter_frame(mut scene, mut sample, 76)
+    assert std.f32.abs(turn - middle) < 3.0
+    assert meter_frame(mut scene, mut sample, 1100) == 10.0 && !scene.wants_frame_now()
+}
+
+test "live meters and system preferences stop in-flight motion immediately" {
+    for pref in [ui.MotionPref.Reduced, ui.MotionPref.Instant] {
+        let scene = ui.Scene.open<u64>(32, 150.0, 150.0)
+        let sample = MeterSample { value: 0.0 }
+        let _ = meter_frame(mut scene, mut sample, 1)
+        sample.value = 100.0
+        scene.invalidate()
+        let _ = meter_frame(mut scene, mut sample, 10)
+        assert meter_frame(mut scene, mut sample, 65) < 100.0
+        sample.live = true
+        sample.value = 50.0
+        scene.invalidate()
+        assert meter_frame(mut scene, mut sample, 66) == 50.0
+        sample.live = false
+        scene.invalidate()
+        assert meter_frame(mut scene, mut sample, 67) == 50.0
+        sample.value = 0.0
+        scene.invalidate()
+        let _ = meter_frame(mut scene, mut sample, 70)
+        assert meter_frame(mut scene, mut sample, 110) > 0.0
+        scene.prefer(pref)
+        assert meter_frame(mut scene, mut sample, 111) == 0.0
+        assert !scene.wants_frame_now()
+    }
+}

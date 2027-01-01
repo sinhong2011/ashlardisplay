@@ -1,0 +1,224 @@
+/// Data-only subset of OpenUI Lang. Index named statements before walking the
+/// reachable component calls. References splice a subtree at its use site.
+namespace dracula
+
+@derive(Copy)
+priv struct OpenSyntax {}
+priv struct OpenBinding {
+    name: str
+    start: u64
+    end: u64
+    active: bool = false
+    used: bool = false
+}
+
+priv struct OpenTree {
+    bindings: Vec<OpenBinding> = []
+    nodes: buf<GenNode>
+    remaining: u64 = 32768
+}
+
+@derive(Copy)
+priv struct OpenCursor {
+    at: u64 = 0
+    end: u64
+}
+
+priv fn OpenCursor.space(mut c: OpenCursor, s: str) {
+    while c.at < c.end {
+        let b = s.byte(c.at)
+        if b != ' ' && b != '\t' && b != '\r' && b != '\n' { break }
+        c.at += 1
+    }
+}
+
+priv fn OpenCursor.take(mut c: OpenCursor, s: str, b: u8) -> bool {
+    c.space(s)
+    if c.at == c.end || s.byte(c.at) != b { return false }
+    c.at += 1
+    true
+}
+
+priv fn OpenCursor.expect(mut c: OpenCursor, s: str, b: u8) fails { OpenSyntax } {
+    if !c.take(s, b) { fail OpenSyntax {} }
+}
+
+priv fn OpenCursor.ident(mut c: OpenCursor, s: str) -> str fails { OpenSyntax } {
+    c.space(s)
+    let start = c.at
+    while c.at < c.end {
+        let b = s.byte(c.at)
+        if b != '_' && !std.text.is_ascii_alpha(b) && !(c.at > start && std.text.is_ascii_digit(b)) { break }
+        c.at += 1
+    }
+    if c.at == start { fail OpenSyntax {} }
+    s[start..c.at].clone()
+}
+
+// Find the matching quote without interpreting any escape as source syntax.
+// Delegate string decoding, including surrogate pairs, to the JSON decoder.
+priv fn OpenCursor.scan_string(mut c: OpenCursor, s: str) fails { OpenSyntax } {
+    c.expect(s, '"')?
+    while c.at < c.end {
+        let b = s.byte(c.at)
+        c.at += 1
+        if b == '"' { return }
+        if b == '\\' && c.at < c.end { c.at += 1 }
+    }
+    fail OpenSyntax {}
+}
+
+priv fn OpenCursor.quoted(mut c: OpenCursor, s: str) -> str fails { OpenSyntax } {
+    c.space(s)
+    let start = c.at
+    c.scan_string(s)?
+    let .Some(text) = (try std.json.decode<str>(s[start..c.at])).ok() else { fail OpenSyntax {} }
+    move text
+}
+
+priv fn OpenCursor.fraction(mut c: OpenCursor, s: str) -> f32 fails { OpenSyntax } {
+    c.space(s)
+    let start = c.at
+    while c.at < c.end && s.byte(c.at) != ')' { c.at += 1 }
+    let .Some(n) = (try std.json.decode<f64>(s[start..c.at])).ok() else { fail OpenSyntax {} }
+    if !(n >= 0.0 && n <= 1.0) { fail OpenSyntax {} }
+    n.to_f32()
+}
+
+priv fn OpenTree.index(mut tree: OpenTree, s: str) -> u64 fails { OpenSyntax } {
+    let c = OpenCursor { end: s.len() }
+    let entry = 0u64
+    c.space(s)
+    while c.at < c.end {
+        if tree.bindings.len() >= 64 { fail OpenSyntax {} }
+        let name = c.ident(s)?
+        for binding in tree.bindings {
+            if binding.name == name { fail OpenSyntax {} }
+        }
+        if name == "root" { entry = tree.bindings.len() }
+        c.expect(s, '=')?
+        let start = c.at
+        let nesting = 0u64
+        while c.at < c.end {
+            let b = s.byte(c.at)
+            if b == '\n' && nesting == 0 { break }
+            if b == '"' { c.scan_string(s)?; continue }
+            if b == '(' { nesting += 1 }
+            if b == ')' {
+                if nesting == 0 { fail OpenSyntax {} }
+                nesting -= 1
+            }
+            c.at += 1
+        }
+        if nesting != 0 { fail OpenSyntax {} }
+        tree.bindings.push(OpenBinding { name: move name, start, end: c.at })
+        c.space(s)
+    }
+    if tree.bindings.is_empty() { fail OpenSyntax {} }
+    entry
+}
+
+priv fn open_leaf(mut c: OpenCursor, s: str, name: str, depth: u64) -> GenNode fails { OpenSyntax } {
+    if name == "Divider" { return GenNode { kind: .Divider, depth } }
+    if name == "Progress" { return GenNode { kind: .Progress, depth, value: c.fraction(s)? } }
+    let text = c.quoted(s)?
+    let kind: GenKind = match name {
+        "Title" => .Title
+        "Badge" => .Badge
+        "Caption" => .Caption
+        "TextContent" => if c.take(s, ',') {
+            match c.quoted(s)? {
+                "large" | "large-heavy" => .Title
+                "medium" | "medium-heavy" => .Text
+                "small" | "small-heavy" => .Caption
+                _ => fail OpenSyntax {}
+            }
+        } else { .Text }
+        "Button" => {
+            if text.trim() == "" { fail OpenSyntax {} }
+            if !c.take(s, ',') { return GenNode { kind: .Button, depth, text: move text } }
+            c.expect(s, '@')?
+            if c.ident(s)? != "ToAssistant" { fail OpenSyntax {} }
+            c.expect(s, '(')?
+            let payload = c.quoted(s)?
+            c.expect(s, ')')?
+            let secondary = if c.take(s, ',') {
+                match c.quoted(s)? {
+                    "primary" => false
+                    "secondary" => true
+                    _ => fail OpenSyntax {}
+                }
+            } else { false }
+            return GenNode { kind: .Button, depth, text: move text, action: "ToAssistant", payload: move payload, secondary }
+        }
+        _ => fail OpenSyntax {}
+    }
+    GenNode { kind, depth, text: move text }
+}
+
+priv fn OpenTree.expand(mut tree: OpenTree, s: str, i: u64, depth: u64, buttons: bool) fails { OpenSyntax } {
+    if tree.bindings[i].active { fail OpenSyntax {} }
+    tree.bindings[i].active = true
+    tree.bindings[i].used = true
+    let c = OpenCursor { at: tree.bindings[i].start, end: tree.bindings[i].end }
+    tree.expression(s, mut c, depth, buttons)?
+    c.space(s)
+    if c.at != c.end { fail OpenSyntax {} }
+    tree.bindings[i].active = false
+}
+
+priv fn OpenTree.expression(mut tree: OpenTree, s: str, mut c: OpenCursor, depth: u64, buttons: bool) fails { OpenSyntax } {
+    let pos = std.buf.len(tree.nodes)
+    if pos >= 64 || depth >= 8 { fail OpenSyntax {} }
+    let name = c.ident(s)?
+    if !c.take(s, '(') {
+        for i in 0u64..tree.bindings.len() {
+            if tree.bindings[i].name == name {
+                tree.expand(s, i, depth, buttons)?
+                return
+            }
+        }
+        fail OpenSyntax {}
+    }
+    if buttons && name != "Button" { fail OpenSyntax {} }
+    if name == "Card" || name == "Stack" || name == "Buttons" {
+        c.expect(s, '[')?
+        let kind: GenKind = if name == "Card" { .Card } else if name == "Buttons" { .Row } else { .Stack }
+        std.buf.push(mut tree.nodes, GenNode { kind, depth })
+        loop {
+            tree.expression(s, mut c, depth + 1, name == "Buttons")?
+            if !c.take(s, ',') { break }
+        }
+        c.expect(s, ']')?
+        if name != "Card" && c.take(s, ',') {
+            let direction: GenKind = match c.quoted(s)? {
+                "row" => .Row
+                "column" => .Stack
+                _ => fail OpenSyntax {}
+            }
+            std.buf.set(mut tree.nodes, pos, GenNode { kind: direction, depth })
+        }
+    } else {
+        let node = open_leaf(mut c, s, name, depth)?
+        let bytes = node.text.len() + node.payload.len()
+        if bytes > tree.remaining { fail OpenSyntax {} }
+        tree.remaining -= bytes
+        std.buf.push(mut tree.nodes, move node)
+    }
+    c.expect(s, ')')?
+}
+
+priv fn open_read(s: str) -> buf<GenNode> fails { OpenSyntax } {
+    let tree = OpenTree { nodes: std.buf.new<GenNode>() }
+    let entry = tree.index(s)?
+    tree.expand(s, entry, 0, false)?
+    // Reject hidden syntax or dangling statements outside the displayed tree.
+    for binding in tree.bindings {
+        if !binding.used { fail OpenSyntax {} }
+    }
+    move tree.nodes
+}
+
+fn gen_openui(source: str) -> Option<buf<GenNode>> {
+    (try open_read(source)).ok()
+}

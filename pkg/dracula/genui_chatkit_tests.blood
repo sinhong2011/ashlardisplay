@@ -1,0 +1,80 @@
+namespace dracula
+
+test "ChatKit maps nested native layouts and preserves the exact JSON action payload" {
+    let doc = r#" {
+      "type":"Card", "padding":12, "children":[
+        {"type":"Box","direction":"row","children":[
+          {"type":"Title","value":"行程"},
+          {"type":"Badge","label":"New"}
+        ]},
+        {"type":"Col","children":[
+          {"type":"Text","value":"1 < 2"},
+          {"type":"Caption","value":"\u7b46\u8a18"},
+          {"type":"Divider"}
+        ]},
+        {"type":"Row","children":[
+          {"type":"Button","label":"Confirm","onClickAction":{"type":"trip.book_1","payload":{ "id": 7, "name":"A\u0020B" }}},
+          {"type":"Button","label":"Cancel","style":"secondary","onClickAction":{"type":"trip-cancel"}}
+        ]}
+      ]
+    } "#
+    let .Some(nodes) = gen_chatkit(doc) else { assert false; return }
+    let items = std.buf.view_of(nodes)
+    assert items.len == 11 && items[0].kind == .Card && items[0].depth == 0
+    assert items[1].kind == .Row && items[1].depth == 1 && items[2].kind == .Title && items[2].text == "行程"
+    assert items[3].kind == .Badge && items[3].text == "New"
+    assert items[4].kind == .Stack && items[5].kind == .Text && items[5].text == "1 < 2"
+    assert items[6].kind == .Caption && items[6].text == "筆記" && items[7].kind == .Divider
+    assert items[8].kind == .Row && items[9].kind == .Button && items[9].depth == 2
+    assert items[9].text == "Confirm" && items[9].action == "trip.book_1" && !items[9].secondary
+    assert items[9].payload == r#"{ "id": 7, "name":"A\u0020B" }"#
+    assert items[10].secondary && items[10].action == "trip-cancel" && items[10].payload == ""
+}
+
+test "ChatKit list rows keep explicit null payloads and inert controls" {
+    let doc = r#"{"type":"ListView","children":[
+      {"type":"ListViewItem","children":[
+        {"type":"Button","label":"More","onClickAction":{"type":"more","payload":null}},
+        {"type":"Button","label":"Wait","disabled":true,"onClickAction":{"type":"wait"}},
+        {"type":"Button","label":"None"},
+        {"type":"Button","label":"Share","onClickAction":{"type":"share","payload":"Hello"}}
+      ]}
+    ]}"#
+    let .Some(nodes) = gen_chatkit(doc) else { assert false; return }
+    let items = std.buf.view_of(nodes)
+    assert items.len == 6 && items[0].kind == .Stack && items[1].kind == .Stack
+    assert items[2].action == "more" && items[2].payload == "null"
+    assert items[3].action == "" && items[4].action == ""
+    assert items[5].payload == "\"Hello\""
+}
+
+test "ChatKit rejects malformed JSON extra documents invalid widgets and unsupported actions" {
+    for doc in [
+        "", "[]", "{}", r#"{"type":"Divider"}{}"#, r#"{"type":"Text","value":1}"#,
+        r#"{"type":"Card","children":[]}"#, r#"{"type":"Card","children":[{"type":"Text"}]}"#,
+        r#"{"type":"Card","children":[{"type":"Divider"}"#, r#"{"type":"HTML","value":"<script>ruin()</script>"}"#,
+        r#"{"type":"Box","direction":"side","children":[{"type":"Divider"}]}"#,
+        r#"{"type":"ListView","children":[{"type":"Text","value":"X"}]}"#,
+        r#"{"type":"ListViewItem","children":[{"type":"Divider"}]}"#,
+        r#"{"type":"Divider","children":[{"type":"Unlisted"}]}"#,
+        r#"{"type":"Divider","ty\u0070e":"Text"}"#, r#"{"type":"Button","label":"","onClickAction":{}}"#,
+        r#"{"type":"Button","label":"Go","onClickAction":{"type":"javascript:alert(1)"}}"#,
+        r#"{"type":"Button","label":"Go","onClickAction":{"type":"a","type":"b"}}"#,
+        r#"{"type":"Button","label":"Go","onClickAction":{"type":"a","payload":0,"payload":1}}"#,
+        r#"{"type":"Button","label":"Go","submit":true}"#, r#"{"type":"Text","value":"X","onClickAction":{"type":"a"}}"#
+    ] {
+        assert gen_chatkit(doc) is .None
+    }
+}
+
+test "ChatKit bounds child depth and total nodes" {
+    let opens = std.text.repeat(r#"{"type":"Box","children":["#, 7)
+    let closes = std.text.repeat("]}", 7)
+    let deep = "$opens{\"type\":\"Divider\"}$closes"
+    assert gen_chatkit(deep) is .Some(_)
+    assert gen_chatkit("{\"type\":\"Box\",\"children\":[$deep]}") is .None
+    let copies = std.text.repeat(r#"{"type":"Divider"},"#, 62)
+    let wide = "$copies{\"type\":\"Divider\"}"
+    assert gen_chatkit("{\"type\":\"Col\",\"children\":[$wide]}") is .Some(_)
+    assert gen_chatkit("{\"type\":\"Col\",\"children\":[$wide,{\"type\":\"Divider\"}]}") is .None
+}

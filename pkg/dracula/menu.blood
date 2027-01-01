@@ -1,0 +1,113 @@
+namespace dracula
+
+/// The selected index belongs to the caller. Arrow keys move focus without committing.
+@derive(Copy, Eq)
+pub struct MenuState {
+    pub selected: u64 = 0
+    pub open: bool = false
+}
+
+@derive(Copy)
+pub struct MenuSpec {
+    /// Coordinates in the containing stack. Negative x centers the control.
+    pub x: f32 = -1.0
+    pub y: f32 = 0.0
+    pub width: f32 = 200.0
+}
+
+@derive(Copy)
+pub enum MenuChange { Open(ui.Id), Focus(ui.Id), Select(u64, ui.Id), Dismiss(ui.Id) }
+
+/// Restore focus to the trigger on selection or dismissal.
+pub fn update_menu<Msg>(mut state: MenuState, mut cmds: ui.Cmds<Msg>, change: MenuChange) {
+    match change {
+        .Open(id) => { state.open = true; cmds.focus(id) }
+        .Focus(id) => cmds.focus(id)
+        .Select(index, id) => { state.selected = index; state.open = false; cmds.focus(id) }
+        .Dismiss(id) => { state.open = false; cmds.focus(id) }
+    }
+}
+
+priv fn menu_mark<Msg>(mut v: ui.View<Msg>, ink: ui.Color, check: bool, up: bool) {
+    v.canvas_static("mark", ui.Size { w: 16.0, h: 16.0 }) { mut c =>
+        let stroke = ui.canvas.StrokeStyle { ink, width: 1.8, caps: ui.CAP_ROUND }
+        let side = if up { 10.0f32 } else { 6.0f32 }
+        let a = if check { ui.canvas.Pt.new(2.5, 8.5) } else { ui.canvas.Pt.new(3.5, side) }
+        let b = if check { ui.canvas.Pt.new(6.0, 12.0) } else { ui.canvas.Pt.new(8.0, 16.0 - side) }
+        let d = if check { ui.canvas.Pt.new(13.5, 4.5) } else { ui.canvas.Pt.new(12.5, side) }
+        c.line(a, b, stroke)
+        c.line(b, d, stroke)
+    }
+    v.decorative()
+}
+
+/// Single-choice dropdown. Place in a stack spanning the intended dismissal area.
+/// The 38-point trigger stays in place. Its panel opens above when space permits
+/// and otherwise scrolls to fit the viewport. An empty label list draws nothing.
+pub fn menu<Msg>(
+    mut v: ui.View<Msg>, p: Palette, key: str, labels: [str], state: MenuState,
+    spec: MenuSpec, send: |MenuChange| -> Msg,
+) {
+    if labels.len == 0 || !(spec.width > 0.0) { return }
+    let selected = if state.selected < labels.len { state.selected } else { 0u64 }
+    let width = std.f32.min(spec.width, v.width())
+    let x = if spec.x < 0.0 { -1.0f32 } else { std.f32.min(spec.x, v.width() - width) }
+    let y = std.f32.clamp(spec.y, 0.0, std.f32.max(0.0, v.height() - 38.0))
+    let below = v.height() - y - 44.0
+    let full = 10.0 + 36.0 * labels.len.to_f32()
+    let above = below < full && y - 6.0 > below
+    let height = std.f32.clamp(if above { y - 6.0 } else { below }, 0.0, full)
+    let top = if above { y - 6.0 - height } else { y + 44.0 }
+    v.stack(key, ui.Box.fill()) { mut v =>
+        let trigger = v.scope_id().child("anchor").child("trigger")
+        let panel = v.scope_id().child("layer").child("position").child("panel")
+        let current = panel.child("row-${selected}")
+        v.col("anchor", ui.Box { h: .Fill, align: if x < 0.0 { .Center } else { .Start },
+            pad: ui.Insets { left: std.f32.max(0.0, x), top: y } }) { mut v =>
+            let style = hover_style(mut v, "trigger", ui.Style {
+                bg: .Some(p.surface), hover_bg: .Some(ui.Color.over_srgb(p.surface, p.ink, 0.04))
+                border: .Some(if state.open { p.accent } else { p.line }), border_w: 1.0, radius: 10.0, focus_for: trigger
+            })
+            v.row("trigger", ui.Box { style, w: .Fixed(width), h: .Fixed(38.0),
+                pad: ui.Insets.xy(12.0, 0.0), gap: 8.0, align: .Center }) { mut v =>
+                activate(mut v, labels[selected], send(if state.open { .Dismiss(trigger) } else { .Open(current) }))
+                if state.open { v.describe(ui.EXPANDED, "") }
+                v.on_key(.Down, ui.Mods {}, send(.Open(current)))
+                v.on_key(.Up, ui.Mods {}, send(.Open(current)))
+                paragraph(mut v, p, "value", fit_font(mut v, labels[selected], p.text_font(TextRole.Body.font(), labels[selected]), width - 48.0), .Body)
+                menu_mark(mut v, p.muted, false, state.open)
+            }
+        }
+        if state.open {
+            let style = v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.line), border_w: 1.0, radius: 12.0 })
+            let box = ui.Box { style, w: .Fixed(width), h: .Fixed(height), pad: ui.Insets.all(5.0) }
+            floating_panel(mut v, "layer", "panel", box, PanelSpec { x, y: top, scrollable: height < full },
+                .Dismiss(send(.Dismiss(trigger)))) { mut v =>
+                v.key(.Escape, ui.Mods {}, send(.Dismiss(trigger)))
+                for i in 0u64..labels.len {
+                    let id = "row-${i}"
+                    let active = i == selected
+                    let ink = if active { p.accent } else { p.ink }
+                    let bg = if active { ui.Color.over_srgb(p.surface, p.accent, 0.11) } else { p.surface }
+                    let row = hover_style(mut v, id, ui.Style {
+                        bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(bg, ink, 0.07))
+                        radius: 7.0, focus_for: panel.child(id)
+                    })
+                    v.row(id, ui.Box { style: row, h: .Fixed(36.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                        activate(mut v, labels[i], send(.Select(i, trigger)))
+                        v.describe(if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                        let prev = if i == 0 { labels.len - 1 } else { i - 1 }
+                        let next = (i + 1) % labels.len
+                        v.on_key(.Up, ui.Mods {}, send(.Focus(panel.child("row-${prev}"))))
+                        v.on_key(.Down, ui.Mods {}, send(.Focus(panel.child("row-${next}"))))
+                        v.on_key(.Home, ui.Mods {}, send(.Focus(panel.child("row-0"))))
+                        v.on_key(.End, ui.Mods {}, send(.Focus(panel.child("row-${labels.len - 1}"))))
+                        let text = fit_font(mut v, labels[i], p.text_font(TextRole.Body.font(), labels[i]), width - 54.0)
+                        paragraph(mut v, Palette { ink, ..p }, "label", text, .Body)
+                        if active { menu_mark(mut v, p.accent, true, false) }
+                    }
+                }
+            }
+        }
+    }
+}

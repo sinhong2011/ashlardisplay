@@ -1,0 +1,185 @@
+/// An app-owned scene inside another desktop application's UI thread.
+/// The host supplies a clock, viewport and input. No nested event loop.
+namespace dracula.embed
+
+pub const ABI: u32 = 1
+pub const MESSAGE_LIMIT: u64 = 4096
+
+/// Own the model and scene together. Never share a surface between windows.
+pub struct Surface<S, Msg> {
+    pub state: S
+    pub scene: ui.Scene<Msg>
+    priv window: ui.Window
+    priv fonts: Vec<ui.app.FontSpec>
+    priv width: u32 = 0
+    priv height: u32 = 0
+    priv scale: u32 = 0
+    priv dark: bool = false
+    priv last_ns: u64 = 0
+}
+
+pub fn Surface.new<S: std.Storable, Msg: std.Storable>(
+    move state: S, capacity: u64 = 256, move fonts: Vec<ui.app.FontSpec> = [],
+) -> Surface<S, Msg> {
+    Surface { state: move state, scene: ui.Scene.open<Msg>(capacity, 10.0, 10.0),
+        window: ui.Window.headless(.Light), fonts: move fonts }
+}
+
+pub fn Surface.close<S, Msg>(mut item: Surface<S, Msg>) needs { ui.WindowHost } {
+    if item.window.is_open() { item.window.close() }
+    item.width = 0
+    item.height = 0
+    item.scale = 0
+}
+
+pub fn Surface.active<S, Msg>(item: Surface<S, Msg>) -> bool {
+    item.width == 0 || item.scene.wants_frame()
+}
+
+/// Read just one complete UTF-8 value and refuse embedded NUL bytes.
+pub fn text(bytes: [u8]) -> Option<str> {
+    if bytes.len > MESSAGE_LIMIT { return .None }
+    for b in bytes { if b == 0 { return .None } }
+    let s = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => return .None }
+    .Some(move s)
+}
+
+pub fn reply(message: str, mut out: [u8]) -> i32 {
+    if message.len() == 0 || message.len() > MESSAGE_LIMIT || message.len() > out.len { return -1 }
+    let bytes = std.bytes.of_str(message)
+    for i in 0u64..bytes.len() { out[i] = bytes[i] }
+    bytes.len().to_i32()
+}
+
+/// Each view has its own FIFO. An undersized read keeps the message queued.
+pub struct Events { priv queue: Vec<str> = [] }
+
+pub fn Events.new() -> Events { Events {} }
+
+pub fn Events.emit<T: std.Json>(mut events: Events, payload: T) -> bool {
+    if events.queue.len() >= 64 { return false }
+    let wire = std.json.encode(payload)
+    if wire.len() > MESSAGE_LIMIT { return false }
+    events.queue.push(move wire)
+    true
+}
+
+pub fn Events.take(mut events: Events, mut out: [u8]) -> i32 {
+    if events.queue.len() == 0 { return 0 }
+    let n = reply(events.queue[0], mut out)
+    if n > 0 { let _ = events.queue.remove(0u64) catch { NotFound {} => return -1 } }
+    n
+}
+
+priv fn translate_key(code: u32) -> Option<ui.KeyIn> {
+    let key: ui.KeyIn = match code {
+        1 => .Tab, 2 => .Enter, 3 => .Escape, 4 => .Backspace, 5 => .Space,
+        6 => .Delete, 7 => .Home, 8 => .End, 9 => .PageUp, 10 => .PageDown,
+        11 => .Left, 12 => .Right, 13 => .Up, 14 => .Down,
+        _ => {
+            if code < 32 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) { return .None }
+            .Char { ch: code }
+        }
+    }
+    .Some(key)
+}
+
+/// Logical coordinates, wheel deltas positive down/right, UTF-8 text.
+/// Wheel events use the spare key field for ui.engine scroll flags, or
+/// zero for a host without input-device information.
+/// The preedit selection is a pair of UTF-8 byte offsets.
+pub fn input(kind: u32, x: f32, y: f32, dx: f32, dy: f32, key: u32, mods: u32, bytes: [u8]) -> Option<ui.Input> {
+    for n in [x, y, dx, dy] { if !std.f32.is_finite(n) || n.abs() > 1048576.0 { return .None } }
+    if mods > 15 || bytes.len > MESSAGE_LIMIT { return .None }
+    match kind {
+        1 => .Some(.Move { x, y })
+        2 => .Some(.Down { x, y })
+        3 => .Some(.Up { x, y })
+        4 => {
+            let precise = ui.engine.wheel_precise(key)
+            let notch = ui.engine.wheel_notch(key)
+            if precise && notch { return .None }
+            .Some(.Wheel { x, y, dx, dy, precise, notch, page: ui.engine.wheel_page(key),
+                phase: ui.engine.wheel_phase(key), momentum_phase: ui.engine.wheel_momentum_phase(key) })
+        }
+        5 => {
+            let .Some(k) = translate_key(key) else { return .None }
+            .Some(.Key { key: k, mods: ui.Mods { cmd: (mods & 1) != 0, shift: (mods & 2) != 0,
+                opt: (mods & 4) != 0, ctrl: (mods & 8) != 0 } })
+        }
+        6 | 8 => {
+            let .Some(s) = text(bytes) else { return .None }
+            if kind == 6 { return .Some(.Commit { text: move s }) }
+            if x < 0.0 || y < x || y > s.len().to_f32() ||
+                x != x.to_u32().to_f32() || y != y.to_u32().to_f32() ||
+                !s.is_char_boundary(x.to_u64()) || !s.is_char_boundary(y.to_u64()) { return .None }
+            .Some(.Preedit { text: move s, cursor_start: x.to_u32(), cursor_end: y.to_u32() })
+        }
+        7 => .Some(.Cancel)
+        _ => .None
+    }
+}
+
+pub fn viewport(width: u32, height: u32, scale: u32) -> bool {
+    if width < 10 || height < 10 || width > 8192 || height > 8192 || scale < 750 || scale > 3200 { return false }
+    let w = (width.to_u64() * scale.to_u64() + 999) / 1000
+    let h = (height.to_u64() * scale.to_u64() + 999) / 1000
+    w <= 8192 && h <= 8192 && w * h <= 16777216
+}
+
+priv fn Surface.prepare<S, Msg>(mut item: Surface<S, Msg>, w: u32, h: u32, scale: u32, dark: bool) -> bool needs { ui.WindowHost } {
+    let retina = scale >= 1500
+    let theme: ui.tokens.Theme = if dark { .Dark } else { .Light }
+    if item.scale != scale {
+        // Blood's headless base is 1x or 2x, with a 0.75–1.6 UI multiplier.
+        // Reopen on a DPI transition so even the temporary target stays bounded.
+        item.close()
+        let base: ui.BackingScale = if retina { .Retina2x } else { .Scale1x }
+        item.window = ui.Window.open(10.0, 10.0, "Dracula", theme, .Headless { scale: base })
+        if !item.window.is_open() { return false }
+        for font in item.fonts {
+            let _ = item.window.font(font.face, font.spec, font.weight)
+        }
+        let ratio = if retina { scale.to_u64() / 2 } else { scale.to_u64() }
+        if ratio != 1000 && !item.window.set_ui_scale(ratio) { item.close(); return false }
+        item.scale = scale
+        item.dark = dark
+        item.scene.invalidate()
+    }
+    if item.dark != dark {
+        let _ = item.window.set_theme(theme)
+        item.dark = dark
+        item.scene.invalidate()
+    }
+    if w != item.width || h != item.height { item.window.set_logical_size(w, h) }
+    true
+}
+
+/// Pack the actual pixel width in the high word and height in the low word.
+/// The native side reads back tightly packed BGRA only for scheduled frames.
+@inline
+pub fn Surface.frame<S: std.Storable, Msg: std.Clone + std.Storable>(
+    mut item: Surface<S, Msg>, w: u32, h: u32, scale: u32, now_ns: u64, dark: bool,
+    draw: |S, mut ui.View<Msg>| -> () from { draw },
+    on: |mut S, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { item, on },
+) -> u64 needs { ui.WindowHost } {
+    if !viewport(w, h, scale) || now_ns < item.last_ns { return 0 }
+    if !item.prepare(w, h, scale, dark) { return 0 }
+    if w != item.width || h != item.height {
+        item.width = w
+        item.height = h
+        item.scene.input_with(mut item.state, .Resize { width: w.to_f32(), height: h.to_f32() }, draw, on)
+    }
+    if item.last_ns == 0 { item.scene.rebase_clock(now_ns) }
+    item.last_ns = now_ns
+    item.scene.input_with(mut item.state, .Tick { now_ns }, draw, on)
+    let kind = item.scene.step_host_with(item.state, mut item.window, draw)
+    let active = item.scene.wants_frame()
+    let _ = item.window.present_offscreen(mut item.scene, kind, active)
+    let size = item.window.pixel_size()
+    (size.w.to_u64() << 32) | size.h.to_u64()
+}
+
+pub fn Surface.pixels<S, Msg>(item: Surface<S, Msg>, mut out: [u8]) -> u64 needs { ui.WindowHost } {
+    item.window.read_pixels(mut out)
+}

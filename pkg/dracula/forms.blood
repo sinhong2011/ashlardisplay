@@ -1,0 +1,274 @@
+namespace dracula
+
+priv fn step_button<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, label: str, plus: bool, disabled: bool, move msg: Msg) {
+    let bg = ui.Color.over_srgb(p.surface, p.accent, if disabled { 0.0 } else { 0.08 })
+    let style = hover_style(mut v, key, ui.Style {
+        radius: 8.0, bg: .Some(bg), focus_for: v.scope_id().child(key)
+        hover_bg: .Some(ui.Color.over_srgb(bg, p.accent, 0.12))
+    })
+    v.row(key, ui.Box { style, w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center }) { mut v =>
+        activate(mut v, label, move msg)
+        if disabled { v.describe(ui.DISABLED, "") }
+        v.canvas_static("sign", ui.Size { w: 16.0, h: 16.0 }) { mut c =>
+            let pen = ui.canvas.StrokeStyle { ink: if disabled { p.line } else { p.accent }, width: 1.8, caps: ui.CAP_ROUND }
+            c.line(ui.canvas.Pt.new(2.0, 8.0), ui.canvas.Pt.new(14.0, 8.0), pen)
+            if plus { c.line(ui.canvas.Pt.new(8.0, 2.0), ui.canvas.Pt.new(8.0, 14.0), pen) }
+        }
+        v.decorative()
+    }
+}
+
+/// Inclusive integer bounds. Each button sends the next value and disables at its limit.
+pub fn stepper<Msg>(
+    mut v: ui.View<Msg>, p: Palette, key: str, value: i32, min: i32, max: i32,
+    lang: Locale, change: |i32| -> Msg,
+) {
+    if min > max { return }
+    let n = std.num.clamp(value, min, max)
+    let style = v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.line), border_w: 1.0, radius: 11.0 })
+    let font = ui.Font.aligned(16.0, ui.FACE_SEMIBOLD, .Center)
+    let width = std.f32.max(80.0, 20.0 + std.f32.max(v.measure_text("${min}", font), v.measure_text("${max}", font)))
+    let number = v.style(ui.Style { font, text_align: .Some(.Center), color: .Some(p.ink) })
+    v.row(key, ui.Box { style, w: .Hug, h: .Fixed(38.0), align: .Center, pad: ui.Insets.all(3.0) }) { mut v =>
+        step_button(mut v, p, "decrease", tr(lang, "Decrease", "減少", "减少"), false, n == min,
+            change(if n > min { n - 1 } else { n }))
+        v.text_box("value", "${n}", .Fixed(width), .Hug, number)
+        v.describe_live_polite()
+        step_button(mut v, p, "increase", tr(lang, "Increase", "增加", "增加"), true, n == max,
+            change(if n < max { n + 1 } else { n }))
+    }
+}
+
+/// The web canvas and native renderers both support round-capped lines.
+/// Fill the polygon with overlapping spokes to avoid font-dependent star glyphs.
+priv fn star<Msg>(mut v: ui.View<Msg>, ink: ui.Color, filled: bool) {
+    v.canvas_static("star", ui.Size { w: 26.0, h: 26.0 }) { mut c =>
+        let corners = [
+            ui.canvas.Pt.new(13.0, 2.0), ui.canvas.Pt.new(16.4, 8.9),
+            ui.canvas.Pt.new(24.0, 10.0), ui.canvas.Pt.new(18.5, 15.3),
+            ui.canvas.Pt.new(19.8, 22.8), ui.canvas.Pt.new(13.0, 19.2),
+            ui.canvas.Pt.new(6.2, 22.8), ui.canvas.Pt.new(7.5, 15.3),
+            ui.canvas.Pt.new(2.0, 10.0), ui.canvas.Pt.new(9.6, 8.9)
+        ]
+        let outline = ui.canvas.StrokeStyle { ink, width: 1.7, caps: ui.CAP_ROUND }
+        let fill = ui.canvas.StrokeStyle { ink, width: 2.7, caps: ui.CAP_ROUND }
+        for i in 0u64..10u64 {
+            let a = corners[i]
+            let b = corners[(i + 1) % 10]
+            c.line(a, b, outline)
+            if filled {
+                for j in 0u64..3u64 {
+                    let t = j.to_f32() / 3.0
+                    let x = 13.0 + (a.x + (b.x - a.x) * t - 13.0) * 0.84
+                    let y = 13.0 + (a.y + (b.y - a.y) * t - 13.0) * 0.84
+                    c.line(ui.canvas.Pt.new(13.0, 13.0), ui.canvas.Pt.new(x, y), fill)
+                }
+            }
+        }
+    }
+    v.decorative()
+}
+
+/// Five individually focusable stars. Zero is unrated. Store choice.index (1–5)
+/// and call choice.focus(mut cmds) to follow arrow keys and Home / End.
+pub fn rating<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, value: u64, lang: Locale, pick: |RadioPick| -> Msg) {
+    let current = std.num.min(value, 5u64)
+    v.row(key, ui.Box.hug()) { mut v =>
+        let group = v.scope_id()
+        for i in 1u64..6u64 {
+            let name = tr(lang, if i == 1 { "1 star" } else { "${i} stars" }, "${i} 顆星", "${i} 颗星")
+            let choice = group_pick(group, "star", i)
+            let hot = v.is_hovered(choice.id)
+            let style = v.style(ui.Style { radius: 8.0, focus_for: choice.id })
+            v.row("star-${i}", ui.Box { style, w: .Fixed(36.0), h: .Fixed(36.0), align: .Center, justify: .Center }) { mut v =>
+                activate(mut v, name, pick(choice), .Radio(i == current))
+                // Hover changes the outline, never the committed score shown during keyboard navigation.
+                let zoom = animated(mut v, .Control, ui.Style { scale: if hot { 1.12 } else { 1.0 } })
+                v.row("glyph", ui.Box { style: zoom, w: .Hug }) { mut v =>
+                    star(mut v, if hot || i <= current { p.accent } else { p.muted }, i <= current)
+                }
+            }
+            choice_keys(mut v, group, "star", i, 1, 5) { choice => pick(choice) }
+        }
+    }
+}
+
+// The IME preedit contains the entire displayed line, including any committed
+// text. A translated hint should only select the face while the field is empty.
+fn field_font(p: Palette, font: ui.Font, model: ui.TextField, hint: str) -> ui.Font {
+    if model.marked_line != "" { return p.text_font(font, model.marked_line) }
+    if model.value != "" { return p.text_font(font, model.value) }
+    p.text_font(font, hint)
+}
+
+/// The text field lives at key.child("input"). Clear receives that focus target.
+/// Keep the model's edit history and IME handling with TextField.apply_change.
+pub fn search_field<Msg>(
+    mut v: ui.View<Msg>, p: Palette, key: str, hint: str, model: ui.TextField, lang: Locale,
+    move submit: Msg, clear: |ui.Id| -> Msg, edit: |move ui.FieldChange| -> Msg,
+) {
+    search_control(mut v, p, key, hint, model, lang, false, move submit, clear, edit)
+}
+
+// In a toolbar the parent already owns the surface and its border. Keep the
+// same field, focus target, clear action and IME handling in both variants.
+priv fn search_control<Msg>(
+    mut v: ui.View<Msg>, p: Palette, key: str, hint: str, model: ui.TextField, lang: Locale, inline_field: bool,
+    move submit: Msg, clear: |ui.Id| -> Msg, edit: |move ui.FieldChange| -> Msg,
+) {
+    let input = v.scope_id().child(key).child("input")
+    let shell = if inline_field { v.style(ui.Style { radius: 4.0, focus_for: input }) }
+        else { v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.line), border_w: 1.0, radius: 10.0, focus_for: input }) }
+    v.row(key, ui.Box { style: shell, h: .Fixed(38.0), align: .Center, gap: 6.0,
+        pad: ui.Insets { left: if inline_field { 8.0 } else { 10.0 }, right: 5.0 } }) { mut v =>
+        v.canvas_static("glass", ui.Size { w: 18.0, h: 18.0 }) { mut c =>
+            let line = ui.canvas.StrokeStyle { ink: p.muted, width: if inline_field { 1.4 } else { 1.6 }, caps: ui.CAP_ROUND }
+            c.arc(ui.canvas.Pt.new(7.5, 7.5), 5.6, 0.0, 6.2831853, line)
+            c.line(ui.canvas.Pt.new(11.6, 11.6), ui.canvas.Pt.new(16.0, 16.0), line)
+        }
+        v.decorative()
+        let field_style = v.style(ui.Style {
+            bg: .Some(p.surface), font: field_font(p, TextRole.Body.font(), model, hint), pad: ui.Insets.xy(2.0, 8.0)
+            color: .Some(if model.value == "" { p.muted } else { p.ink }), caret_ink: .Some(p.ink)
+        })
+        styled_field(mut v, "input", hint, model, ui.FieldSpec { style: field_style, h: .Fixed(34.0) }, move submit) { move change =>
+            edit(move change)
+        }
+        if !model.read_only && model.value != "" && model.marked_line == "" {
+            v.on_key(.Escape, ui.Mods {}, clear(input))
+            let erase = hover_style(mut v, "clear", ui.Style {
+                bg: .Some(p.canvas), hover_bg: .Some(p.line), corners: .Circle, focus_for: v.scope_id().child("clear")
+            })
+            v.row("clear", ui.Box { style: erase, w: .Fixed(26.0), h: .Fixed(26.0), align: .Center, justify: .Center }) { mut v =>
+                activate(mut v, tr(lang, "Clear search", "清除搜尋", "清除搜索"), clear(input))
+                v.canvas_static("cross", ui.Size { w: 12.0, h: 12.0 }) { mut c =>
+                    let line = ui.canvas.StrokeStyle { ink: p.muted, width: 1.5, caps: ui.CAP_ROUND }
+                    c.line(ui.canvas.Pt.new(2.0, 2.0), ui.canvas.Pt.new(10.0, 10.0), line)
+                    c.line(ui.canvas.Pt.new(2.0, 10.0), ui.canvas.Pt.new(10.0, 2.0), line)
+                }
+                v.decorative()
+            }
+        }
+    }
+}
+
+/// One row of short independent choices. Return the zero-based index to toggle.
+pub fn tag_group<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, labels: [str], selected: [bool], pick: |u64| -> Msg) {
+    if labels.len == 0 || labels.len != selected.len { return }
+    let base = ui.Font.sized(13.0, ui.FACE_MEDIUM)
+    v.row(key, ui.Box { w: .Hug, gap: 6.0 }) { mut v =>
+        for i in 0u64..labels.len {
+            let on = selected[i]
+            let id = "tag-${i}"
+            let mix = ui.clamp01(v.spring("selected-${i}", if on { 1.0 } else { 0.0 }, motion.SWIFT))
+            let ink = ui.Color.mix_srgb(p.ink, p.accent, mix)
+            let bg = ui.Color.over_srgb(p.surface, p.accent, 0.11 * mix)
+            let outline = ui.Color.over_srgb(p.surface, p.accent, 0.45)
+            let style = hover_style(mut v, id, ui.Style {
+                bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(bg, ink, 0.06))
+                corners: .Capsule, border_w: 1.0, focus_for: v.scope_id().child(id)
+                border: .Some(ui.Color.mix_srgb(p.line, outline, mix))
+            })
+            let font = p.text_font(base, labels[i])
+            let width = widget_width(mut v, labels[i], font, 14.0)
+            let label = v.style(ui.Style { font, color: .Some(ink) })
+            v.row(id, ui.Box { style, w: .Hug, h: .Fixed(32.0), align: .Center, gap: 4.0, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                activate(mut v, labels[i], pick(i))
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                // Move both strokes into a check inside the same 16 pt icon slot.
+                v.canvas_static("mark", ui.Size { w: 16.0, h: 16.0 }) { mut c =>
+                    let line = ui.canvas.StrokeStyle {
+                        ink: ui.Color.mix_srgb(p.muted, p.accent, mix), width: 1.5 + 0.3 * mix, caps: ui.CAP_ROUND
+                    }
+                    c.line(ui.canvas.Pt.new(3.5 - mix, 8.0 + 0.5 * mix), ui.canvas.Pt.new(12.5 - 6.5 * mix, 8.0 + 4.0 * mix), line)
+                    c.line(ui.canvas.Pt.new(8.0 + 5.5 * mix, 3.5 + mix), ui.canvas.Pt.new(8.0 - 2.0 * mix, 12.5 - 0.5 * mix), line)
+                }
+                v.decorative()
+                v.text_box("text", labels[i], .Fixed(width), .Hug, label)
+                v.decorative()
+            }
+        }
+    }
+}
+
+/// Expand at most one section. Activating the current heading sends .None.
+pub fn accordion<Msg>(
+    mut v: ui.View<Msg>, p: Palette, key: str, titles: [str], details: [str],
+    open: Option<u64>, pick: |Option<u64>| -> Msg,
+) {
+    if titles.len == 0 || titles.len != details.len { return }
+    let shell = v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.line), border_w: 1.0, radius: 12.0 })
+    let divider = v.style(ui.Style { bg: .Some(p.line) })
+    v.col(key, ui.Box { style: shell, pad: ui.Insets.all(5.0) }) { mut v =>
+        for i in 0u64..titles.len {
+            if i > 0 { v.rect("rule-${i}", ui.Box { style: divider, h: .Fixed(1.0) }) }
+            let expanded = open is .Some(n) && n == i
+            let id = "header-${i}"
+            let amount = disclosure_amount(mut v, id, expanded)
+            let style = hover_style(mut v, id, ui.Style {
+                bg: .Some(p.surface), hover_bg: .Some(p.canvas), radius: 7.0, focus_for: v.scope_id().child(id)
+            })
+            v.row(id, ui.Box { style, h: .Fixed(38.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0), gap: 6.0 }) { mut v =>
+                activate(mut v, titles[i], pick(if expanded { .None } else { .Some(i) }))
+                if expanded { v.describe(ui.EXPANDED, "") }
+                let ink = ui.Color.mix_srgb(p.ink, p.accent, amount)
+                let font = p.text_font(ui.Font.sized(14.0, ui.FACE_MEDIUM), titles[i])
+                let label = v.style(ui.Style { font, color: .Some(ink) })
+                v.text_box("title", titles[i], .Fill, .Hug, label)
+                v.decorative()
+                disclosure_arrow(mut v, ink, amount)
+            }
+            disclosure_body(mut v, p, "body-${i}", "details", details[i], expanded, amount,
+                ui.Insets { left: 9.0, right: 9.0, top: 6.0, bottom: 8.0 })
+        }
+    }
+}
+
+/// Zero-based tab selection. Draw the selected panel separately below the strip.
+/// Call choice.focus(mut cmds) when storing choice.index to follow keyboard navigation.
+pub fn tabs<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, labels: [str], selected: u64, pick: |RadioPick| -> Msg) {
+    if labels.len == 0 { return }
+    let active = std.num.min(selected, labels.len - 1)
+    let width = std.f32.min(78.0, std.f32.max(1.0, v.width() - 32.0) / labels.len.to_f32())
+    let base = ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center)
+    v.row(key, ui.Box.hug()) { mut v =>
+        let group = v.scope_id()
+        let cursor = std.f32.clamp(v.spring("cursor", active.to_f32(), motion.SNAP), 0.0, (labels.len - 1).to_f32())
+        let track = v.style(ui.Style { bg: .Some(p.line) })
+        let mark = v.style(ui.Style { bg: .Some(p.accent) })
+        for i in 0u64..labels.len {
+            let choice = group_pick(group, "tab", i)
+            let on = i == active
+            let ink = if on { p.accent } else { p.muted }
+            let id = "tab-${i}"
+            let style = hover_style(mut v, id, ui.Style {
+                bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.over_srgb(p.surface, ink, 0.07))
+                radius: 6.0, focus_for: choice.id
+            })
+            let font = p.text_font(base, labels[i])
+            let label = animated(mut v, .Control, ui.Style { font, text_align: .Some(.Center), color: .Some(ink) })
+            v.col(id, ui.Box { style, w: .Fixed(width), h: .Fixed(38.0), align: .Center }) { mut v =>
+                activate(mut v, labels[i], pick(choice))
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                let short = fit_font(mut v, labels[i], font, width - 6.0)
+                let span = std.f32.min(width, widget_width(mut v, short, font, 15.0))
+                v.row("caption", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.decorative()
+                    v.text_box("text", short, .Fixed(span), .Hug, label)
+                }
+                // Draw the portion of the moving underline in this cell. Blood
+                // mirrors the inset in RTL, leaving the hit targets stationary.
+                let delta = cursor - i.to_f32()
+                let inset = width * ui.clamp01(delta)
+                let visible = width * ui.clamp01(1.0 - std.f32.abs(delta))
+                v.row("underline", ui.Box { style: track, h: .Fixed(2.0), pad: ui.Insets { left: inset } }) { mut v =>
+                    v.decorative()
+                    if visible > 0.0 {
+                        v.rect("cursor", ui.Box { style: mark, w: .Fixed(visible), h: .Fill })
+                    }
+                }
+            }
+            choice_keys(mut v, group, "tab", i, 0, labels.len - 1) { choice => pick(choice) }
+        }
+    }
+}

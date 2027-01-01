@@ -1,0 +1,222 @@
+namespace dracula
+
+/// One row of equal-width commands. Press receives a zero-based index.
+/// Commands return to their resting state after activation.
+pub fn button_group<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, labels: [str], press: |u64| -> Msg) {
+    if labels.len == 0 { return }
+    let shell = v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.line), border_w: 1.0, radius: 11.0 })
+    let divider = v.style(ui.Style { bg: .Some(p.line) })
+    let base = ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
+    v.row(key, ui.Box { style: shell, h: .Fixed(38.0), pad: ui.Insets.all(3.0), align: .Center }) { mut v =>
+        for i in 0u64..labels.len {
+            if i > 0 { v.rect("divider-${i}", ui.Box { style: divider, w: .Fixed(1.0), h: .Fixed(20.0) }) }
+            let id = "button-${i}"
+            let text = v.style(ui.Style { font: p.text_font(base, labels[i]), color: .Some(p.ink) })
+            let style = hover_style(mut v, id, ui.Style {
+                bg: .Some(p.surface), hover_bg: .Some(ui.Color.over_srgb(p.surface, p.accent, 0.09))
+                pressed_bg: .Some(ui.Color.over_srgb(p.surface, p.accent, 0.18))
+                radius: 8.0, focus_for: v.scope_id().child(id)
+            })
+            v.row(id, ui.Box { style, h: .Fill, align: .Center }) { mut v =>
+                activate(mut v, labels[i], press(i))
+                v.text_box("label", labels[i], .Fill, .Hug, text)
+                v.decorative()
+            }
+        }
+    }
+}
+
+/// Single-choice list. Store choice.index and call choice.focus(mut cmds)
+/// to move focus with arrow keys, Home and End. Indexing starts at zero.
+pub fn listbox<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, labels: [str], selected: u64, pick: |RadioPick| -> Msg) {
+    if labels.len == 0 { return }
+    let last = labels.len - 1
+    let shell = v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.line), border_w: 1.0, radius: 12.0 })
+    v.col(key, ui.Box { style: shell, pad: ui.Insets.all(4.0) }) { mut v =>
+        let group = v.scope_id()
+        for i in 0u64..labels.len {
+            let id = "option-${i}"
+            let on = i == std.num.min(selected, last)
+            let amount = ui.clamp01(animated_value(mut v, "selection:${i}", if on { 1.0 } else { 0.0 }))
+            let ink = ui.Color.mix_srgb(p.ink, p.accent, amount)
+            let shade = ui.Color.over_srgb(p.surface, p.accent, 0.11 * amount)
+            let row = hover_style(mut v, id, ui.Style {
+                bg: .Some(shade), hover_bg: .Some(ui.Color.over_srgb(shade, ink, 0.06))
+                radius: 8.0, focus_for: group.child(id)
+            })
+            v.row(id, ui.Box { style: row, h: .Fixed(36.0), pad: ui.Insets.xy(11.0, 0.0), gap: 8.0, align: .Center }) { mut v =>
+                activate(mut v, labels[i], pick(group_pick(group, "option", i)), .Radio(on))
+                paragraph(mut v, Palette { ink, ..p }, "label", labels[i], .Body)
+                v.decorative()
+                if on { menu_mark(mut v, ink, true, false) }
+            }
+            choice_keys(mut v, group, "option", i, 0, last) { choice => pick(choice) }
+        }
+    }
+}
+
+priv fn clock_button<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, name: str, up: bool,
+    higher: u64, lower: u64, pick: |u64| -> Msg) {
+    let style = hover_style(mut v, key, ui.Style {
+        bg: .Some(p.surface), hover_bg: .Some(ui.Color.over_srgb(p.surface, p.accent, 0.10))
+        radius: 8.0, focus_for: v.scope_id().child(key)
+    })
+    v.row(key, ui.Box { style, w: .Fixed(60.0), h: .Fixed(32.0), align: .Center, justify: .Center }) { mut v =>
+        activate(mut v, name, pick(if up { higher } else { lower }))
+        v.on_key(.Up, ui.Mods {}, pick(higher))
+        v.on_key(.Down, ui.Mods {}, pick(lower))
+        menu_mark(mut v, p.accent, false, up)
+    }
+}
+
+priv fn two_digits(n: u64) -> str {
+    if n < 10 { "0${n}" } else { "${n}" }
+}
+
+// Follow the dial on a circle so 59 → 00 travels like any other increment.
+// The signed lag in single-step units only affects the presentation. The
+// actual time and the single live text node change immediately.
+priv fn clock_lag<Msg>(mut v: ui.View<Msg>, value: u64, period: f32) -> f32 {
+    let step = motion.TAU / period
+    let angle = value.to_f32() * step
+    let x = std.f32.cos(angle)
+    let y = std.f32.sin(angle)
+    let old_x = v.spring("clock-x", x, motion.SWIFT)
+    let old_y = v.spring("clock-y", y, motion.SWIFT)
+    std.f32.clamp((old_x * y - old_y * x) / std.f32.sin(step), -1.0, 1.0)
+}
+
+/// Minutes since midnight, normalized to a 24-hour day. Each pair of
+/// chevrons wraps its own unit without carrying into the other one.
+pub fn time_picker<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, minutes: u64, lang: Locale, pick: |u64| -> Msg) {
+    let h = (minutes / 60) % 24
+    let m = minutes % 60
+    let panel = v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.line), border_w: 1.0, radius: 13.0 })
+    let font = ui.Font.aligned(23.0, ui.FACE_SEMIBOLD, .Center)
+    let digits = v.style(ui.Style { font, color: .Some(p.ink) })
+    v.row(key, ui.Box { style: panel, w: .Fixed(154.0), h: .Fixed(108.0), pad: ui.Insets.xy(7.0, 4.0), align: .Center }) { mut v =>
+        for i in 0u64..2u64 {
+            let hours = i == 0
+            let unit = if hours { "hour" } else { "minute" }
+            let up = if hours { tr(lang, "Increase hour", "增加小時", "增加小时") }
+                else { tr(lang, "Increase minute", "增加分鐘", "增加分钟") }
+            let down = if hours { tr(lang, "Decrease hour", "減少小時", "减少小时") }
+                else { tr(lang, "Decrease minute", "減少分鐘", "减少分钟") }
+            let higher = if hours { ((h + 1) % 24) * 60 + m } else { h * 60 + (m + 1) % 60 }
+            let lower = if hours { ((h + 23) % 24) * 60 + m } else { h * 60 + (m + 59) % 60 }
+            if !hours { v.text_box("separator", ":", .Fixed(20.0), .Hug, digits) }
+            v.col(unit, ui.Box { w: .Fixed(60.0), h: .Fill }) { mut v =>
+                clock_button(mut v, p, "up", up, true, higher, lower) { n => pick(n) }
+                let value = if hours { h } else { m }
+                let lag = clock_lag(mut v, value, if hours { 24.0 } else { 60.0 })
+                let pad = ui.Insets { top: 8.0 * std.f32.max(lag, 0.0), bottom: 8.0 * std.f32.max(-lag, 0.0) }
+                let ink = ui.Color.mix_srgb(p.ink, p.accent, std.f32.abs(lag))
+                let style = v.style(ui.Style { font, color: .Some(ink) })
+                v.row("value", ui.Box { h: .Fill, align: .Center, pad }) { mut v =>
+                    v.text_box("digits", two_digits(value), .Fill, .Hug, style)
+                    v.describe_live_polite()
+                }
+                clock_button(mut v, p, "down", down, false, higher, lower) { n => pick(n) }
+            }
+        }
+    }
+}
+
+priv fn member_initials(name: str) -> str {
+    let parts = name.trim().split(" ")
+    if parts.is_empty() || parts[0] == "" { return "?" }
+    let first = parts[0]
+    let last = parts[parts.len() - 1]
+    let a = first[0..first.next_grapheme(0)].clone()
+    if parts.len() == 1 { return std.text.ascii_upper_str(a) }
+    std.text.ascii_upper_str("${a}${last[0..last.next_grapheme(0)]}")
+}
+
+/// Show up to limit members plus an overflow count. The first avatar
+/// occupies 40 points and each additional one adds 30. Empty names use '?'.
+pub fn avatar_group<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, names: [str], limit: u64) {
+    if names.len == 0 { return }
+    let shown = std.num.min(names.len, limit)
+    let count = shown + if shown < names.len { 1u64 } else { 0u64 }
+    let colors = [p.accent, p.success, p.warning, p.danger]
+    // Let the group re-center gradually. Each new face comes out from
+    // behind the previous edge, while the current names update immediately.
+    let target = (count - 1).to_f32() * 30.0
+    let span = std.f32.max(0.0, animated_value(mut v, "avatars:${key}", target, .Navigation))
+    v.stack(key, ui.Box.fixed(40.0 + span, 40.0)) { mut v =>
+        for i in 0u64..count {
+            let extra = i == shown
+            let name = if extra { "+${names.len - shown}" } else { names[i].clone() }
+            let letters = if extra { name.clone() } else { member_initials(name) }
+            let ink = if extra { p.muted } else { colors[i % colors.len()] }
+            let ring = v.style(ui.Style { bg: .Some(p.surface), corners: .Circle })
+            let left = std.f32.min(i.to_f32() * 30.0, span)
+            v.row("slot-${i}", ui.Box { pad: ui.Insets { left } }) { mut v =>
+                v.row("rim", ui.Box { style: ring, w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center }) { mut v =>
+                    avatar(mut v, Palette { accent: ink, ..p }, "person", letters, name, 36.0)
+                }
+            }
+        }
+    }
+}
+
+/// An inline, dismissible status. The caller removes the banner on close.
+pub fn banner<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, text: str, tone: NoticeTone, lang: Locale, move close: Msg) {
+    let (symbol, ink) = match tone {
+        .Info => ("i", p.accent)
+        .Success => ("✓", p.success)
+        .Warning => ("!", p.warning)
+        .Error => ("×", p.danger)
+    }
+    let bg = ui.Color.over_srgb(p.surface, ink, 0.08)
+    let shell = animated(mut v, .Popup, ui.Style {
+        bg: .Some(bg), radius: 12.0, border: .Some(ui.Color.over_srgb(p.surface, ink, 0.24)), border_w: 1.0
+    }, true)
+    let badge = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(bg, ink, 0.12)), corners: .Circle })
+    let mark = v.style(ui.Style { font: ui.Font.aligned(14.0, ui.FACE_BOLD, .Center), color: .Some(ink) })
+    v.row(key, ui.Box {
+        style: shell, min_h: 54.0, gap: 9.0, align: .Center
+        pad: ui.Insets { left: 12.0, right: 7.0, top: 9.0, bottom: 9.0 }
+    }) { mut v =>
+        v.row("icon", ui.Box { style: badge, w: .Fixed(23.0), h: .Fixed(23.0), align: .Center }) { mut v =>
+            v.decorative()
+            v.text_box("mark", symbol, .Fill, .Hug, mark)
+        }
+        paragraph(mut v, p, "message", text, .Body)
+        v.describe_live_polite()
+        let style = hover_style(mut v, "close", ui.Style {
+            bg: .Some(bg), hover_bg: .Some(ui.Color.over_srgb(bg, ink, 0.11)), radius: 8.0
+            focus_for: v.scope_id().child("close")
+        })
+        v.row("close", ui.Box { style, w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center }) { mut v =>
+            activate(mut v, tr(lang, "Dismiss", "關閉", "关闭"), move close)
+            v.canvas_static("x", ui.Size { w: 16.0, h: 16.0 }) { mut c =>
+                let pen = ui.canvas.StrokeStyle { ink: p.muted, width: 1.6, caps: ui.CAP_ROUND }
+                c.line(ui.canvas.Pt.new(3.5, 3.5), ui.canvas.Pt.new(12.5, 12.5), pen)
+                c.line(ui.canvas.Pt.new(3.5, 12.5), ui.canvas.Pt.new(12.5, 3.5), pen)
+            }
+            v.decorative()
+        }
+    }
+}
+
+/// A disclosure with a stable heading. The caller owns its open state.
+pub fn collapsible<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, title: str, detail: str, open: bool, move toggle: Msg) {
+    let shell = v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.line), border_w: 1.0, radius: 12.0 })
+    v.col(key, ui.Box { style: shell, pad: ui.Insets.all(3.0) }) { mut v =>
+        let style = hover_style(mut v, "toggle", ui.Style {
+            bg: .Some(p.surface), hover_bg: .Some(p.canvas), radius: 9.0, focus_for: v.scope_id().child("toggle")
+        })
+        let amount = disclosure_amount(mut v, "toggle", open)
+        let ink = ui.Color.mix_srgb(p.ink, p.accent, amount)
+        v.row("toggle", ui.Box { style, h: .Fixed(34.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0), gap: 8.0 }) { mut v =>
+            activate(mut v, title, move toggle)
+            if open { v.describe(ui.EXPANDED, "") }
+            paragraph(mut v, Palette { ink, ..p }, "title", title, .Body)
+            v.decorative()
+            disclosure_arrow(mut v, ink, amount)
+        }
+        disclosure_body(mut v, p, "body", "detail", detail, open, amount,
+            ui.Insets { left: 10.0, right: 10.0, top: 6.0, bottom: 10.0 })
+    }
+}

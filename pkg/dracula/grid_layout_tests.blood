@@ -1,0 +1,110 @@
+namespace dracula
+
+priv fn wide_draw(m: GridModel, mut v: ui.View<GridChange>) {
+    advanced_grid(mut v, palette(false), "wide", m, GridSpec {
+        width: 420.0, content_width: 560.0, frozen: 1, visible: 4, reorderable: true, ranges: true
+    }) { move event => move event }
+}
+
+priv fn wide_frame(mut w: ui.Scene<GridChange>, m: GridModel) {
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(m, mut sh, ui.OutlineText {}, wide_draw)
+}
+
+test "grid wheel and horizontal thumb clip the strip and leave the pinned column in place" {
+    let w = ui.Scene.open<GridChange>(220, 420.0, 280.0)
+    let m = file_model(20000)
+    w.prefer(.Instant)
+    wide_frame(mut w, m)
+    let root = ui.key("wide").child("grid")
+    let head = root.child("head")
+    let line = grid_row_id(root, 0)
+    let first = line.child("col-0")
+    let frozen = w.rect_of(first) ?? ui.Rect.zero()
+    let type_head = head.child("viewport").child("strip").child("col-1")
+    let type_cell = line.child("viewport").child("strip").child("col-1")
+    let last = line.child("viewport").child("strip").child("col-2")
+    let a = w.rect_of(type_head) ?? ui.Rect.zero()
+    assert a.w > 0.0 && a.x > frozen.x + frozen.w
+    assert w.rect_of(last) is .None
+    let x = frozen.x + 16.0
+    let y = frozen.y + 16.0
+    w.input_with(mut m, .Wheel { x, y, dx: 40.5, dy: 0.0, precise: true }, wide_draw, files_event)
+    wide_frame(mut w, m)
+    assert m.horizontal == 40.5 && m.offset == 0.0
+    assert w.rect_of(first) == .Some(frozen)
+    assert w.rect_of(type_head) is .Some(b) && std.f32.abs(b.x - a.x + 40.5) < 0.01
+    assert w.rect_of(type_cell) is .Some(c) && std.f32.abs(c.x - a.x + 40.5) < 0.01
+    // The scrolled cell's full layout rect overlaps File. Its clipped part
+    // must not intercept a pointer pressed on the frozen side of the seam.
+    let edge = frozen.x + frozen.w - 6.0
+    w.input_with(mut m, .Down { x: edge, y }, wide_draw, files_event)
+    w.input_with(mut m, .Up { x: edge, y }, wide_draw, files_event)
+    wide_frame(mut w, m)
+    assert m.state.selected == .Some(0) && m.state.column == 0
+    let rail = root.child("foot").child("scroll-x")
+    let r = w.rect_of(rail) ?? ui.Rect.zero()
+    assert r.x == a.x && r.h == 14.0
+    w.input_with(mut m, .Down { x: r.x + r.w * 0.5, y: r.y + 7.0 }, wide_draw, files_event)
+    w.input_with(mut m, .Move { x: r.x + r.w, y: r.y + 7.0 }, wide_draw, files_event)
+    w.input_with(mut m, .Up { x: r.x + r.w, y: r.y + 7.0 }, wide_draw, files_event)
+    wide_frame(mut w, m)
+    assert m.horizontal == 140.0 && w.rect_of(last) is .Some(_)
+    assert w.rect_of(type_cell) is .None && w.rect_of(first) == .Some(frozen)
+    w.input_with(mut m, .Focus { id: first }, wide_draw, files_event)
+    w.input_with(mut m, .Key { key: .Right }, wide_draw, files_event)
+    wide_frame(mut w, m)
+    assert w.focused() == type_cell && m.horizontal == 0.0
+    w.input_with(mut m, .Key { key: .End }, wide_draw, files_event)
+    wide_frame(mut w, m)
+    assert w.focused() == last && std.f32.abs(m.horizontal - 140.0) < 0.01
+}
+
+test "grid header click sorts while dragging crosses frozen boundary without sorting" {
+    let w = ui.Scene.open<GridChange>(220, 420.0, 280.0)
+    let m = file_model(11)
+    w.prefer(.Instant)
+    wide_frame(mut w, m)
+    let head = ui.key("wide").child("grid").child("head")
+    let first = head.child("col-0")
+    let second = head.child("viewport").child("strip").child("col-1")
+    let a = w.rect_of(first) ?? ui.Rect.zero()
+    let b = w.rect_of(second) ?? ui.Rect.zero()
+    let x = a.x + 6.0
+    let y = a.y + 14.0
+    w.input_with(mut m, .Down { x, y }, wide_draw, files_event)
+    w.input_with(mut m, .Up { x, y }, wide_draw, files_event)
+    wide_frame(mut w, m)
+    assert m.state.sort == .Some(0) && !m.state.descending && m.dragging_col is .None
+    let stop = b.x + b.w * 0.6
+    w.input_with(mut m, .Down { x, y }, wide_draw, files_event)
+    w.input_with(mut m, .Move { x: stop, y }, wide_draw, files_event)
+    wide_frame(mut w, m)
+    assert m.dragging_col == .Some(0) && m.drop_slot == .Some(1) && m.column_at(0) == 0
+    w.input_with(mut m, .Up { x: stop, y }, wide_draw, files_event)
+    wide_frame(mut w, m)
+    assert m.column_at(0) == 1 && m.column_at(1) == 0 && m.dragging_col is .None
+    assert m.state.sort == .Some(0) && !m.state.descending
+    let pinned = head.child("col-1")
+    assert w.rect_of(pinned) is .Some(c) && std.f32.abs(c.w - b.w) < 0.01
+    w.input_with(mut m, .Focus { id: head.child("resize-1") }, wide_draw, files_event)
+    w.input_with(mut m, .Key { key: .Right }, wide_draw, files_event)
+    wide_frame(mut w, m)
+    assert w.rect_of(pinned) is .Some(d) && std.f32.abs(d.w - b.w - 8.0) < 0.01
+    let moved = head.child("viewport").child("strip").child("col-0")
+    assert w.rect_of(moved) is .Some(e) && std.f32.abs(e.w - a.w + 8.0) < 0.01
+    w.input_with(mut m, .Focus { id: moved }, wide_draw, files_event)
+    w.input_with(mut m, .Key { key: .Left, mods: ui.Mods { opt: true } }, wide_draw, files_event)
+    wide_frame(mut w, m)
+    assert w.focused() == first && m.column_at(0) == 0 && m.column_at(1) == 1
+    assert m.cells[0] == "File 0" && m.cells[1] == "PDF"
+}
+
+test "grid frozen slots yield to a narrow viewport and columns stay bounded" {
+    let m = file_model(2)
+    let g = grid_layout(m, GridSpec { width: 180.0, content_width: 560.0, frozen: 9 })
+    assert g.frozen == 0 && g.viewport == 130.0 && g.first == 0 && g.end == 1
+    assert grid_reveal(g, 2, 2) == 380.0
+    let small = grid_layout(m, GridSpec { width: 420.0, content_width: 300.0, frozen: 2 })
+    assert small.limit == 0.0 && small.first == 0 && small.end == 3
+}

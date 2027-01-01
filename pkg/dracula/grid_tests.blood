@@ -1,0 +1,175 @@
+namespace dracula
+
+@derive(Copy)
+priv struct GridExample {
+    grid: GridState = GridState {}
+    dark: bool = false
+    rtl: bool = false
+}
+
+priv fn grid_example(s: GridExample, mut v: ui.View<GridPick>) {
+    let direction = v.style(ui.Style { direction: if s.rtl { .RightToLeft } else { .LeftToRight } })
+    let p = palette(s.dark)
+    let columns = [GridColumn { label: "Name" }, GridColumn { label: "Team", sortable: false },
+        GridColumn { label: "Tasks", numeric: true }]
+    let cells = ["Ada", "Tools", "12", "Chen", "Docs", "2", "Ben", "Docs", "10"]
+    v.col("app", ui.Box { style: direction }) { mut v =>
+        data_grid(mut v, p, "grid", columns, cells, s.grid) { pick => pick }
+        table(mut v, p, "table", columns, cells)
+    }
+}
+
+priv fn grid_update(mut s: GridExample, move pick: GridPick, move cmds: ui.Cmds<GridPick>) -> ui.Cmds<GridPick> {
+    s.grid = pick.state
+    pick.focus(mut cmds)
+    cmds
+}
+
+priv fn grid_frame(mut w: ui.Scene<GridPick>, s: GridExample) {
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, grid_example)
+}
+
+priv fn grid_key(mut w: ui.Scene<GridPick>, mut s: GridExample, key: ui.KeyIn) {
+    w.input_with(mut s, .Key { key }, grid_example, grid_update)
+    grid_frame(mut w, s)
+}
+
+test "grid sorting is stable for duplicate numbers, decimals and missing values in either direction" {
+    let columns = [GridColumn { label: "Points", numeric: true }]
+    let cells = ["10", "2", "N/A", "-1.5", "2.00", ""]
+    let state = GridState { sort: .Some(0) }
+    let up = grid_order(columns, cells, state)
+    let down = grid_order(columns, cells, GridState { descending: true, ..state })
+    let asc = [3u64, 1, 4, 0, 2, 5]
+    let desc = [0u64, 1, 4, 3, 2, 5]
+    assert up.len() == 6 && down.len() == 6
+    for i in 0u64..6u64 {
+        assert up[i] == asc[i]
+        assert down[i] == desc[i]
+    }
+}
+
+test "grid ignores unavailable sort keys and treats a partial final row as empty cells" {
+    let columns = [GridColumn { label: "Name", sortable: false }, GridColumn { label: "Code" }]
+    let cells = ["Z", "42", "A"]
+    let state = GridState { sort: .Some(1) }
+    let sorted = grid_order(columns, cells, state)
+    assert sorted.len() == 2 && sorted[0] == 1 && sorted[1] == 0
+    for col in [0u64, 2u64] {
+        let original = grid_order(columns, cells, GridState { sort: .Some(col) })
+        assert original[0] == 0 && original[1] == 1
+    }
+    assert grid_order([], cells, state).len() == 0
+    assert grid_order(columns, [], state).len() == 0
+}
+
+priv fn grid_limits(dark: bool, mut v: ui.View<GridPick>) {
+    let p = palette(dark)
+    let columns = [GridColumn { label: "檔案" }, GridColumn { label: "大小", numeric: true }]
+    v.col("limits", ui.Box {}) { mut v =>
+        table(mut v, p, "none", [], ["unused"])
+        table(mut v, p, "empty", columns, [])
+        let state = GridState { sort: .Some(0), selected: .Some(18) }
+        data_grid(mut v, p, "partial", columns, ["A very long name with an emoji 👋"], state) { event => event }
+    }
+}
+
+test "grid narrow layouts preserve accessible values, empty headers and padded cells" {
+    for dark in [false, true] {
+        let w = ui.Scene.open<GridPick>(72, 156.0, 220.0)
+        let sh = ui.FakeShell {}
+        let root = ui.key("limits")
+        let partial = root.child("partial")
+        let title = partial.child("header").child("col-0")
+        let row = partial.child("row-0")
+        let _ = w.step_with(dark, mut sh, ui.OutlineText {}, grid_limits)
+        assert w.rect_of(root.child("none")) is .None
+        assert w.rect_of(root.child("empty")) is .Some(r) && r.h == 40.0
+        assert w.rect_of(partial) is .Some(r) && r.h == 76.0
+        let t = w.rect_of(title.child("text")) ?? ui.Rect.zero()
+        assert t.w >= 26.0
+        assert w.rect_of(title.child("mark")) is .Some(mark) && mark.x >= t.x + 26.0
+        assert w.rect_of(row.child("col-0")) is .Some(a) && w.rect_of(row.child("col-1")) is .Some(b) && a.x + a.w == b.x
+        // Blood's test narrator substitutes '?' for each non-ASCII byte.
+        // Check the full UTF-8 byte count on the actual accessibility node.
+        let full = "檔案 A very long name with an emoji 👋"
+        assert w.a11y.node(row.child("col-0")) is .Some(cell) && cell.label_len.to_u64() == full.len()
+        assert w.a11y.speak(row.child("col-0")).contains("A very long name with an emoji")
+        assert w.a11y.node(row.child("col-1")) is .Some(n) && (n.flags & ui.SELECTED) == 0
+    }
+}
+
+test "grid clicks sort without losing the source selection or moving the read-only table" {
+    let w = ui.Scene.open<GridPick>(140, 228.0, 380.0)
+    let s = GridExample {}
+    let grid = ui.key("app").child("grid")
+    let table_id = ui.key("app").child("table")
+    let tasks = grid.child("header").child("col-2")
+    let ada = grid.child("row-0").child("col-0")
+    let chen = grid.child("row-1").child("col-0")
+    let ben = grid.child("row-2").child("col-0")
+    let copy = table_id.child("row-0").child("col-0")
+    grid_frame(mut w, s)
+    let before = w.rect_of(copy) ?? ui.Rect.zero()
+    assert w.rect_of(grid) is .Some(r) && r.w == 228.0 && r.h == 148.0
+    assert w.rect_of(tasks.child("mark")) is .None
+    assert testing.click(mut w, mut s, ada, grid_example, grid_update)
+    grid_frame(mut w, s)
+    assert s.grid.selected == .Some(0) && !w.focus_visible()
+    assert w.a11y.speak(ada) == "Name Ada, button, selected"
+    assert testing.click(mut w, mut s, tasks, grid_example, grid_update)
+    grid_frame(mut w, s)
+    assert s.grid.sort == .Some(2) && !s.grid.descending && !w.focus_visible()
+    assert w.rect_of(tasks.child("mark")) is .Some(_)
+    assert w.rect_of(chen) is .Some(a) && w.rect_of(ben) is .Some(b) && w.rect_of(ada) is .Some(c) && a.y < b.y && b.y < c.y
+    assert w.a11y.speak(ada) == "Name Ada, button, selected"
+    assert w.rect_of(copy) == .Some(before)
+    assert testing.click(mut w, mut s, tasks, grid_example, grid_update)
+    grid_frame(mut w, s)
+    assert s.grid.descending && s.grid.selected == .Some(0)
+    assert w.rect_of(ada) is .Some(a) && w.rect_of(chen) is .Some(c) && a.y < c.y
+    let old = s.grid
+    assert testing.click(mut w, mut s, grid.child("header").child("col-1"), grid_example, grid_update)
+    assert testing.click(mut w, mut s, table_id.child("row-1").child("col-2"), grid_example, grid_update)
+    assert s.grid == old
+}
+
+test "grid keyboard follows visual rows and skips non-sortable headers in both directions" {
+    let grid = ui.key("app").child("grid")
+    let tasks = grid.child("header").child("col-2")
+    let name = grid.child("header").child("col-0")
+    for rtl in [false, true] {
+        let w = ui.Scene.open<GridPick>(140, 240.0, 380.0)
+        let s = GridExample { dark: rtl, rtl }
+        grid_frame(mut w, s)
+        w.input_with(mut s, .Focus { id: name }, grid_example, grid_update)
+        grid_key(mut w, mut s, if rtl { .Left } else { .Right })
+        assert w.focused() == tasks && w.focus_visible() && s.grid.sort is .None
+        grid_key(mut w, mut s, .Enter)
+        assert s.grid.sort == .Some(2) && !s.grid.descending
+        grid_key(mut w, mut s, .Down)
+        assert w.focused() == grid.child("row-1").child("col-2")
+        assert s.grid.selected == .Some(1) && s.grid.column == 2
+        grid_key(mut w, mut s, .Down)
+        assert s.grid.selected == .Some(2)
+        grid_key(mut w, mut s, .Home)
+        assert w.focused() == grid.child("row-2").child("col-0")
+        grid_key(mut w, mut s, if rtl { .Left } else { .Right })
+        assert s.grid.column == 1
+        grid_key(mut w, mut s, .End)
+        assert s.grid.column == 2
+        grid_key(mut w, mut s, .Up)
+        grid_key(mut w, mut s, .Up)
+        assert w.focused() == tasks && s.grid.selected == .Some(1)
+        grid_key(mut w, mut s, .Space)
+        assert s.grid.descending
+        grid_key(mut w, mut s, .Home)
+        assert w.focused() == name
+        grid_key(mut w, mut s, .Enter)
+        assert s.grid.sort == .Some(0) && !s.grid.descending
+        grid_key(mut w, mut s, .Down)
+        grid_key(mut w, mut s, .Down)
+        assert s.grid.selected == .Some(2) && s.grid.column == 0
+    }
+}

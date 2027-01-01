@@ -1,0 +1,22 @@
+/// Small controls shared by settings panes and toolbars. State belongs to the app.
+namespace dracula
+
+/// Display each language in its own script. The default selector is 150 by 32 points.
+pub fn language_picker<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, lang: Locale, pick: |Locale| -> Msg) {
+    let selected = match lang { .ZhHant => 0i32, .ZhHans => 1i32, .En => 2i32 }
+    segmented(mut v, key, ["繁體", "简体", "EN"], [0i32, 1i32, 2i32], selected,
+        SegmentSpec { cell: 48.0, track: p.line, text: p.ink, thumb: p.accent, selected: p.on_accent }) { i =>
+            pick(match i { 0 => .ZhHant, 1 => .ZhHans, _ => .En })
+        }
+}
+
+/// Pair the localized label with a switch at key.child("toggle").child("action").
+pub fn theme_switch<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, lang: Locale, dark: bool, move action: Msg) {
+    let title = tr(lang, "Dark mode", "深色模式", "深色模式")
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, gap: 10.0 }) { mut v =>
+        label(mut v, p, "title", title, .Body)
+        toggle(mut v, "toggle", title, dark, move action, ToggleSpec {
+            on: p.accent, off: p.line, thumb: if dark { p.on_accent } else { p.surface }, hit_height: 32.0
+        })
+    }
+}
